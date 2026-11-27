@@ -196,6 +196,10 @@ def rule_xxe(node, src: bytes, ctx: dict, out: list):
     rtxt = node_text(right, src).replace(" ", "") if right is not None else ""
     hit = None
     if lname == "DtdProcessing" and rtxt.endswith("DtdProcessing.Parse"):
+        init = node.parent if node.parent is not None and node.parent.type == "initializer_expression" else None
+        siblings = node_text(init, src).replace(" ", "") if init is not None else ""
+        if "XmlResolver=null" in siblings:
+            return  # no resolver: external entities cannot be fetched (entity expansion limits are a DoS concern)
         hit = "DtdProcessing = Parse"
     elif lname == "XmlResolver" and "XmlUrlResolver" in rtxt:
         hit = "XmlResolver = XmlUrlResolver"

@@ -52,6 +52,10 @@ NUMERIC_SANITIZERS = {
 COMPARISON_OPS = {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}
 STRING_PASSTHROUGH = {"ToString", "Trim", "TrimStart", "TrimEnd", "ToLower", "ToLowerInvariant", "ToUpper",
                       "ToUpperInvariant", "Replace", "Substring", "First", "FirstOrDefault", "Single", "SingleOrDefault"}
+STRING_BUILDERS = {"Format", "Concat", "Join", "Combine", "GetFullPath", "Append", "AppendLine", "AppendFormat",
+                   "Insert", "Replace", "UrlDecode", "UnescapeDataString", "GetString", "FromBase64String", "Trim",
+                   "ToString", "ChangeExtension", "Create"}
+SANITIZER_NAME_RE = re.compile(r"(?i)^(?:sanitiz|validat|ensure|clean|safe|escape|encode|normaliz|whitelist|allowlist)")
 ENCODERS = {"HtmlEncode", "HtmlAttributeEncode", "JavaScriptStringEncode", "UrlEncode", "EscapeDataString",
             "EscapeUriString", "Encode", "Sanitize"}
 SAFE_TYPE_NAMES = {"int", "long", "short", "byte", "uint", "ulong", "double", "float", "decimal", "bool", "Guid",
@@ -433,20 +437,22 @@ class TaintAnalyzer:
             return self.expr_taint(recv, taint) if recv is not None else None
         if t == "invocation_expression":
             _, name = invocation_name(expr, self.src)
-            if name in NUMERIC_SANITIZERS or name in ENCODERS or name in {"GetFileName", "GetFileNameWithoutExtension", "nameof", "GetType"}:
+            if (name in NUMERIC_SANITIZERS or name in ENCODERS or SANITIZER_NAME_RE.match(name)
+                    or name in {"GetFileName", "GetFileNameWithoutExtension", "nameof", "GetType"}):
                 return None
-            if REQUEST_SOURCE_RE.search(txt):
-                return f"HTTP request data '{short(txt, 60)}'"
             fn = expr.child_by_field_name("function")
             if fn is not None and fn.type == "member_access_expression":
                 recv = fn.child_by_field_name("expression")
                 hit = self.expr_taint(recv, taint) if recv is not None else None
                 if hit:
                     return hit
-            for a in call_arguments(expr):
-                hit = self.expr_taint(a, taint)
-                if hit:
-                    return hit
+            # Intra-procedural: arguments only flow through well-known string/path builders. The result of the
+            # project's own helpers is unknown (often validated/resolved), so it is not assumed tainted.
+            if name in STRING_BUILDERS:
+                for a in call_arguments(expr):
+                    hit = self.expr_taint(a, taint)
+                    if hit:
+                        return hit
             return None
         if t == "element_access_expression":
             if REQUEST_SOURCE_RE.search(txt):

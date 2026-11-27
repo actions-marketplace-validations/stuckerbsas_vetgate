@@ -7,6 +7,7 @@ name = "vetgate"
 version = "0.1.0"
 description = "Fast local security & quality gate for LLM-generated code (C# first). Deterministic, explainable, millisecond diff mode."
 readme = "README.md"
+keywords = ["security", "sast", "csharp", "dotnet", "llm", "code-review", "claude-code"]
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 dependencies = [
@@ -14,14 +15,21 @@ dependencies = [
     "tree-sitter-c-sharp>=0.23",
 ]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: C#",
     "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance",
 ]
 
+[project.urls]
+Homepage = "https://github.com/stuckerbsas/vetgate"
+Issues = "https://github.com/stuckerbsas/vetgate/issues"
+
 [project.scripts]
 vetgate = "vetgate.cli:main"
+vetgate-hook = "vetgate.hook:main"
 
 [tool.setuptools.packages.find]
 include = ["vetgate*"]

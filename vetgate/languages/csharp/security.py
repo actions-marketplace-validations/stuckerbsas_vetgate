@@ -31,7 +31,7 @@ SECRET_PATTERNS = [
     ("Google API key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
     ("GitHub personal access token", re.compile(r"ghp_[0-9A-Za-z]{36}")),
     ("OpenAI-style secret key", re.compile(r"sk-[0-9A-Za-z]{20,}")),
-    ("PEM private key", re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----")),
+    ("PEM private key", re.compile(r"-----BEGIN (?![A-Z ]*(?:FAKE|EXAMPLE|DUMMY|TEST))[A-Z ]*PRIVATE KEY-----(?:\\n|\\r|\s)*[A-Za-z0-9+/=]{40,}")),
     ("connection string password", re.compile(
         r"(?:^|;)\s*(?:Password|Pwd)\s*=\s*(?!field\b|parameter\b|missing\b|required\b|empty\b)[^;\"'\s]{6,}",
         re.IGNORECASE)),
@@ -97,6 +97,7 @@ FILE_SINK_CLASSES = {"File", "Directory"}
 FILE_CTOR_SINKS = {"FileStream", "FileInfo", "DirectoryInfo", "StreamReader", "StreamWriter", "PhysicalFileResult"}
 PATH_RESULT_METHODS = {"PhysicalFile", "SendFileAsync"}
 TWO_PATH_FILE_METHODS = {"Copy", "Move", "Replace"}
+STREAM_ARG_RE = re.compile(r"(?i)stream\b|stream$|\bbody\b|\.Body\b|Open\w*Stream\(|\bms\b|\bfs\b")
 PATH_GUARD_PATTERNS = [
     re.compile(r'Contains\(\s*"\.\."'),
     re.compile(r"IndexOfAny\(\s*Path\.GetInvalid"),
@@ -128,14 +129,40 @@ NON_CRYPTO_CONTEXT_RE = re.compile(
 # Deterministic rules
 # ====================================================================================
 
+AUTH_LIKE_RE = re.compile(r"Authoriz|Authenticat|Permission|RequireRole|RequireScope|RequirePolicy|AllowAnonymous|"
+                          r"ApiKey|RequireHttps.*Auth|Admin(?:Only|Area)?$|Scope$")
+FRAMEWORK_BASES = {"Controller", "ControllerBase", "ApiController", "Microsoft.AspNetCore.Mvc.Controller",
+                   "Microsoft.AspNetCore.Mvc.ControllerBase"}
+
+
+def _has_auth_attr(node, src: bytes) -> bool:
+    attrs = extract_attribute_names(node, src)
+    return bool(attrs & AUTH_ATTR_NAMES) or any(AUTH_LIKE_RE.search(a) for a in attrs)
+
+
+def _base_types(cls, src: bytes) -> list[str]:
+    bl = next((c for c in cls.children if c.type == "base_list"), None)
+    if bl is None:
+        return []
+    return [node_text(c, src).split("<")[0].strip() for c in bl.children if c.is_named]
+
+
 def has_class_auth(method_node, source_bytes: bytes) -> bool:
     curr = method_node.parent
     while curr is not None:
-        if curr.type == "class_declaration":
-            if extract_attribute_names(curr, source_bytes) & AUTH_ATTR_NAMES:
-                return True
+        if curr.type == "class_declaration" and _has_auth_attr(curr, source_bytes):
+            return True
         curr = curr.parent
     return False
+
+
+def inherits_unknown_base(method_node, src: bytes) -> bool:
+    """True if the controller derives from a project base class (its policy lives in another file)."""
+    cls = enclosing(method_node, {"class_declaration"})
+    if cls is None:
+        return False
+    bases = [b for b in _base_types(cls, src) if not (b.startswith("I") and b[1:2].isupper())]  # skip interfaces
+    return any(b not in FRAMEWORK_BASES for b in bases)
 
 
 def _declared_name_for_literal(node, src: bytes) -> str | None:
@@ -156,8 +183,10 @@ def rule_endpoint_no_auth(node, src: bytes, out: list):
     is_http_endpoint = bool(method_attrs & HTTP_ATTR_NAMES) and (
         "HttpTrigger" in method_sig or not ("Function" in method_attrs or "FunctionAttribute" in method_attrs)
     )
-    if not is_http_endpoint or method_attrs & AUTH_ATTR_NAMES or has_class_auth(node, src):
+    if not is_http_endpoint or _has_auth_attr(node, src) or has_class_auth(node, src):
         return
+    if inherits_unknown_base(node, src):
+        return  # intra-file scope: a custom base controller may declare the policy elsewhere
     name = node.child_by_field_name("name")
     verbs = sorted(method_attrs & HTTP_ATTR_NAMES)
     out.append(make_finding(
@@ -243,7 +272,7 @@ def rule_cmd_injection(node, src: bytes, ctx: dict, out: list):
             if not parts:
                 continue
             out.append(make_finding(
-                "CMD_INJ", line_of(expr), severity="medium", confidence=0.8,
+                "CMD_INJ", line_of(expr), severity="low", confidence=0.6,
                 source=", ".join(short(p, 40) for p in parts[:4]),
                 guard="command line built by interpolation/concatenation instead of ArgumentList",
                 sink=sink, reason=CMD_REASON_DYNAMIC))
@@ -303,6 +332,8 @@ def _path_sink_args(node, src: bytes):
         tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
         args = call_arguments(node)
         if tname in FILE_CTOR_SINKS and args:
+            if tname in {"StreamReader", "StreamWriter"} and STREAM_ARG_RE.search(node_text(args[0], src)):
+                return None  # reader/writer over an existing Stream (request body, upload), not a file path
             return f"new {tname}", args[:1]
     return None
 
@@ -357,6 +388,9 @@ def rule_weak_crypto(node, src: bytes, ctx: dict, out: list):
         _enclosing_class_name(node, src),
         node_text(stmt, src) if stmt is not None else "",
     ]))
+    context = re.sub(r"(?i)cancellation_?token|\bct\b", "", context)
+    if _pragma_disabled(node, src, ("CA5350", "CA5351")):
+        return  # the author already acknowledged this weak-crypto use for the analyzer
     if not is_cipher:
         if NON_CRYPTO_CONTEXT_RE.search(context) or not SECURITY_CONTEXT_RE.search(context):
             return
@@ -369,6 +403,17 @@ def rule_weak_crypto(node, src: bytes, ctx: dict, out: list):
         reason=("MD5/SHA-1 collisions and fast brute force make hashes forgeable or reversible; DES/RC2/3DES keys "
                 "are brute-forceable. Data 'protected' this way can be forged or recovered."),
     ))
+
+
+def _pragma_disabled(node, src: bytes, codes: tuple[str, ...]) -> bool:
+    """True if `#pragma warning disable <code>` is active at node's line (simple textual scan of the file)."""
+    lines = src.decode("utf-8", errors="ignore").splitlines()[: node.start_point[0]]
+    active = False
+    for line in lines:
+        t = line.strip()
+        if t.startswith("#pragma warning") and any(c in t for c in codes):
+            active = " disable " in f" {t} "
+    return active
 
 
 def _enclosing_class_name(node, src: bytes) -> str:
@@ -442,9 +487,18 @@ def _concat_names(text: str) -> list[str]:
     return [m for m in re.findall(r"\+\s*([A-Za-z_][A-Za-z0-9_.]*(?:\(\))?)", text) if not m.endswith("Sql")]
 
 
+SAFE_SQL_PART_RE = re.compile(
+    r"(?i)^_?\w*(?:config|options|settings)\w*\.\w*(?:schema|table)\w*$|quoted|escaped|sanitized|bracketed")
+
+
+def _all_parts_safe(parts: list[str]) -> bool:
+    real = [p for p in parts if p and not p.startswith("(via")]
+    return bool(real) and all(SAFE_SQL_PART_RE.search(p.strip()) for p in real)
+
+
 def _sql_detail(source: list[str], guard: str) -> dict:
     uniq = list(dict.fromkeys(s for s in source if s))
-    return {"source": ", ".join(uniq[:5]) or None, "guard": guard}
+    return {"source": ", ".join(uniq[:5]) or None, "guard": guard, "_parts": uniq}
 
 
 def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, src: bytes | None = None) -> dict[int, dict]:
@@ -453,6 +507,9 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
     hits: dict[int, dict] = {}
 
     def add(line: int, detail: dict):
+        if detail.get("_parts") is not None and _all_parts_safe(detail.pop("_parts")):
+            return
+        detail.pop("_parts", None)
         hits.setdefault(line, detail)
 
     for m in re.finditer(
