@@ -1,0 +1,348 @@
+"""csharp-security, web/transport rules: SSRF, OPEN_REDIRECT, XSS_RAW_HTML, XXE, CERT_VALIDATION_DISABLED,
+JWT_VALIDATION_DISABLED, INSECURE_RANDOM, CORS_PERMISSIVE.
+
+Taint rules reuse the intra-procedural TaintAnalyzer. SSRF and OPEN_REDIRECT use "leading" taint: only flagged
+when request data controls the start of the URL (scheme/host), not when it is a query value under a fixed origin.
+"""
+import re
+
+from .common import (
+    TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, line_of, make_finding,
+    node_text, short,
+)
+
+RULE_SEVERITY = {
+    "SSRF": "high",
+    "OPEN_REDIRECT": "medium",
+    "XSS_RAW_HTML": "high",
+    "XXE": "high",
+    "CERT_VALIDATION_DISABLED": "high",
+    "JWT_VALIDATION_DISABLED": "high",
+    "INSECURE_RANDOM": "medium",
+    "CORS_PERMISSIVE": "high",
+}
+
+HTTP_URL_METHODS = {
+    "GetAsync", "PostAsync", "PutAsync", "DeleteAsync", "PatchAsync", "GetStringAsync", "GetByteArrayAsync",
+    "GetStreamAsync", "GetFromJsonAsync", "PostAsJsonAsync", "PutAsJsonAsync", "PatchAsJsonAsync",
+    "DownloadString", "DownloadStringTaskAsync", "DownloadData", "DownloadDataTaskAsync", "DownloadFile",
+    "DownloadFileTaskAsync", "OpenRead", "OpenReadTaskAsync", "UploadString", "UploadStringTaskAsync",
+}
+SSRF_GUARDS = [re.compile(p) for p in (
+    r"\.Host\b", r"\.Authority\b", r"\b\w*(?:Allow|allow|Trusted|trusted|Whitelist|whitelist)\w*\s*\.\s*Contains\(",
+    r"\bIs(?:Allowed|Trusted|Safe|Valid)\w*\(", r"\.StartsWith\(",
+)]
+REDIRECT_METHODS = {"Redirect", "RedirectPermanent", "RedirectPreserveMethod", "RedirectPermanentPreserveMethod"}
+REDIRECT_GUARDS = [re.compile(p) for p in (
+    r"IsLocalUrl\(", r"\.StartsWith\(", r"\b\w*(?:Allow|allow|Trusted|trusted)\w*\s*\.\s*Contains\(",
+    r"\bIs(?:Allowed|Trusted|Safe|Valid|Local)\w*\(", r"UriKind\.Relative", r"\.Host\b",
+)]
+HTML_TYPE_RE = re.compile(r'"\s*text/html', re.IGNORECASE)
+CERT_CALLBACKS = {"ServerCertificateCustomValidationCallback", "ServerCertificateValidationCallback",
+                  "RemoteCertificateValidationCallback", "CertificateValidationCallback"}
+JWT_FLAGS_FALSE = {"ValidateIssuerSigningKey", "RequireSignedTokens", "ValidateLifetime", "RequireExpirationTime"}
+RANDOM_SECURITY_RE = re.compile(
+    r"(?i:token|passw|pwd|secret|otp|nonce|salt|api_?key|reset|verif|session|csrf|xsrf|invite|activation|"
+    r"recovery|credential)|\bkey\b|Key\b|\bpin\b|Pin\b|\bcode\b|Code\b",
+)
+RANDOM_BENIGN_RE = re.compile(
+    r"jitter|delay|backoff|retry|sample|shuffle|color|colour|test|speed|demo|fake|seed|noise|chaos|spread|"
+    r"stagger|bucket|shard|partition|pick|choose|weight|lorem",
+    re.IGNORECASE,
+)
+
+
+def _taint_ctx(node, ctx):
+    taint: TaintAnalyzer = ctx["taint"]
+    scope = taint.scope_of(node)
+    return taint, scope
+
+
+def _guarded(taint: TaintAnalyzer, scope, patterns) -> set[str]:
+    return taint.guarded_names(scope, patterns) if scope is not None else set()
+
+
+def _leading(node, expr, ctx, guards):
+    taint, scope = _taint_ctx(node, ctx)
+    if scope is None or expr is None:
+        return None
+    lead = {k: v for k, v in taint.tainted(scope, "leading").items() if k not in _guarded(taint, scope, guards)}
+    return taint.leading_taint(expr, lead)
+
+
+def _is_literal_true_lambda(expr, src: bytes) -> bool:
+    if expr is None or expr.type != "lambda_expression":
+        return False
+    body = expr.child_by_field_name("body")
+    if body is None:
+        return False
+    if body.type == "boolean_literal":
+        return node_text(body, src) == "true"
+    if body.type == "block":
+        stmts = [c for c in body.children if c.is_named and c.type != "comment"]
+        return (len(stmts) == 1 and stmts[0].type == "return_statement"
+                and re.fullmatch(r"return\s+true\s*;", node_text(stmts[0], src)) is not None)
+    return False
+
+
+def _assignment_parts(node, src: bytes):
+    left = node.child_by_field_name("left")
+    right = node.child_by_field_name("right")
+    if left is None or right is None:
+        return None, None, None
+    lname = node_text(left, src).split(".")[-1].strip()
+    op = node.child_by_field_name("operator")
+    return lname, right, (node_text(op, src) if op is not None else "=")
+
+
+def rule_ssrf(node, src: bytes, ctx: dict, out: list):
+    url_expr, label = None, None
+    if node.type == "invocation_expression":
+        recv, name = invocation_name(node, src)
+        args = call_arguments(node)
+        if name in HTTP_URL_METHODS and args:
+            url_expr, label = args[0], f"{(recv.split('.')[-1] or 'client')}.{name}"
+        elif name == "Create" and recv.split(".")[-1] in {"WebRequest", "HttpWebRequest"} and args:
+            url_expr, label = args[0], f"{recv.split('.')[-1]}.Create"
+    elif node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        if ctype is not None and node_text(ctype, src).split(".")[-1] == "HttpRequestMessage":
+            args = call_arguments(node)
+            if len(args) >= 2:
+                url_expr, label = args[1], "new HttpRequestMessage"
+    elif node.type == "assignment_expression":
+        lname, right, _ = _assignment_parts(node, src)
+        if lname in {"BaseAddress", "RequestUri"}:
+            url_expr, label = right, lname
+    if url_expr is None:
+        return
+    origin = _leading(node, url_expr, ctx, SSRF_GUARDS)
+    if origin:
+        out.append(make_finding(
+            "SSRF", line_of(node), severity=RULE_SEVERITY["SSRF"],
+            source=origin,
+            guard="request data controls the URL scheme/host; no host allowlist check",
+            sink=f"server-side HTTP request ({label})",
+            reason=("The server fetches a URL chosen by the caller, so an attacker can reach internal services, "
+                    "cloud metadata (169.254.169.254) or localhost admin ports. Build URLs from a fixed base and "
+                    "validate the host against an allowlist."),
+        ))
+
+
+def rule_open_redirect(node, src: bytes, ctx: dict, out: list):
+    target = None
+    if node.type == "invocation_expression":
+        recv, name = invocation_name(node, src)
+        args = call_arguments(node)
+        if name in REDIRECT_METHODS and args and recv.split(".")[-1] in {"", "Results", "TypedResults", "Response", "this", "base"}:
+            target = args[0]
+    elif node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        if ctype is not None and node_text(ctype, src).split(".")[-1] in {"RedirectResult"}:
+            args = call_arguments(node)
+            target = args[0] if args else None
+    if target is None:
+        return
+    origin = _leading(node, target, ctx, REDIRECT_GUARDS)
+    if origin:
+        out.append(make_finding(
+            "OPEN_REDIRECT", line_of(node), severity=RULE_SEVERITY["OPEN_REDIRECT"],
+            source=origin,
+            guard="redirect target not checked with Url.IsLocalUrl / allowlist",
+            sink="HTTP redirect (Location header)",
+            reason=("An attacker can craft a link on your domain that bounces users to a phishing site, or leaks "
+                    "auth codes/tokens in OAuth flows. Use LocalRedirect or validate with Url.IsLocalUrl."),
+        ))
+
+
+def rule_xss_raw_html(node, src: bytes, ctx: dict, out: list):
+    expr, label = None, None
+    if node.type == "invocation_expression":
+        recv, name = invocation_name(node, src)
+        args = call_arguments(node)
+        if name == "Raw" and recv.split(".")[-1] == "Html" and args:
+            expr, label = args[0], "Html.Raw"
+        elif name in {"Content", "Text"} and len(args) >= 2 and HTML_TYPE_RE.search(node_text(args[1], src)):
+            expr, label = args[0], f"{recv.split('.')[-1] + '.' if recv else ''}{name}(..., \"text/html\")"
+    elif node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
+        if tname in {"HtmlString", "MarkupString"}:
+            args = call_arguments(node)
+            expr, label = (args[0] if args else None), f"new {tname}"
+    elif node.type == "cast_expression":
+        ctype = node.child_by_field_name("type")
+        if ctype is not None and node_text(ctype, src).split(".")[-1] == "MarkupString":
+            expr, label = node.child_by_field_name("value"), "(MarkupString)"
+    if expr is None:
+        return
+    taint, scope = _taint_ctx(node, ctx)
+    origin = taint.expr_taint(expr, taint.tainted(scope)) if scope is not None else None
+    if origin:
+        out.append(make_finding(
+            "XSS_RAW_HTML", line_of(node), severity=RULE_SEVERITY["XSS_RAW_HTML"],
+            source=origin,
+            guard="raw HTML output without HtmlEncoder / sanitizer",
+            sink=f"HTML response ({label})",
+            reason=("Request text is written as markup, so <script> or event-handler attributes run in other users' "
+                    "browsers (session theft, actions as the victim). Encode with HtmlEncoder or sanitize."),
+        ))
+
+
+def rule_xxe(node, src: bytes, ctx: dict, out: list):
+    if node.type != "assignment_expression":
+        return
+    lname, right, _ = _assignment_parts(node, src)
+    rtxt = node_text(right, src).replace(" ", "") if right is not None else ""
+    hit = None
+    if lname == "DtdProcessing" and rtxt.endswith("DtdProcessing.Parse"):
+        hit = "DtdProcessing = Parse"
+    elif lname == "XmlResolver" and "XmlUrlResolver" in rtxt:
+        hit = "XmlResolver = XmlUrlResolver"
+    elif lname == "ProhibitDtd" and rtxt == "false":
+        hit = "ProhibitDtd = false"
+    if hit:
+        out.append(make_finding(
+            "XXE", line_of(node), severity=RULE_SEVERITY["XXE"],
+            source=f"XML parser setting {hit}",
+            guard="DTD processing / external entity resolution enabled",
+            sink="XML parsing (external entities)",
+            reason=("With DTDs and a resolver enabled, a crafted XML document can read local files, call internal "
+                    "URLs (SSRF) or exhaust memory (billion laughs). Keep DtdProcessing.Prohibit and XmlResolver = null."),
+        ))
+
+
+def rule_cert_validation(node, src: bytes, ctx: dict, out: list):
+    hit = None
+    if node.type == "assignment_expression":
+        lname, right, _ = _assignment_parts(node, src)
+        if lname in CERT_CALLBACKS and _is_literal_true_lambda(right, src):
+            hit = f"{lname} always returns true"
+    elif node.type == "member_access_expression":
+        name = node.child_by_field_name("name")
+        if name is not None and node_text(name, src) == "DangerousAcceptAnyServerCertificateValidator":
+            hit = "HttpClientHandler.DangerousAcceptAnyServerCertificateValidator"
+    if hit:
+        # Explicit per-target opt-out (e.g. `if (!config.VerifySsl)` for self-signed appliances) is a deliberate,
+        # configurable decision: still reported, but as low so it does not block the default gate.
+        cond_if = enclosing(node, {"if_statement"})
+        cond = cond_if.child_by_field_name("condition") if cond_if is not None else None
+        flag = node_text(cond, src) if cond is not None else ""
+        opt_out = bool(re.search(r"(?i)verify|validat|ignore|skip|insecure|allowinvalid|trust|selfsigned", flag))
+        out.append(make_finding(
+            "CERT_VALIDATION_DISABLED", line_of(node),
+            severity="low" if opt_out else RULE_SEVERITY["CERT_VALIDATION_DISABLED"],
+            source=hit,
+            guard=(f"TLS validation disabled behind config flag `{short(flag, 50)}`" if opt_out
+                   else "TLS server certificate is accepted without validation"),
+            sink="outbound TLS connection",
+            reason=("Any certificate is trusted, so anyone on the network path can impersonate the server and read "
+                    "or modify traffic, including credentials. Validate the chain or pin the expected thumbprint."),
+        ))
+
+
+def rule_jwt_validation(node, src: bytes, ctx: dict, out: list):
+    if node.type != "assignment_expression":
+        return
+    lname, right, _ = _assignment_parts(node, src)
+    rtxt = node_text(right, src).strip() if right is not None else ""
+    hit = None
+    if lname in JWT_FLAGS_FALSE and rtxt == "false":
+        hit = f"{lname} = false"
+    elif lname == "SignatureValidator":
+        hit = "custom SignatureValidator (signature check bypassed)"
+    if hit:
+        out.append(make_finding(
+            "JWT_VALIDATION_DISABLED", line_of(node), severity=RULE_SEVERITY["JWT_VALIDATION_DISABLED"],
+            source=f"TokenValidationParameters: {hit}",
+            guard="token signature / expiry not enforced",
+            sink="JWT bearer authentication",
+            reason=("Tokens that are unsigned, forged or expired are accepted, so anyone can mint a token for any "
+                    "user or role. Keep signature, signing-key and lifetime validation on."),
+        ))
+
+
+def rule_insecure_random(node, src: bytes, ctx: dict, out: list):
+    if node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        if ctype is None or node_text(ctype, src).split(".")[-1] != "Random":
+            return
+    elif node.type == "member_access_expression":
+        if node_text(node, src).replace(" ", "") not in {"Random.Shared", "System.Random.Shared"}:
+            return
+    else:
+        return
+    stmt = enclosing(node, {"local_declaration_statement", "expression_statement", "return_statement",
+                            "field_declaration", "arrow_expression_clause", "property_declaration"})
+    context = " ".join(filter(None, [enclosing_member_name(node, src), node_text(stmt, src) if stmt is not None else ""]))
+    if RANDOM_BENIGN_RE.search(context) or not RANDOM_SECURITY_RE.search(context):
+        return
+    out.append(make_finding(
+        "INSECURE_RANDOM", line_of(node), severity=RULE_SEVERITY["INSECURE_RANDOM"],
+        source=f"System.Random in '{short(enclosing_member_name(node, src) or 'member', 40)}'",
+        guard="non-cryptographic PRNG used for a secret/token value",
+        sink="security token / secret generation",
+        reason=("System.Random output is predictable from a few samples, so generated tokens, codes or passwords "
+                "can be guessed. Use RandomNumberGenerator.GetBytes / GetInt32."),
+    ))
+
+
+def rule_cors_permissive(node, src: bytes, ctx: dict, out: list):
+    if node.type != "invocation_expression":
+        return
+    _, name = invocation_name(node, src)
+    if name != "AllowCredentials":
+        return
+    scope = enclosing(node, {"lambda_expression", "expression_statement", "local_declaration_statement",
+                             "arrow_expression_clause"})
+    txt = node_text(scope, src) if scope is not None else node_text(node, src)
+    compact = txt.replace(" ", "")
+    if "AllowAnyOrigin()" in compact or re.search(r"SetIsOriginAllowed\((?:\w+|_)=>true\)", compact):
+        out.append(make_finding(
+            "CORS_PERMISSIVE", line_of(node), severity=RULE_SEVERITY["CORS_PERMISSIVE"],
+            source="CORS policy: any origin + AllowCredentials()",
+            guard="credentials allowed for every origin",
+            sink="cross-origin authenticated requests",
+            reason=("Any website can make credentialed requests to this API from a victim's browser and read the "
+                    "responses. List the trusted origins explicitly with WithOrigins(...)."),
+        ))
+
+
+def run(node, src: bytes, ctx: dict, out: list, hints: dict):
+    t = node.type
+    if t in {"invocation_expression", "object_creation_expression", "assignment_expression"} and hints["http"]:
+        rule_ssrf(node, src, ctx, out)
+    if t in {"invocation_expression", "object_creation_expression"} and hints["redirect"]:
+        rule_open_redirect(node, src, ctx, out)
+    if t in {"invocation_expression", "object_creation_expression", "cast_expression"} and hints["html"]:
+        rule_xss_raw_html(node, src, ctx, out)
+    if t == "assignment_expression":
+        if hints["xml"]:
+            rule_xxe(node, src, ctx, out)
+        if hints["cert"]:
+            rule_cert_validation(node, src, ctx, out)
+        if hints["jwt"]:
+            rule_jwt_validation(node, src, ctx, out)
+    if t == "member_access_expression":
+        if hints["cert"]:
+            rule_cert_validation(node, src, ctx, out)
+        if hints["random"]:
+            rule_insecure_random(node, src, ctx, out)
+    if t == "object_creation_expression" and hints["random"]:
+        rule_insecure_random(node, src, ctx, out)
+    if t == "invocation_expression" and hints["cors"]:
+        rule_cors_permissive(node, src, ctx, out)
+
+
+def hints_for(code: str) -> dict:
+    return {
+        "http": any(k in code for k in ("Http", "WebClient", "WebRequest", "BaseAddress")),
+        "redirect": "Redirect" in code,
+        "html": any(k in code for k in ("Html", "MarkupString", "text/html")),
+        "xml": any(k in code for k in ("DtdProcessing", "XmlResolver", "ProhibitDtd")),
+        "cert": "Certificate" in code,
+        "jwt": any(k in code for k in ("TokenValidationParameters", "SignatureValidator", "RequireSignedTokens",
+                                       "ValidateLifetime", "ValidateIssuerSigningKey", "RequireExpirationTime")),
+        "random": "Random" in code,
+        "cors": "AllowCredentials" in code,
+    }

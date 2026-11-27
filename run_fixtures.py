@@ -1,0 +1,118 @@
+"""Fixture-driven regression suite for every language pack.
+
+Layout: fixtures/<language>/*_fixture.<ext>. Each fixture declares the rules it owns with a
+`FIXTURE-RULES: A, B` comment and marks every expected finding with `EXPECT: RULE` on the finding's line.
+For owned rules the reported (line, rule) set must match the markers exactly.
+
+False-positive targets (--fp-target, repeatable) are scanned with the default gate
+(focus security, min-severity medium) and must produce 0 findings.
+
+Exit code 0 = all green, 1 = any regression.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+from vetgate import languages
+from vetgate.core import IGNORED_DIRS, WHY_FIELDS, finalize
+
+HERE = Path(__file__).parent
+RULES_RE = re.compile(r"FIXTURE-RULES:\s*([A-Z_,\s]+)")
+EXPECT_RE = re.compile(r"EXPECT:\s*([A-Z_]+(?:\s*,\s*[A-Z_]+)*)")
+LOCAL_CONFIG = HERE / "vetgate.local.json"  # gitignored: {"fp_targets": ["C:/path/to/real/codebase"]}
+
+
+def default_fp_targets() -> list[Path]:
+    targets = [Path(t) for t in os.environ.get("VETGATE_FP_TARGETS", "").split(os.pathsep) if t]
+    if LOCAL_CONFIG.exists():
+        targets += [Path(t) for t in json.loads(LOCAL_CONFIG.read_text(encoding="utf-8")).get("fp_targets", [])]
+    return [t for t in targets if t.exists()]
+ALL_OPTIONS = {"include_dapper": True}
+
+
+def check_fixture(path: Path, lang) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    m = RULES_RE.search(text)
+    if not m:
+        return [f"{path.name}: missing FIXTURE-RULES header"]
+    owned = {r.strip() for r in m.group(1).split(",") if r.strip()}
+    expected = set()
+    for i, line in enumerate(text.splitlines(), start=1):
+        if "FIXTURE-RULES" in line:
+            continue
+        em = EXPECT_RE.search(line)
+        if em:
+            expected |= {(i, r.strip()) for r in em.group(1).split(",")}
+    source = path.read_bytes()
+    findings, _ = lang.analyze(path, source, list(lang.FOCUSES), ALL_OPTIONS)
+    findings = finalize(path, findings, "low", source)
+    actual = {(f["line"], f["rule"]) for f in findings if f["rule"] in owned}
+    errors = [f"{lang.NAME}/{path.name}:{ln}: MISSED {r} (false negative)" for ln, r in sorted(expected - actual)]
+    errors += [f"{lang.NAME}/{path.name}:{ln}: UNEXPECTED {r} (false positive)" for ln, r in sorted(actual - expected)]
+    errors += [f"{lang.NAME}/{path.name}:{f['line']}: {f['rule']} has an empty why-field"
+               for f in findings if f["rule"] in owned and not all(f.get(k) for k in WHY_FIELDS)]
+    print(f"  [{'ok ' if not errors else 'FAIL'}] {lang.NAME}/{path.name}: {len(expected)} expected, "
+          f"{len(actual)} reported ({', '.join(sorted(owned))})")
+    return errors
+
+
+def check_fp_target(target: Path) -> list[str]:
+    t0 = time.perf_counter()
+    errors, n = [], 0
+    for lang in languages.all_languages():
+        if "security" not in lang.FOCUSES:
+            continue
+        for f in sorted(target.rglob("*")):
+            if f.suffix.lower() not in lang.EXTENSIONS or not f.is_file():
+                continue
+            if lang.is_test_file(f) or any(p in IGNORED_DIRS for p in f.parts):
+                continue
+            n += 1
+            source = f.read_bytes()
+            findings, _ = lang.analyze(f, source, ["security"], {})
+            for x in finalize(f, findings, "medium", source):
+                errors.append(f"{f}:{x['line']}: {x['rule']} [{x['severity']}] on real codebase: {x['source']}")
+    print(f"  [{'ok ' if not errors else 'FAIL'}] {target}: {n} files, {len(errors)} medium+ findings, "
+          f"{time.perf_counter() - t0:.1f}s")
+    return errors
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--fixtures", default=str(HERE / "fixtures"), help="Root with one subfolder per language.")
+    p.add_argument("--lang", default=None, help="Only this language pack.")
+    p.add_argument("--fp-target", action="append", default=None, help="Real codebase that must yield 0 medium+ findings (default: $VETGATE_FP_TARGETS and vetgate.local.json).")
+    p.add_argument("--skip-fp", action="store_true", help="Only run fixtures.")
+    args = p.parse_args()
+
+    errors: list[str] = []
+    print("Fixtures:")
+    names = [args.lang] if args.lang else languages.LANGUAGE_PACKAGES
+    for name in names:
+        lang = languages.get(name)
+        for fx in sorted((Path(args.fixtures) / name).glob("*_fixture.*")):
+            if fx.suffix.lower() in lang.EXTENSIONS:
+                errors += check_fixture(fx, lang)
+
+    if not args.skip_fp:
+        targets = [Path(t) for t in args.fp_target] if args.fp_target else default_fp_targets()
+        if targets:
+            print("False-positive targets (security, min-severity medium):")
+        for t in targets:
+            errors += check_fp_target(t)
+
+    if errors:
+        print("\nRegressions:")
+        for e in errors:
+            print("  " + e)
+        return 1
+    print("\nAll green.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

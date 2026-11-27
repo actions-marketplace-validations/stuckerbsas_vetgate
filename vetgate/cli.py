@@ -1,0 +1,124 @@
+"""vetgate: multi-language, multi-focus local code gate.
+
+  vetgate [targets...] --focus security,quality [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
+
+Files are routed to a language pack by extension; each pack runs only the focuses it supports.
+Exit codes: 0 = no findings at/above threshold, 1 = findings, 2 = usage/runtime error.
+"""
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from . import languages
+from . import __version__
+from .core import (
+    expand_targets, files_from_diff, files_from_list, finalize, keep_file, render_compact, render_sarif, render_text,
+)
+
+ALL_FOCUSES = ("security", "debug", "quality", "practices")
+
+
+def _csv(value: str) -> list[str]:
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vetgate", description="Local multi-language security & quality gate.")
+    p.add_argument("targets", nargs="*", default=["."], help="Files or directories (default: current directory).")
+    p.add_argument("--focus", type=_csv, default=["security"],
+                   help="Comma list of: security, debug, quality, practices, all (default: security).")
+    p.add_argument("--lang", type=_csv, default=["auto"],
+                   help=f"Comma list of language packs or 'auto' (available: {', '.join(languages.LANGUAGE_PACKAGES)}).")
+    p.add_argument("--min-severity", choices=["low", "medium", "high"], default=None,
+                   help="Default: medium for security-only runs, low when debug/quality are selected.")
+    p.add_argument("--files-from", metavar="PATH", help="Scan only the paths listed in PATH ('-' = stdin).")
+    p.add_argument("--diff", nargs="?", const="HEAD", metavar="REF",
+                   help="Scan only files changed vs REF (default HEAD) plus untracked files.")
+    p.add_argument("--include-tests", action="store_true", help="Do not skip test projects/files.")
+    p.add_argument("--format", choices=["json", "text", "compact", "sarif"], default="json")
+    p.add_argument("--disable", type=_csv, default=[], metavar="RULES", help="Comma list of rule ids to skip.")
+    p.add_argument("--version", action="version", version=f"vetgate {__version__}")
+    p.add_argument("--no-fail", action="store_true", help="Always exit 0 (report-only).")
+    g = p.add_argument_group("language-specific options")
+    g.add_argument("--include-dapper", action="store_true", help="[csharp] Include dynamic Dapper SQL calls.")
+    return p
+
+
+def run(args) -> tuple[dict, int]:
+    focuses = list(ALL_FOCUSES) if "all" in args.focus else args.focus
+    bad = [f for f in focuses if f not in ALL_FOCUSES]
+    if bad:
+        raise ValueError(f"unknown focus: {', '.join(bad)}")
+    langs = languages.all_languages() if "auto" in args.lang else [languages.get(n) for n in args.lang]
+    min_sev = args.min_severity or ("medium" if focuses == ["security"] else "low")
+    options = {"include_dapper": args.include_dapper}
+    ext_map = {ext: lang for lang in langs for ext in lang.EXTENSIONS}
+
+    t0 = time.perf_counter()
+    targets = [Path(t) for t in args.targets]
+    if args.files_from or args.diff is not None:
+        base = targets[0] if targets and targets[0].is_dir() else None
+        candidates = files_from_list(args.files_from, base) if args.files_from else files_from_diff(targets[0], args.diff)
+        explicit = False
+    else:
+        candidates = expand_targets(targets, set(ext_map))
+        explicit_files = {t.resolve() for t in targets if t.is_file()}
+        explicit = None  # decided per file below
+
+    results, skipped = [], {}
+    for f in sorted(set(candidates)):
+        lang = ext_map.get(f.suffix.lower())
+        if lang is None:
+            continue
+        is_explicit = explicit if explicit is not None else f.resolve() in explicit_files
+        if not keep_file(f, is_explicit, args.include_tests, lang.is_test_file):
+            continue
+        active = [x for x in focuses if x in lang.FOCUSES]
+        for x in focuses:
+            if x not in lang.FOCUSES:
+                skipped.setdefault(lang.NAME, set()).add(x)
+        source = f.read_bytes()
+        findings, syntax_errors = lang.analyze(f, source, active, options)
+        for fd in findings:
+            fd.setdefault("language", lang.NAME)
+        results.append({"file": str(f), "language": lang.NAME, "syntax_errors": syntax_errors,
+                        "findings": finalize(f, findings, min_sev, source, set(args.disable))})
+
+    total = sum(len(r["findings"]) for r in results)
+    report = {
+        "focus": focuses,
+        "languages": sorted({r["language"] for r in results}),
+        "min_severity": min_sev,
+        "scanned_files": len(results),
+        "total_findings": total,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000),
+        "unsupported_focus": {k: sorted(v) for k, v in skipped.items()},
+        "results": [r for r in results if r["findings"]],
+    }
+    return report, (0 if args.no_fail or total == 0 else 1)
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        report, code = run(args)
+    except (FileNotFoundError, RuntimeError, ValueError, ModuleNotFoundError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    if args.format == "text":
+        print(render_text(report["results"]))
+        print(f"-- {report['scanned_files']} file(s), {report['total_findings']} finding(s), "
+              f"min-severity={report['min_severity']}, {report['elapsed_ms']} ms", file=sys.stderr)
+    elif args.format == "compact":
+        print(render_compact(report["results"]))
+    elif args.format == "sarif":
+        print(json.dumps(render_sarif(report["results"], __version__), indent=2))
+    else:
+        print(json.dumps(report, indent=2))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

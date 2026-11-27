@@ -1,0 +1,104 @@
+# vetgate
+
+A fast, local, low-noise security and quality vetgate for code written or changed by LLM coding agents.
+C# / ASP.NET Core first; more languages plug into the same architecture.
+
+- **Deterministic and explainable.** Every finding says where the data comes from (`source`), which control is
+  missing (`guard`), where it lands (`sink`) and why that is exploitable (`reason`).
+- **Fast.** Milliseconds per file, no server, no model download. `--diff` scans only what changed.
+- **Low noise by design.** Intra-procedural taint with guard recognition. The default vetgate is calibrated to
+  0 medium+ findings on a large real-world .NET codebase (1,200+ files).
+- **Built for agents.** A post-edit hook feeds findings back to the coding agent after every edit, and the
+  `compact` format uses one line per finding.
+
+It is a pre-filter, not a full SAST: no cross-file flow, no business-logic or IDOR analysis. Use it to catch the
+obvious things cheaply, and keep human or LLM review for what needs reasoning.
+
+## Install
+
+```bash
+pip install .            # Python 3.10+; depends only on tree-sitter + tree-sitter-c-sharp
+```
+
+## Use
+
+```bash
+vetgate src/                                   # security focus, blocks on medium+
+vetgate src/ --focus all --format text         # security + debug + quality + practices
+vetgate . --diff                               # only files changed vs HEAD (+ untracked)
+vetgate . --diff origin/main --format sarif > gate.sarif
+git diff --name-only | vetgate --files-from -
+```
+
+| Option | Meaning |
+|---|---|
+| `--focus security,debug,quality,practices,all` | which checks to run (default `security`) |
+| `--min-severity low/medium/high` | default `medium` for security only, `low` otherwise |
+| `--format json/text/compact/sarif` | SARIF works with GitHub code scanning |
+| `--disable RULE,...` | skip rules |
+| `--include-tests` | also scan test projects (skipped by default) |
+| `--include-dapper` | C#: also check dynamic Dapper SQL |
+| `--no-fail` | always exit 0 |
+
+Exit code: `0` clean, `1` findings at or above the threshold, `2` error.
+
+Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the line above.
+
+## Rules (C#)
+
+**security** (default gate): `SQL_INJ`, `CMD_INJ`, `PATH_TRAVERSAL`, `INSECURE_DESERIALIZATION`,
+`HARDCODED_SECRET`, `ENDPOINT_NO_AUTH`, `WEAK_CRYPTO`, `SSRF`, `OPEN_REDIRECT`, `XSS_RAW_HTML`, `XXE`,
+`CERT_VALIDATION_DISABLED`, `JWT_VALIDATION_DISABLED`, `INSECURE_RANDOM`, `CORS_PERMISSIVE`
+
+**debug** (low): `DEBUG_CONSOLE_OUTPUT`, `SECURITY_BYPASS_TODO`, `TEST_STUB_LEAK`
+**quality** (low): `ASYNC_NO_TRY_CATCH`, `EMPTY_CATCH_BLOCK`, `OVERLONG_METHOD`
+**practices** (low): `ASYNC_VOID`, `SYNC_OVER_ASYNC`, `THREAD_SLEEP_IN_ASYNC`, `LOG_INTERPOLATION`,
+`HTTPCLIENT_PER_CALL`, `THROW_EX_RESETS_STACK`
+
+Full reference (what is flagged, what is not, how to fix): [docs/rules/csharp.md](docs/rules/csharp.md)
+
+## Example
+
+```
+$ vetgate Controllers/ToolsController.cs --format text
+Controllers/ToolsController.cs:19: [HIGH] CMD_INJ (deterministic, 1.0)
+    source: request parameter 'tool' ([FromQuery])
+    guard : no allowlist / argument escaping before process start
+    sink  : process execution (executable: tool)
+    reason: Request-controlled text becomes part of the executable or its command line; ...
+```
+
+## Coding-agent integration
+
+- **Post-edit hook (Claude Code):** `hooks/post_edit_gate.py` runs as a `PostToolUse` hook on `Edit|Write`.
+  It reports medium+ findings anywhere in the edited file and low findings only on lines changed vs git `HEAD`,
+  so legacy noise does not flood the context. It says nothing when the file is clean and never blocks the edit.
+  ```json
+  { "hooks": { "PostToolUse": [ { "matcher": "Edit|Write|MultiEdit", "hooks": [
+      { "type": "command", "command": "python /path/to/vetgate/hooks/post_edit_gate.py", "timeout": 30 } ] } ] } }
+  ```
+- **Skill:** [SKILL.md](SKILL.md) tells an agent when to run the vetgate and how to act on the results.
+
+## Development
+
+```bash
+python -m unittest discover -s tests       # fixtures + core tests
+python run_fixtures.py                     # fixtures + false-positive check on real codebases
+```
+
+Each rule has a fixture in `fixtures/<lang>/` with a `FIXTURE-RULES: ...` header and an `EXPECT: RULE` marker on
+every line that must be flagged. Vulnerable and safe cases sit side by side, and the reported set must match
+exactly. Real-codebase false-positive targets come from `--fp-target`, `$VETGATE_FP_TARGETS` or a gitignored
+`vetgate.local.json` (`{"fp_targets": ["..."]}`). They must give 0 medium+ findings.
+
+New rule: fixture first, then the rule, then `run_fixtures.py` must be all green.
+
+New language: add `vetgate/languages/<lang>/` exposing `NAME`, `EXTENSIONS`, `FOCUSES`, `is_test_file`,
+`analyze(path, source, focuses, options)` and register it in `vetgate/languages/__init__.py`.
+
+```
+vetvetgate/cli.py, core.py      CLI, finding schema, suppressions, diff mode, json/text/compact/sarif
+vetvetgate/languages/csharp/    common (parser + taint), security, security_web, debug, quality, practices
+fixtures/                    regression fixtures per language
+hooks/post_edit_gate.py      Claude Code post-edit hook
+```

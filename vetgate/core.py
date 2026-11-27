@@ -1,0 +1,190 @@
+"""Language-agnostic core: finding schema, severities, file selection, diff mode, rendering."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3}
+IGNORED_DIRS = {"bin", "obj", ".git", "node_modules", "Migrations", "TestResults", "vendor", "dist", "build",
+                ".venv", "venv", "__pycache__", "fixtures"}
+WHY_FIELDS = ("source", "guard", "sink", "reason")
+
+
+def make_finding(rule: str, line: int, *, engine: str = "deterministic", confidence: float = 1.0,
+                 severity: str | None = None, source: str | None = None, guard: str | None = None,
+                 sink: str | None = None, reason: str = "") -> dict:
+    """Every finding of every language/focus uses this shape."""
+    f = {
+        "rule": rule,
+        "line": line,
+        "engine": engine,
+        "confidence": round(float(confidence), 4),
+        "source": source,
+        "guard": guard,
+        "sink": sink,
+        "reason": reason,
+    }
+    if severity:
+        f["severity"] = severity
+    return f
+
+
+def short(text: str, limit: int = 120) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+SUPPRESS_RE = re.compile(r"vetgate-ignore(?:\s*:\s*([A-Z_]+(?:\s*,\s*[A-Z_]+)*))?")
+
+
+def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
+    """Line -> suppressed rules (None = all). A `vetgate-ignore[: RULE, ...]` comment covers its line and the next."""
+    if not source:
+        return {}
+    out: dict[int, set[str] | None] = {}
+    for i, line in enumerate(source.decode("utf-8", errors="ignore").splitlines(), start=1):
+        m = SUPPRESS_RE.search(line)
+        if not m or ("//" not in line and "#" not in line and "/*" not in line):
+            continue
+        rules = {r.strip() for r in m.group(1).split(",")} if m.group(1) else None
+        for ln in (i, i + 1):
+            prev = out.get(ln, set())
+            out[ln] = None if rules is None or prev is None else (prev | rules)
+    return out
+
+
+def finalize(path: Path, findings: list[dict], min_severity: str, source: bytes | None = None,
+             disabled: set[str] | None = None) -> list[dict]:
+    """Dedupe by (line, rule) keeping the most severe, apply threshold, suppressions and disabled rules."""
+    min_rank = SEVERITY_RANK[min_severity]
+    supp = suppressions(source)
+    disabled = disabled or set()
+    seen, kept = set(), []
+    for f in sorted(findings, key=lambda f: (f["line"], f["rule"], -SEVERITY_RANK[f["severity"]])):
+        key = (f["line"], f["rule"])
+        if key in seen or SEVERITY_RANK[f["severity"]] < min_rank or f["rule"] in disabled:
+            continue
+        seen.add(key)
+        if f["line"] in supp and (supp[f["line"]] is None or f["rule"] in supp[f["line"]]):
+            continue
+        kept.append({"file": str(path), **f})
+    return kept
+
+
+# ------------------------------------------------------------------ file selection
+
+def _git(cwd: Path, *args: str) -> str:
+    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
+    return res.stdout
+
+
+def files_from_diff(target: Path, ref: str) -> list[Path]:
+    """Files changed vs ref plus untracked files, restricted to target when it is a directory."""
+    cwd = target if target.is_dir() else target.parent
+    top = Path(_git(cwd, "rev-parse", "--show-toplevel").strip())
+    names = set(_git(cwd, "diff", "--name-only", "--diff-filter=ACMR", ref, "--").splitlines())
+    names |= set(_git(cwd, "ls-files", "--others", "--exclude-standard").splitlines())
+    files = [top / n for n in sorted(names)]
+    if target.is_dir():
+        base = target.resolve()
+        files = [f for f in files if f.resolve().is_relative_to(base)]
+    return files
+
+
+def files_from_list(spec: str, base: Path | None = None) -> list[Path]:
+    text = sys.stdin.read() if spec == "-" else Path(spec).read_text(encoding="utf-8")
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        p = Path(line)
+        if not p.is_absolute() and base is not None and not p.exists():
+            p = base / p
+        out.append(p)
+    return out
+
+
+def expand_targets(targets: list[Path], extensions: set[str]) -> list[Path]:
+    files = []
+    for t in targets:
+        if t.is_file():
+            files.append(t)
+        elif t.is_dir():
+            files.extend(f for f in t.rglob("*") if f.suffix.lower() in extensions)
+        else:
+            raise FileNotFoundError(f"Target not found: {t}")
+    return files
+
+
+def keep_file(f: Path, explicit: bool, include_tests: bool, is_test) -> bool:
+    if not f.is_file():
+        return False
+    if not explicit and any(part in IGNORED_DIRS for part in f.parts):
+        return False
+    if not include_tests and not explicit and is_test(f):
+        return False
+    return True
+
+
+# ------------------------------------------------------------------ rendering
+
+def render_text(results: list[dict]) -> str:
+    lines = []
+    for r in results:
+        for f in r["findings"]:
+            lines.append(f"{f['file']}:{f['line']}: [{f['severity'].upper()}] {f['rule']} ({f['engine']}, {f['confidence']})")
+            for k in WHY_FIELDS:
+                if f.get(k):
+                    lines.append(f"    {k:<6}: {f[k]}")
+    return "\n".join(lines) if lines else "No findings."
+
+
+def render_compact(results: list[dict]) -> str:
+    """One line per finding, tuned for agents: minimal tokens, still actionable."""
+    lines = []
+    for r in results:
+        for f in r["findings"]:
+            src = f" src={short(f['source'], 50)}" if f.get("source") else ""
+            lines.append(f"{f['file']}:{f['line']} {f['severity'][0].upper()} {f['rule']}{src} | {short(f.get('guard') or '', 80)}")
+    return "\n".join(lines) if lines else "OK"
+
+
+SARIF_LEVEL = {"high": "error", "medium": "warning", "low": "note"}
+
+
+def render_sarif(results: list[dict], tool_version: str = "0.1.0") -> dict:
+    """SARIF 2.1.0 for GitHub code scanning and IDEs."""
+    rules: dict[str, dict] = {}
+    sarif_results = []
+    for r in results:
+        for f in r["findings"]:
+            rules.setdefault(f["rule"], {
+                "id": f["rule"],
+                "name": f["rule"].title().replace("_", ""),
+                "shortDescription": {"text": f["rule"].replace("_", " ").lower()},
+                "fullDescription": {"text": f.get("reason") or f["rule"]},
+                "defaultConfiguration": {"level": SARIF_LEVEL[f["severity"]]},
+                "properties": {"tags": [t for t in (f.get("module"), f.get("language")) if t]},
+            })
+            msg = " | ".join(f"{k}: {f[k]}" for k in WHY_FIELDS if f.get(k))
+            sarif_results.append({
+                "ruleId": f["rule"],
+                "level": SARIF_LEVEL[f["severity"]],
+                "message": {"text": msg},
+                "locations": [{"physicalLocation": {
+                    "artifactLocation": {"uri": Path(f["file"]).as_posix()},
+                    "region": {"startLine": f["line"]},
+                }}],
+                "properties": {"confidence": f["confidence"], "engine": f["engine"]},
+            })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "vetgate", "version": tool_version, "rules": list(rules.values())}},
+            "results": sarif_results,
+        }],
+    }

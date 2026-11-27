@@ -1,0 +1,59 @@
+# C# rules
+
+Scope for every rule: one file, one method/lambda at a time (closures inherit their parent's taint).
+"Request data" means: `[From*]` string parameters, string parameters of `[Http*]` actions and of
+`app.Map*` minimal-API lambdas, and `Request.Query/Form/Headers/RouteValues/Cookies/Body`.
+Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line or the line above.
+
+## Focus: security (default gate, blocks at medium+)
+
+| Rule | Sev | Flags | Does not flag | Fix |
+|---|---|---|---|---|
+| `SQL_INJ` | high | `$"..."`, `+` concatenation, dynamic `StringBuilder` or locals reaching `FromSqlRaw`, `ExecuteSqlRaw(Async)`, `SqlQueryRaw`, `CommandText`, `ExecuteReader/NonQuery/Scalar` (Dapper with `--include-dapper`) | literals, constants and never-reassigned literal locals, `{0}` positional params, `FromSqlInterpolated`, `SET x = '{guidId}'` | parameters (`@p`, `SqlParameter`, `FromSqlInterpolated`) |
+| `CMD_INJ` | high / medium | request data in `Process.Start` / `ProcessStartInfo` executable or arguments (high); command line built by interpolation of non-constants (medium) | constants, `ArgumentList.Add(x)`, values parsed to int/Guid | fixed executable + `ArgumentList` |
+| `PATH_TRAVERSAL` | high | request data reaching `File.*`, `Directory.*`, `FileStream`, `FileInfo`, `StreamReader/Writer`, `PhysicalFile` | `Path.GetFileName(x)`, `GetFullPath` + `StartsWith(base)`, `Contains("..")` / regex / allowlist guards, switch-to-literal mapping, Guid segments | reduce to a file name or check containment |
+| `INSECURE_DESERIALIZATION` | high | `BinaryFormatter`, `SoapFormatter`, `NetDataContractSerializer`, `LosFormatter`, `ObjectStateFormatter`; `TypeNameHandling.All/Objects/Arrays/Auto`; `JavaScriptSerializer` with a type resolver; DataContract/Xml serializers with a runtime `Type.GetType(...)` | `TypeNameHandling.None`, System.Text.Json, compile-time types | System.Text.Json into fixed DTOs |
+| `HARDCODED_SECRET` | high | Google/GitHub/OpenAI-style keys, PEM private keys, connection-string passwords | placeholders (`Password=required`) | Key Vault / user-secrets / env config |
+| `ENDPOINT_NO_AUTH` | high | `[Http*]` actions and HTTP-trigger `[Function]`s with no `[Authorize]`/`[AllowAnonymous]` on method or class | class-level policy, non-HTTP functions, minimal APIs (policy is usually applied on the group) | declare the policy explicitly |
+| `WEAK_CRYPTO` | medium | MD5/SHA1 in password/token/signature/auth contexts; DES/3DES/RC2 always | ETag, checksum, cache key, thumbprint uses | SHA-256+, HMAC-SHA256, PBKDF2/Argon2, AES-GCM |
+| `SSRF` | high | request data controlling the start (scheme/host) of a URL passed to `HttpClient.*Async`, `HttpRequestMessage`, `WebClient`, `WebRequest.Create`, `BaseAddress` | request data only in path/query under a fixed origin; host allowlist / `.Host` checks | fixed base URL + host allowlist |
+| `OPEN_REDIRECT` | medium | request data controlling the start of `Redirect*`, `Results.Redirect`, `RedirectResult` | `LocalRedirect`, `Url.IsLocalUrl`, `StartsWith("/")`, allowlists, fixed origin + query | `LocalRedirect` / `Url.IsLocalUrl` |
+| `XSS_RAW_HTML` | high | request data in `Html.Raw`, `HtmlString`, `MarkupString`, `Content(x, "text/html")` | `HtmlEncode`d values, `text/plain` | `HtmlEncoder` / sanitizer |
+| `XXE` | high | `DtdProcessing.Parse`, `XmlResolver = new XmlUrlResolver()`, `ProhibitDtd = false` | `DtdProcessing.Prohibit`, `XmlResolver = null` | keep defaults |
+| `CERT_VALIDATION_DISABLED` | high (low behind a config flag) | certificate callbacks that always return `true`, `DangerousAcceptAnyServerCertificateValidator` | callbacks with real checks (pinning, `SslPolicyErrors.None`) | validate chain or pin thumbprint |
+| `JWT_VALIDATION_DISABLED` | high | `ValidateIssuerSigningKey`, `RequireSignedTokens`, `ValidateLifetime`, `RequireExpirationTime` set to `false`; custom `SignatureValidator` | issuer/audience settings (multi-tenant setups) | keep signature + lifetime validation |
+| `INSECURE_RANDOM` | medium | `new Random()` / `Random.Shared` in token/password/OTP/nonce/reset contexts | jitter, backoff, sampling, test data | `RandomNumberGenerator` |
+| `CORS_PERMISSIVE` | high | `AllowCredentials()` with `AllowAnyOrigin()` or `SetIsOriginAllowed(_ => true)` | explicit `WithOrigins(...)`, any-origin without credentials | list trusted origins |
+
+## Focus: debug (low)
+
+| Rule | Flags |
+|---|---|
+| `DEBUG_CONSOLE_OUTPUT` | `Console.Write(Line)`, `Debug.Write(Line)`, `Trace.Write(Line)` |
+| `SECURITY_BYPASS_TODO` | `TODO/FIXME/HACK` markers in comments mentioning auth/validation/security; `skipAuth = true`, `IsAdmin = true`, `bypass*/mock* = true` |
+| `TEST_STUB_LEAK` | placeholder credentials (`password = "changeme"`), inline sequential test GUIDs, `Fake*/Mock*/Stub*` classes in production code |
+
+## Focus: quality (low)
+
+| Rule | Flags |
+|---|---|
+| `ASYNC_NO_TRY_CATCH` | async methods without a local try/catch or explicit throw |
+| `EMPTY_CATCH_BLOCK` | `catch { }` with no statement and no explaining comment |
+| `OVERLONG_METHOD` | > 120 lines or > 25 branch points |
+
+## Focus: practices (low)
+
+| Rule | Flags |
+|---|---|
+| `ASYNC_VOID` | `async void` outside `(object sender, EventArgs e)` handlers |
+| `SYNC_OVER_ASYNC` | `.GetAwaiter().GetResult()`, `.Wait()` on tasks |
+| `THREAD_SLEEP_IN_ASYNC` | `Thread.Sleep` inside async methods |
+| `LOG_INTERPOLATION` | `_log.LogX($"...")` / concatenated log messages |
+| `HTTPCLIENT_PER_CALL` | `new HttpClient()` inside methods (not constructors) |
+| `THROW_EX_RESETS_STACK` | `throw ex;` inside the catch that declared `ex` |
+
+## Known limits
+
+- No inter-procedural or cross-file flow: taint through your own helper methods, DI services or fields is not followed.
+- Name-based constant tracking: a local reused with the same name for dynamic text anywhere in the file is not trusted.
+- Business logic, IDOR/BOLA and tenant isolation are out of scope.
