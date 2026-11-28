@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vetgate"
 version = "0.5.4"
-description = "Fast local security, quality and accessibility gate for LLM-written code: C#, Node.js/TypeScript, HTML/JSX. Explainable rules, post-edit and pre-commit hooks."
+description = "Fast local security, quality and accessibility gate for LLM-written code: C#, Node.js/TypeScript, PHP, HTML/JSX. Explainable rules, post-edit and pre-commit hooks."
 readme = "README.md"
-keywords = ["security", "sast", "csharp", "dotnet", "nodejs", "typescript", "javascript", "accessibility", "llm", "code-review", "claude-code"]
+keywords = ["security", "sast", "csharp", "dotnet", "nodejs", "typescript", "javascript", "php", "accessibility", "llm", "code-review", "claude-code"]
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
     "tree-sitter-c-sharp>=0.23",
     "tree-sitter-javascript>=0.23",
     "tree-sitter-typescript>=0.23",
+    "tree-sitter-php>=0.23",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -22,6 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: C#",
     "Programming Language :: JavaScript",
+    "Programming Language :: PHP",
     "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance",
 ]

@@ -1,0 +1,45 @@
+"""PHP language pack (.php, .phtml; Blade .blade.php gets only the {!! !!} XSS check)."""
+import re
+from pathlib import Path
+
+NAME = "php"
+EXTENSIONS = {".php", ".phtml"}
+FOCUSES = {
+    "security": "php-security",
+    "debug": "php-debug",
+    "quality": "php-quality",
+    "practices": "php-practices",
+}
+TEST_RE = re.compile(r"(?i)(?:^|/)(?:tests?|spec)/|Test\.php$|_test\.php$|\.test\.php$")
+
+
+def is_test_file(path: Path) -> bool:
+    return bool(TEST_RE.search(path.as_posix()))
+
+
+def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
+    findings: list[dict] = []
+    if path.name.lower().endswith(".blade.php"):
+        if "security" in focuses:
+            from .security import analyze_blade
+            findings += analyze_blade(source.decode("utf-8", errors="ignore"))
+        for f in findings:
+            f.setdefault("language", NAME)
+        return findings, False
+    if max((len(x) for x in source[:200_000].split(b"\n")), default=0) > 3000:
+        return [], False  # minified / generated
+    from .common import parser
+    root = parser.parse(source).root_node
+    if "security" in focuses:
+        from . import cost, security
+        findings += security.analyze(root, source, path)
+        findings += cost.analyze(root, source)
+    if set(focuses) & {"debug", "quality", "practices"}:
+        from . import practices
+        findings += practices.analyze(root, source, focuses)
+        if "quality" in focuses:
+            from ...core import overlong_file
+            findings += overlong_file(source, NAME)
+    for f in findings:
+        f.setdefault("language", NAME)
+    return findings, root.has_error

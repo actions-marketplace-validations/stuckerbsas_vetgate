@@ -9,6 +9,7 @@ A fast, local, low-noise security, quality and accessibility gate for code writt
 |---|---|
 | C# / ASP.NET Core | `.cs`, Razor `.cshtml/.razor`, `appsettings*.json`, `web.config` |
 | Node.js / TypeScript | `.js .mjs .cjs .jsx .ts .mts .cts .tsx` (Express, Fastify, Koa, Next.js, NestJS, React) |
+| PHP | `.php .phtml`, Blade `{!! !!}` (plain PHP, Laravel, Symfony, WordPress) |
 | Markup | `.html .htm .vue .svelte` |
 
 What it checks, in every language (same base set, see [docs/rules/baseline.md](docs/rules/baseline.md)):
@@ -77,6 +78,16 @@ Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the lin
 `DEPRECATED_BUFFER_CTOR`, `ASYNC_PROMISE_EXECUTOR`, `IMG_NO_ALT`, `CLICK_NO_KEYBOARD`
 
 Details: [docs/rules/nodejs.md](docs/rules/nodejs.md)
+
+## Rules (PHP)
+
+**security**: `SQL_INJ`, `CMD_INJ`, `CODE_INJECTION`, `PATH_TRAVERSAL`, `SSRF`, `OPEN_REDIRECT`, `XSS_RAW_HTML`,
+`INSECURE_DESERIALIZATION`, `XXE`, `HARDCODED_SECRET`, `WEAK_CRYPTO`, `INSECURE_RANDOM`, `CERT_VALIDATION_DISABLED`,
+`LOG_SENSITIVE_DATA`, `EXCEPTION_DETAILS_IN_RESPONSE`, `PAID_API_UNBOUNDED`
+
+**debug / quality** (low): `DEBUG_CONSOLE_OUTPUT`, `EMPTY_CATCH_BLOCK`, `SELF_RECURSION`, `OVERLONG_METHOD`, `OVERLONG_FILE`
+
+Details: [docs/rules/php.md](docs/rules/php.md)
 
 ## Rules (C#)
 
