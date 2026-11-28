@@ -1,6 +1,6 @@
 ---
 name: vetgate
-description: Run the local deterministic security/quality vetgate on code you just wrote or changed (C# today) before reporting work as done, committing, or asking for an expensive review. Use after editing .cs files, before commits/PRs, and when asked to "check", "audit" or "review" changed code.
+description: Run the local deterministic security/quality vetgate on code you just wrote or changed (C#, Node.js/TypeScript, HTML/Vue/Svelte/JSX, Razor) before reporting work as done, committing, or asking for an expensive review. Use after editing .cs/.js/.ts/.tsx/.html files, before commits/PRs, and when asked to "check", "audit" or "review" changed code.
 ---
 
 # vetgate
@@ -12,7 +12,7 @@ reasoning about business logic, authorization models or cross-file data flow.
 
 ## When to run
 
-- After editing C# files: if the PostToolUse hook is installed you already get findings automatically.
+- After editing supported files: if the PostToolUse hook is installed you already get findings automatically.
 - Before saying a task is done, before a commit, and before spawning reviewers:
   `vetgate --diff --focus all --format compact`
 - On a single file you are reviewing: `vetgate path/to/File.cs --focus all --format text`

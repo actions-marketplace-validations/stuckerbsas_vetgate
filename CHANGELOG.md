@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+- Docs: README / PyPI page describe all languages, the baseline rule set, repo-level helper checks and
+  the pre-commit hook.
+
 ## 0.5.2
 - Fix: ignored folders are matched relative to the scanned directory, so a repo that lives under a
   `worktrees` folder is still scanned; edited / staged files are never dropped for being in `.claude`.

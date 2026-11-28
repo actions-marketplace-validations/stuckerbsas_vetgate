@@ -1,10 +1,27 @@
 # vetgate
 
-> **Beta.** C#, Node.js/TypeScript and HTML. Calibrated on a private 1,200-file .NET codebase and on public repos (eShop, nopCommerce, Bitwarden server, Jellyfin). Issues with false positives are very welcome.
+> **Beta.** Calibrated on a private 1,200-file .NET codebase and on public repos (eShop, nopCommerce,
+> Bitwarden server, Jellyfin, Ghost, cal.com, Payload, Vercel Commerce, Juice Shop). False-positive reports are very welcome.
 
-A fast, local, low-noise security and quality vetgate for code written or changed by LLM coding agents.
-C# / ASP.NET Core first (code, Razor views and appsettings/web.config); more languages plug into the same
-architecture.
+A fast, local, low-noise security, quality and accessibility gate for code written or changed by LLM coding agents.
+
+| Stack | Files |
+|---|---|
+| C# / ASP.NET Core | `.cs`, Razor `.cshtml/.razor`, `appsettings*.json`, `web.config` |
+| Node.js / TypeScript | `.js .mjs .cjs .jsx .ts .mts .cts .tsx` (Express, Fastify, Koa, Next.js, NestJS, React) |
+| Markup | `.html .htm .vue .svelte` |
+
+What it checks, in every language (same base set, see [docs/rules/baseline.md](docs/rules/baseline.md)):
+
+- **Security:** injection (SQL, NoSQL, command, code, regex, XXE), path traversal, SSRF, open redirect, XSS,
+  insecure deserialization, hardcoded secrets, weak crypto/random, disabled TLS/JWT validation, permissive CORS,
+  insecure cookies, secrets in logs, stack traces returned to clients, endpoints without auth.
+- **Billing:** paid APIs (Google Maps/Places/Gemini, OpenAI, Anthropic...) called in loops or render effects
+  without a rate limit, cache or cap.
+- **Accessibility and loaded scripts:** images without `alt`, click handlers unusable by keyboard, external
+  scripts without Subresource Integrity.
+- **Quality and practices:** functions over 80 lines / 15 branches, files over 500 lines, self-recursion,
+  empty catch, async without error handling, debug leftovers, duplicated / unused / catch-all helpers.
 
 - **Deterministic and explainable.** Every finding says where the data comes from (`source`), which control is
   missing (`guard`), where it lands (`sink`) and why that is exploitable (`reason`).
@@ -71,15 +88,25 @@ Details: [docs/rules/nodejs.md](docs/rules/nodejs.md)
 (`ENDPOINT_NO_AUTH` is reported as low: many apps expose public endpoints without `[AllowAnonymous]`.)
 
 **debug** (low): `DEBUG_CONSOLE_OUTPUT`, `SECURITY_BYPASS_TODO`, `TEST_STUB_LEAK`
-**quality** (low): `ASYNC_NO_TRY_CATCH`, `EMPTY_CATCH_BLOCK`, `OVERLONG_METHOD`
+**quality** (low): `ASYNC_NO_TRY_CATCH`, `EMPTY_CATCH_BLOCK`, `OVERLONG_METHOD` (80 lines / 15 branches),
+`OVERLONG_FILE` (500 lines), `SELF_RECURSION`
 **practices** (low): `ASYNC_VOID`, `SYNC_OVER_ASYNC`, `THREAD_SLEEP_IN_ASYNC`, `LOG_INTERPOLATION`,
 `HTTPCLIENT_PER_CALL`, `THROW_EX_RESETS_STACK`, `STRING_CONCAT_IN_LOOP`, `DISPOSABLE_NOT_DISPOSED`,
-`COUNT_INSTEAD_OF_ANY`, `GC_COLLECT`, `FIRE_AND_FORGET_TASK`, `DEV_EXCEPTION_PAGE_UNGUARDED`
+`COUNT_INSTEAD_OF_ANY`, `GC_COLLECT`, `FIRE_AND_FORGET_TASK`, `DEV_EXCEPTION_PAGE_UNGUARDED`, `SYNC_IO_IN_HANDLER`
 
-**Razor views** (`.cshtml`, `.razor`): `XSS_RAW_HTML` for `Html.Raw` / `MarkupString`.
+**Razor views** (`.cshtml`, `.razor`): `XSS_RAW_HTML` for `Html.Raw` / `MarkupString`, plus `IMG_NO_ALT`,
+`CLICK_NO_KEYBOARD`, `SCRIPT_NO_SRI`.
 **Config files** (`appsettings*.json`, `web.config`, `app.config`): `HARDCODED_SECRET`.
 
 Full reference (what is flagged, what is not, how to fix): [docs/rules/csharp.md](docs/rules/csharp.md)
+
+## Repo-level helper checks
+
+A full scan with `--focus quality` (any language) also looks across files: `DUPLICATE_HELPER` (copy-pasted
+function bodies), `UNUSED_HELPER` (helpers nothing calls), `HELPER_GRAB_BAG` (utils/helpers files with more
+than 15 functions) and `REINVENTED_STDLIB` (hand-written `deepClone`, `IsNullOrEmpty`...). They are low and
+never run in the hooks or with `--diff`. Every language implements the same base set:
+[docs/rules/baseline.md](docs/rules/baseline.md).
 
 ## Example
 
@@ -100,6 +127,11 @@ Controllers/ToolsController.cs:19: [HIGH] CMD_INJ (deterministic, 1.0)
   ```json
   { "hooks": { "PostToolUse": [ { "matcher": "Edit|Write|MultiEdit", "hooks": [
       { "type": "command", "command": "vetgate-hook", "timeout": 30 } ] } ] } }
+  ```
+- **git pre-commit hook:** `hooks/pre_commit.py` checks the staged files, blocks the commit on medium+ findings
+  and lists low ones without blocking (skip once with `git commit --no-verify`). Add to `.git/hooks/pre-commit`:
+  ```sh
+  python /path/to/vetgate/hooks/pre_commit.py || exit 1
   ```
 - **Skill:** [SKILL.md](SKILL.md) tells an agent when to run the vetgate and how to act on the results.
 

@@ -8,14 +8,16 @@ the reasoning about business logic. Every finding explains itself with `source` 
 `guard` (the missing control), `sink` (where it lands) and `reason` (why that is exploitable).
 
 - Repo: https://github.com/stuckerbsas/vetgate (public, MIT). PyPI: `pip install vetgate`.
-- Status: C# complete; Node.js / TypeScript and HTML added in 0.4.0 (unreleased until tagged). Next stack: PHP.
+- Status (0.5.2 on PyPI): C#, Node.js / TypeScript, HTML/Vue/Svelte markup. Next stack: PHP.
+- Every pack implements the shared baseline in `docs/rules/baseline.md`; new packs start from that list.
 
 ## Principles (do not break)
 
 1. **Low noise beats coverage.** Medium/high findings must be close to 0 false positives on real code.
    Anything noisy goes to `low` (reported, never blocks).
 2. **Single-file scope.** Taint is tracked per method/lambda and through private/static helpers *in the same
-   file*. No cross-file or whole-program analysis, and no business logic, IDOR or tenant isolation.
+   file*. No cross-file taint, and no business logic, IDOR or tenant isolation. The only repo-wide checks are
+   the helper rules in `vetgate/repo.py` (full scans with `--focus quality`, never in the hooks or `--diff`).
 3. **Every rule needs a fixture and a false-positive check.** Write the fixture first (vulnerable and safe
    cases side by side), then the rule, then `run_fixtures.py` must be all green, including 0 medium+ findings
    on the real-codebase targets.
@@ -33,19 +35,27 @@ the reasoning about business logic. Every finding explains itself with `source` 
 vetgate/cli.py          CLI: targets, --focus, --lang, --diff, --files-from, formats, exit codes; `report`/`feedback` subcommands
 vetgate/core.py         finding schema (make_finding), severities, suppressions (vetgate-ignore), finalize, diff/file selection, text/compact/SARIF
 vetgate/hook.py         Claude Code PostToolUse hook (`vetgate-hook`): medium+ anywhere, low only on changed lines; silent when clean
+vetgate/repo.py         repo-level helper checks: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
+vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
+hooks/post_edit_gate.py repo-checkout wrapper for the PostToolUse hook
+hooks/pre_commit.py     git pre-commit hook on staged files: blocks medium+, lists low (skip once: --no-verify)
 vetgate/feedback.py     local case log (~/.vetgate/findings.jsonl), resolve (fixed/suppressed), dataset export, issue report
 vetgate/languages/__init__.py   registry: LANGUAGE_PACKAGES, for_path() (extension + optional accepts())
 vetgate/languages/csharp/       common.py (parser, TaintAnalyzer, helpers), security.py, security_web.py, security_extra.py,
-                                debug.py, quality.py, practices.py, practices_more.py
-vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML
+                                debug.py, quality.py, practices.py, practices_more.py,
+                                cost.py (PAID_API_UNBOUNDED, SELF_RECURSION), parity.py (CODE_INJECTION, NOSQL_INJ,
+                                SYNC_IO_IN_HANDLER)
+vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML + markup rules
 vetgate/languages/dotnetconfig/ appsettings*.json, web/app.config: HARDCODED_SECRET
-vetgate/languages/nodejs/       common.py (parsers, TaintAnalyzer), security.py, cost.py (PAID_API_UNBOUNDED), practices.py
+vetgate/languages/nodejs/       common.py (parsers, TaintAnalyzer), security.py, cost.py (PAID_API_UNBOUNDED),
+                                practices.py (incl. SELF_RECURSION), extra.py (baseline parity rules)
 vetgate/languages/html/         .html/.htm/.vue/.svelte -> vetgate/markup.py
-vetgate/markup.py               IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (also run for .jsx/.tsx and Razor)
 fixtures/<lang>/*_fixture.*     regression fixtures (FIXTURE-RULES header + EXPECT markers)
-tests/test_fixtures.py          stdlib unittest: fixtures, core, feedback/redaction
+tests/test_fixtures.py          fixtures, core, feedback/redaction
+tests/test_repo.py              repo-level helper rules
 run_fixtures.py                 fixtures + false-positive targets (from --fp-target, $VETGATE_FP_TARGETS, vetgate.local.json)
-docs/rules/csharp.md            rule reference: what is flagged, what is not, how to fix
+docs/rules/csharp.md, nodejs.md rule references
+docs/rules/baseline.md          rules every language pack must implement
 SKILL.md                        agent skill: when to run the gate and how to act on findings
 ```
 
@@ -73,9 +83,10 @@ why-fields. Register the pack in `LANGUAGE_PACKAGES`.
 ```
 vetgate <paths> [--focus security,debug,quality,practices,all] [--format json|text|compact|sarif]
 vetgate <repo> --diff [REF]          only changed files
+vetgate <repo> --focus quality       includes the repo-level helper checks (full scans only)
 vetgate feedback [--export cases.jsonl]
 vetgate report FILE:LINE [--kind false-positive|missed-issue] [--open]
-python -m unittest discover -s tests
+python -m pytest -q   (or python -m unittest discover -s tests)
 python run_fixtures.py               needs vetgate.local.json (gitignored) with {"fp_targets": [...]}
 ```
 
@@ -97,20 +108,32 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
 - Public repos used for false-positive triage: dotnet/eShop, nopSolutions/nopCommerce, bitwarden/server,
   jellyfin/jellyfin. The remaining medium+ hits there were reviewed and are true positives (e.g. stack trace
   returned in a Bitwarden SSO endpoint, tokens logged in eShop webhooks).
+- Node: TryGhost/Ghost, payload, vercel/commerce (0 medium+), juice-shop (intentional vulns found), cal.com
+  (remaining hits reviewed: Math.random API keys, rejectUnauthorized:false, logged tokens).
+- Thresholds: OVERLONG_METHOD 80 lines / 15 branches (own body, nested functions and JSX components excluded),
+  OVERLONG_FILE 500 lines, DUPLICATE_HELPER >= 8 lines and 60 tokens, HELPER_GRAB_BAG > 15 functions.
+- Scans skip `.claude`, `.worktrees`, `worktrees` only below the scanned directory (agent copies of the repo).
 
-## Current state (0.3.x)
+## Current state (0.5.x)
 
-- C# security (22 rules): SQL_INJ, CMD_INJ, PATH_TRAVERSAL, INSECURE_DESERIALIZATION, HARDCODED_SECRET,
-  WEAK_CRYPTO, SSRF, OPEN_REDIRECT, XSS_RAW_HTML, XXE, CERT_VALIDATION_DISABLED, JWT_VALIDATION_DISABLED,
-  JWT_HTTPS_METADATA_DISABLED, INSECURE_RANDOM, CORS_PERMISSIVE, LDAP_INJ, XPATH_INJ, REGEX_INJECTION,
-  INSECURE_COOKIE, LOG_SENSITIVE_DATA, EXCEPTION_DETAILS_IN_RESPONSE, ENDPOINT_NO_AUTH (low).
-- Practices (12), quality (3), debug (3); Razor views; appsettings/web.config secrets.
+- C# security: SQL_INJ, CMD_INJ, CODE_INJECTION, NOSQL_INJ, PATH_TRAVERSAL, INSECURE_DESERIALIZATION,
+  HARDCODED_SECRET, WEAK_CRYPTO, SSRF, OPEN_REDIRECT, XSS_RAW_HTML, XXE, CERT_VALIDATION_DISABLED,
+  JWT_VALIDATION_DISABLED, JWT_HTTPS_METADATA_DISABLED, INSECURE_RANDOM, CORS_PERMISSIVE, LDAP_INJ, XPATH_INJ,
+  REGEX_INJECTION, INSECURE_COOKIE, LOG_SENSITIVE_DATA, EXCEPTION_DETAILS_IN_RESPONSE, PAID_API_UNBOUNDED,
+  ENDPOINT_NO_AUTH (low). Plus practices, quality (incl. SELF_RECURSION, OVERLONG_FILE) and debug.
+- Node.js security: the same baseline plus PROTOTYPE_POLLUTION; practices: console output, sync I/O in
+  handlers, promises without catch, process.exit, new Buffer, async executors, ASYNC_NO_TRY_CATCH.
+- Markup (HTML/Vue/Svelte/JSX/TSX/Razor): IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI.
+- Repo-level: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB.
+- Hooks: PostToolUse (per edit) and git pre-commit (staged files; installed locally in Project Kryoss as a
+  line in `.git/hooks/pre-commit`, before the team's secret scan).
 - Feedback loop: local case log, fixed/suppressed labels, dataset export, reviewed GitHub reports.
 
 ## Next steps
 
-1. **nodejs pack** (JS/TS, tree-sitter): CMD_INJ (child_process), CODE_INJECTION (eval/new Function/vm),
-   SQL_INJ (pg/mysql2/knex.raw/$queryRawUnsafe), PATH_TRAVERSAL (fs/res.sendFile), HARDCODED_SECRET, plus
-   SSRF and open redirect with the same leading-taint idea. Calibrate on real Express/Nest/Next repos.
-2. Later: php pack, a ready-to-use GitHub Action (SARIF in PRs), a per-repo `.vetgate.toml`, a baseline mode
-   (only new findings), and a learned second layer trained on exported cases once there are a few hundred.
+1. php pack, starting from docs/rules/baseline.md.
+2. Known trade-offs flagged by security review (kept for low noise, revisit with data): files with lines over
+   3000 chars are skipped as minified; guard names are function-wide, not dominance-checked; the path
+   traversal resolve+startsWith check is function-wide.
+3. Later: a ready-to-use GitHub Action (SARIF in PRs), a per-repo `.vetgate.toml`, a baseline mode (only new
+   findings), and a learned second layer trained on exported cases once there are a few hundred.

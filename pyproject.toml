@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vetgate"
-version = "0.5.2"
-description = "Fast local security & quality gate for LLM-generated code (C#, Node.js/TypeScript, HTML). Deterministic, explainable, millisecond diff mode."
+version = "0.5.3"
+description = "Fast local security, quality and accessibility gate for LLM-written code: C#, Node.js/TypeScript, HTML/JSX. Explainable rules, post-edit and pre-commit hooks."
 readme = "README.md"
 keywords = ["security", "sast", "csharp", "dotnet", "nodejs", "typescript", "javascript", "accessibility", "llm", "code-review", "claude-code"]
 requires-python = ">=3.10"
@@ -22,6 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: C#",
     "Programming Language :: JavaScript",
+    "Programming Language :: TypeScript",
     "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance",
 ]
