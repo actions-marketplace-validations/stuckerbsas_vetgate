@@ -11,7 +11,7 @@ from ..csharp.common import is_test_file  # noqa: F401
 
 NAME = "razor"
 EXTENSIONS = {".cshtml", ".razor"}
-FOCUSES = {"security": "razor-security"}
+FOCUSES = {"security": "razor-security", "practices": "razor-practices"}
 
 RAW_START_RE = re.compile(r"Html\.Raw\s*\(|new\s+MarkupString\s*\(|\(\s*MarkupString\s*\)\s*")
 SAFE_ARG_RE = re.compile(
@@ -38,11 +38,12 @@ def _arg_after(text: str, start: int, cast: bool) -> str:
 
 
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
-    if "security" not in focuses:
-        return [], False
+    from ...markup import analyze as markup_analyze
     text = source.decode("utf-8", errors="ignore")
+    findings = markup_analyze(text, focuses, NAME)
+    if "security" not in focuses:
+        return findings, False
     line_starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == "\n"]
-    findings = []
     for m in RAW_START_RE.finditer(text):
         cast = "MarkupString)" in m.group(0).replace(" ", "")
         arg = _arg_after(text, m.end(), cast).strip()

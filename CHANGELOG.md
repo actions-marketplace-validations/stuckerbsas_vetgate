@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+- Node.js / TypeScript pack (`.js .mjs .cjs .jsx .ts .mts .cts .tsx`): 18 security rules with request-data
+  taint (Express, Fastify, Koa, Next.js, NestJS) plus debug / quality / practices rules. See docs/rules/nodejs.md.
+- `PAID_API_UNBOUNDED` (medium): paid API calls (Google Maps/Places/Gemini, OpenAI, Anthropic, ...) inside
+  loops, `.map/.forEach`, `setInterval` or `useEffect` without deps, in files with no rate limit / cache / cap.
+- `SELF_RECURSION` (quality, low): functions that call themselves.
+- HTML / Vue / Svelte pack, plus markup checks in JSX/TSX and Razor: `IMG_NO_ALT`, `CLICK_NO_KEYBOARD`
+  (practices, low) and `SCRIPT_NO_SRI` (external script/stylesheet without `integrity=`; medium over http).
+
 ## 0.3.3
 - Case-log snippets drop whole PEM key blocks and unquoted high-entropy lines (fail closed).
 - CLAUDE.md project guide for coding agents.

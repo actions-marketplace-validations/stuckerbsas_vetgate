@@ -8,7 +8,7 @@ the reasoning about business logic. Every finding explains itself with `source` 
 `guard` (the missing control), `sink` (where it lands) and `reason` (why that is exploitable).
 
 - Repo: https://github.com/stuckerbsas/vetgate (public, MIT). PyPI: `pip install vetgate`.
-- Status: C# is complete for now (see "Current state"). Next stack: Node.js / TypeScript.
+- Status: C# complete; Node.js / TypeScript and HTML added in 0.4.0 (unreleased until tagged). Next stack: PHP.
 
 ## Principles (do not break)
 
@@ -39,6 +39,9 @@ vetgate/languages/csharp/       common.py (parser, TaintAnalyzer, helpers), secu
                                 debug.py, quality.py, practices.py, practices_more.py
 vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML
 vetgate/languages/dotnetconfig/ appsettings*.json, web/app.config: HARDCODED_SECRET
+vetgate/languages/nodejs/       common.py (parsers, TaintAnalyzer), security.py, cost.py (PAID_API_UNBOUNDED), practices.py
+vetgate/languages/html/         .html/.htm/.vue/.svelte -> vetgate/markup.py
+vetgate/markup.py               IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (also run for .jsx/.tsx and Razor)
 fixtures/<lang>/*_fixture.*     regression fixtures (FIXTURE-RULES header + EXPECT markers)
 tests/test_fixtures.py          stdlib unittest: fixtures, core, feedback/redaction
 run_fixtures.py                 fixtures + false-positive targets (from --fp-target, $VETGATE_FP_TARGETS, vetgate.local.json)

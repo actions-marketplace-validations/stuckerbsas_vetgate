@@ -1,0 +1,20 @@
+<!-- FIXTURE-RULES: IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI -->
+<!doctype html>
+<html>
+<head>
+  <script src="https://cdn.example.com/lib.js"></script> <!-- EXPECT: SCRIPT_NO_SRI -->
+  <script src="http://cdn.example.com/old.js" integrity="sha384-abc"></script> <!-- EXPECT: SCRIPT_NO_SRI -->
+  <script src="https://cdn.example.com/ok.js" integrity="sha384-abc" crossorigin="anonymous"></script> <!-- SAFE -->
+  <script src="/js/app.js"></script> <!-- SAFE: same origin -->
+  <link rel="stylesheet" href="https://cdn.example.com/x.css"> <!-- EXPECT: SCRIPT_NO_SRI -->
+  <link rel="icon" href="https://cdn.example.com/favicon.ico"> <!-- SAFE: not code -->
+</head>
+<body>
+  <img src="logo.png"> <!-- EXPECT: IMG_NO_ALT -->
+  <img src="hero.png" alt="Team at work"> <!-- SAFE -->
+  <img src="line.png" alt=""> <!-- SAFE: decorative -->
+  <div onclick="go()">Open</div> <!-- EXPECT: CLICK_NO_KEYBOARD -->
+  <div onclick="go()" onkeydown="go()" tabindex="0" role="button">Open</div> <!-- SAFE -->
+  <button onclick="go()">Open</button> <!-- SAFE: native button -->
+</body>
+</html>

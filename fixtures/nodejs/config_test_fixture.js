@@ -1,0 +1,57 @@
+// FIXTURE-RULES: HARDCODED_SECRET, CERT_VALIDATION_DISABLED, CORS_PERMISSIVE, JWT_VALIDATION_DISABLED, INSECURE_RANDOM, WEAK_CRYPTO, LOG_SENSITIVE_DATA, INSECURE_COOKIE
+const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
+const cors = require("cors");
+const session = require("express-session");
+const https = require("https");
+
+// ---------------- HARDCODED_SECRET
+const JWT_SECRET = "f3a9c27d1e84b6b0a5d2"; // EXPECT: HARDCODED_SECRET
+const db = { url: "postgres://app:Fake-Pass-9127@db.internal:5432/app" }; // EXPECT: HARDCODED_SECRET
+const token = jwt.sign({ sub: 1 }, "my-hardcoded-signing-key"); // EXPECT: HARDCODED_SECRET
+app.use(session({ secret: process.env.SESSION_SECRET, resave: false })); // SAFE: env
+const cfg = { apiKey: "", password: "<set via env>", clientSecret: process.env.CLIENT_SECRET }; // SAFE
+
+// ---------------- CERT_VALIDATION_DISABLED
+const agent = new https.Agent({ rejectUnauthorized: false }); // EXPECT: CERT_VALIDATION_DISABLED
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"; // EXPECT: CERT_VALIDATION_DISABLED
+
+// ---------------- CORS_PERMISSIVE
+app.use(cors({ origin: true, credentials: true })); // EXPECT: CORS_PERMISSIVE
+app.use(cors({ origin: ["https://app.example.com"], credentials: true })); // SAFE
+app.use(cors({ origin: "*" })); // SAFE: no credentials
+
+// ---------------- JWT_VALIDATION_DISABLED
+function check(t) {
+  return jwt.verify(t, process.env.JWT_KEY, { algorithms: ["HS256", "none"] }); // EXPECT: JWT_VALIDATION_DISABLED
+}
+function checkOk(t) {
+  return jwt.verify(t, process.env.JWT_KEY, { algorithms: ["HS256"] });
+}
+
+// ---------------- INSECURE_RANDOM
+function makeResetToken() {
+  return Math.random().toString(36).slice(2); // EXPECT: INSECURE_RANDOM
+}
+function makeSafeToken() {
+  return crypto.randomBytes(32).toString("hex");
+}
+const jitterMs = Math.random() * 100; // SAFE: jitter
+
+// ---------------- WEAK_CRYPTO
+function hashPassword(pw) {
+  return crypto.createHash("md5").update(pw).digest("hex"); // EXPECT: WEAK_CRYPTO
+}
+function etagFor(body) {
+  return crypto.createHash("md5").update(body).digest("hex"); // SAFE: etag
+}
+
+// ---------------- LOG_SENSITIVE_DATA
+function login(user, password) {
+  console.log("login", user.email, password); // EXPECT: LOG_SENSITIVE_DATA
+  logger.info({ email: user.email, tokenType: "bearer" }); // SAFE
+}
+
+// ---------------- INSECURE_COOKIE
+app.use(session({ secret: process.env.S, cookie: { secure: false } })); // EXPECT: INSECURE_COOKIE
+app.use(session({ secret: process.env.S, cookie: { secure: process.env.NODE_ENV === "production" } })); // SAFE

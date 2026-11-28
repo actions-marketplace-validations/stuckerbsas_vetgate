@@ -1,6 +1,6 @@
 # vetgate
 
-> **Beta.** C# only for now. Calibrated on a private 1,200-file .NET codebase and on public repos (eShop, nopCommerce, Bitwarden server, Jellyfin). Issues with false positives are very welcome.
+> **Beta.** C#, Node.js/TypeScript and HTML. Calibrated on a private 1,200-file .NET codebase and on public repos (eShop, nopCommerce, Bitwarden server, Jellyfin). Issues with false positives are very welcome.
 
 A fast, local, low-noise security and quality vetgate for code written or changed by LLM coding agents.
 C# / ASP.NET Core first (code, Razor views and appsettings/web.config); more languages plug into the same
@@ -47,6 +47,19 @@ git diff --name-only | vetgate --files-from -
 Exit code: `0` clean, `1` findings at or above the threshold, `2` error.
 
 Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the line above.
+
+## Rules (Node.js / TypeScript, HTML)
+
+**security**: `CMD_INJ`, `CODE_INJECTION`, `SQL_INJ`, `NOSQL_INJ`, `PATH_TRAVERSAL`, `SSRF`, `OPEN_REDIRECT`,
+`XSS_RAW_HTML`, `PROTOTYPE_POLLUTION`, `HARDCODED_SECRET`, `WEAK_CRYPTO`, `INSECURE_RANDOM`, `LOG_SENSITIVE_DATA`,
+`CORS_PERMISSIVE`, `JWT_VALIDATION_DISABLED`, `EXCEPTION_DETAILS_IN_RESPONSE`, `CERT_VALIDATION_DISABLED`,
+`INSECURE_COOKIE`, `PAID_API_UNBOUNDED` (billing), `SCRIPT_NO_SRI` (HTML/JSX/Razor)
+
+**debug / quality / practices** (low): `DEBUG_CONSOLE_OUTPUT`, `SECURITY_BYPASS_TODO`, `EMPTY_CATCH_BLOCK`,
+`SELF_RECURSION`, `SYNC_IO_IN_HANDLER`, `PROMISE_WITHOUT_CATCH`, `PROCESS_EXIT_IN_HANDLER`,
+`DEPRECATED_BUFFER_CTOR`, `ASYNC_PROMISE_EXECUTOR`, `IMG_NO_ALT`, `CLICK_NO_KEYBOARD`
+
+Details: [docs/rules/nodejs.md](docs/rules/nodejs.md)
 
 ## Rules (C#)
 

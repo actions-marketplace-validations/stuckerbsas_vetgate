@@ -1,0 +1,46 @@
+"""Node.js / TypeScript language pack (.js .mjs .cjs .jsx .ts .mts .cts .tsx)."""
+from pathlib import Path
+
+from .common import is_test_file, parser_for  # noqa: F401
+
+import re
+
+I18N_PATH_RE = re.compile(r"(?i)/(?:translations?|locales?|i18n|lang|languages|messages)/")
+
+NAME = "nodejs"
+EXTENSIONS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+FOCUSES = {
+    "security": "nodejs-security",
+    "debug": "nodejs-debug",
+    "quality": "nodejs-quality",
+    "practices": "nodejs-practices",
+}
+
+
+def accepts(path: Path) -> bool:
+    name = path.name.lower()
+    # Minified bundles and type declarations are not source code.
+    if name.endswith((".min.js", ".d.ts", ".bundle.js")) or ".chunk." in name:
+        return False
+    return True
+
+
+def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
+    if max((len(x) for x in source[:200_000].split(b"\n")), default=0) > 3000:
+        return [], False  # minified / generated bundle
+    root = parser_for(path).parse(source).root_node
+    findings: list[dict] = []
+    if "security" in focuses:
+        from . import security
+        from . import cost
+        findings += security.analyze(root, source, i18n=bool(I18N_PATH_RE.search(path.as_posix())))
+        findings += cost.analyze(root, source)
+    if set(focuses) & {"debug", "quality", "practices"}:
+        from . import practices
+        findings += practices.analyze(root, source, focuses)
+    if path.suffix.lower() in {".jsx", ".tsx"}:
+        from ...markup import analyze as markup_analyze
+        findings += markup_analyze(source.decode("utf-8", errors="ignore"), focuses, NAME)
+    for f in findings:
+        f.setdefault("language", NAME)
+    return findings, root.has_error
