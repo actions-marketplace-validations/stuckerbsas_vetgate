@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.4
+- Same as 0.5.3 (not published: PyPI rejected an invalid classifier).
+
 ## 0.5.3
 - Docs: README / PyPI page describe all languages, the baseline rule set, repo-level helper checks and
   the pre-commit hook.
