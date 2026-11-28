@@ -22,4 +22,6 @@ CLICK_NO_KEYBOARD (markup)
 
 Not in the base set because they are ecosystem-specific: LDAP_INJ and XPATH_INJ (C#), PROTOTYPE_POLLUTION (JS), and the .NET and Node runtime practice rules.
 
-New packs (PHP, Python...) start from this list.
+PHP pack, not yet implemented: NOSQL_INJ, REGEX_INJECTION, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE, INSECURE_COOKIE, ENDPOINT_NO_AUTH, SECURITY_BYPASS_TODO, TEST_STUB_LEAK, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
+
+New packs (Python...) start from this list.

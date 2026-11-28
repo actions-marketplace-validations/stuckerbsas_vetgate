@@ -8,7 +8,7 @@ the reasoning about business logic. Every finding explains itself with `source` 
 `guard` (the missing control), `sink` (where it lands) and `reason` (why that is exploitable).
 
 - Repo: https://github.com/stuckerbsas/vetgate (public, MIT). PyPI: `pip install vetgate`.
-- Status (0.5.2 on PyPI): C#, Node.js / TypeScript, HTML/Vue/Svelte markup. Next stack: PHP.
+- Status (0.5.2 on PyPI): C#, Node.js / TypeScript, HTML/Vue/Svelte markup; PHP pack on `feat/php`.
 - Every pack implements the shared baseline in `docs/rules/baseline.md`; new packs start from that list.
 
 ## Principles (do not break)
@@ -51,6 +51,8 @@ vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML + markup rules
 vetgate/languages/dotnetconfig/ appsettings*.json, web/app.config: HARDCODED_SECRET
 vetgate/languages/nodejs/       common.py (parsers, TaintAnalyzer), security.py, cost.py (PAID_API_UNBOUNDED),
                                 practices.py (incl. SELF_RECURSION), extra.py (baseline parity rules)
+vetgate/languages/php/          .php/.phtml: common.py (parser, TaintAnalyzer), security.py (baseline + Blade {!! !!}),
+                                cost.py (PAID_API_UNBOUNDED), practices.py (debug/quality)
 vetgate/languages/html/         .html/.htm/.vue/.svelte -> vetgate/markup.py
 fixtures/<lang>/*_fixture.*     regression fixtures (FIXTURE-RULES header + EXPECT markers)
 tests/test_fixtures.py          fixtures, core, feedback/redaction
@@ -58,7 +60,7 @@ tests/test_repo.py              repo-level helper rules
 tests/test_config.py            .vetgate.toml parsing, CLI precedence, exclude, thresholds
 docs/vetgate.example.toml       commented example config
 run_fixtures.py                 fixtures + false-positive targets (from --fp-target, $VETGATE_FP_TARGETS, vetgate.local.json)
-docs/rules/csharp.md, nodejs.md rule references
+docs/rules/csharp.md, nodejs.md, php.md rule references
 docs/rules/baseline.md          rules every language pack must implement
 SKILL.md                        agent skill: when to run the gate and how to act on findings
 ```
@@ -115,6 +117,7 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
   returned in a Bitwarden SSO endpoint, tokens logged in eShop webhooks).
 - Node: TryGhost/Ghost, payload, vercel/commerce (0 medium+), juice-shop (intentional vulns found), cal.com
   (remaining hits reviewed: Math.random API keys, rejectUnauthorized:false, logged tokens).
+- PHP: monicahq/monica (0 medium+), WordPress (5 reviewed medium+, see docs/rules/php.md), DVWA (vulns found).
 - Thresholds: OVERLONG_METHOD 80 lines / 15 branches (own body, nested functions and JSX components excluded),
   OVERLONG_FILE 500 lines, DUPLICATE_HELPER >= 8 lines and 60 tokens, HELPER_GRAB_BAG > 15 functions.
 - Scans skip `.claude`, `.worktrees`, `worktrees` only below the scanned directory (agent copies of the repo).
@@ -136,7 +139,7 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
 
 ## Next steps
 
-1. php pack, starting from docs/rules/baseline.md.
+1. PHP pack gaps: NOSQL_INJ, REGEX_INJECTION, JWT/CORS/cookie rules, ENDPOINT_NO_AUTH (see docs/rules/php.md).
 2. Known trade-offs flagged by security review (kept for low noise, revisit with data): files with lines over
    3000 chars are skipped as minified; guard names are function-wide, not dominance-checked; the path
    traversal resolve+startsWith check is function-wide.

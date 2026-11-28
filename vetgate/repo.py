@@ -20,6 +20,7 @@ HELPER_FILE_RE = re.compile(r"(?i)util(?:s|ities)?|helpers?|^(?:common|misc|tool
 FN_TYPES = {
     "nodejs": {"function_declaration", "method_definition", "arrow_function", "function_expression"},
     "csharp": {"method_declaration", "local_function_statement"},
+    "php": {"function_definition", "method_declaration"},
 }
 STDLIB = {
     "nodejs": {
@@ -40,6 +41,13 @@ STDLIB = {
         "tohex": "Convert.ToHexString", "frombase64": "Convert.FromBase64String", "tobase64": "Convert.ToBase64String",
         "clamp": "Math.Clamp", "combinepath": "Path.Combine", "sha256": "SHA256.HashData",
     },
+    "php": {
+        "startswith": "str_starts_with()", "endswith": "str_ends_with()", "contains": "str_contains()",
+        "strcontains": "str_contains()", "isjson": "json_validate() (PHP 8.3)", "arrayflatten": "array_merge(...$arrays)",
+        "generateuuid": "random_bytes() / a UUID library already in composer.json", "slugify": "Str::slug() (Laravel)",
+        "isassoc": "array_is_list()", "isemail": "filter_var($v, FILTER_VALIDATE_EMAIL)",
+        "isvalidemail": "filter_var($v, FILTER_VALIDATE_EMAIL)", "randomstring": "bin2hex(random_bytes(n))",
+    },
 }
 NAME_FIELD = {"variable_declarator": "name"}
 
@@ -51,6 +59,9 @@ def _parse(path: Path, lang: str, src: bytes):
     if lang == "csharp":
         from .languages.csharp.common import cs_parser
         return cs_parser.parse(src).root_node
+    if lang == "php" and not path.name.lower().endswith(".blade.php"):
+        from .languages.php.common import parser as php_parser
+        return php_parser.parse(src).root_node
     return None
 
 
@@ -76,7 +87,8 @@ def _norm_body(body, src: bytes) -> str:
     for n in _walk(body):
         if n.child_count:
             continue
-        if n.type in {"string_fragment", "number", "integer_literal", "string_literal_content", "real_literal"}:
+        if n.type in {"string_fragment", "number", "integer_literal", "string_literal_content", "real_literal",
+                                 "string_content", "integer", "float"}:
             toks.append("LIT")
         elif n.type != "comment":
             toks.append(src[n.start_byte:n.end_byte].decode("utf-8", "ignore"))
@@ -101,6 +113,8 @@ def analyze(files: list[tuple[Path, str, bytes]], grab_bag_max: int | None = Non
             continue
         corpus_parts.append(src.decode("utf-8", "ignore"))
         root = _parse(path, lang, src)
+        if root is None:
+            continue
         is_helper_file = bool(HELPER_FILE_RE.search(path.stem))
         per_container = defaultdict(int)
         for n in _walk(root):

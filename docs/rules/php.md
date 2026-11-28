@@ -1,0 +1,57 @@
+# PHP rules
+
+Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) only get the `{!! !!}` XSS check.
+
+## Taint model
+
+- **Sources:** `$_GET`, `$_POST`, `$_REQUEST`, `$_COOKIE`, `$_FILES`, `$_SERVER['HTTP_*' | 'QUERY_STRING' |
+  'REQUEST_URI' | 'PHP_SELF' | 'PATH_INFO']`, `file_get_contents('php://input')`, `getallheaders()`,
+  Laravel `$request->input/query/get/all/post/cookie/header/json()`, `request('x')`, `Request::input()`,
+  Symfony `$request->query|request|cookies|headers->get()`.
+- **Propagation:** assignments in source order (a later clean assignment kills), `.`, `??`, ternaries,
+  interpolated strings, heredocs, and string builders (`sprintf`, `implode`, `trim`, `base64_decode`...).
+- **Killed by:** `(int)`/`(float)`/`(bool)` casts, `intval`, `htmlspecialchars`, `escapeshellarg`, `basename`,
+  `json_encode`, `str_replace('..', ...)`, functions named `sanitize*/escape*/validate*/clean*/quote*`, and
+  variables passed to `in_array`/`is_numeric`/`ctype_*`/`preg_match`/`filter_var`/`check*`/`valid*` in the same
+  function. A superglobal read passed to a validator anywhere in the file is treated as validated.
+- **Leading mode** (SSRF, OPEN_REDIRECT): only when request data controls the start of the URL. `$_SERVER`
+  values (Host, Referer) do not count there.
+- Scope: one function / method / closure, plus the top-level script. No cross-file or cross-function taint.
+
+## Security
+
+| Rule | Severity | Flags | Safe |
+|---|---|---|---|
+| SQL_INJ | high | `mysqli_query`, `pg_query`, `->query/exec/prepare` on a DB-like receiver, `DB::select/statement`, `*Raw()` with request data in the SQL text | bound parameters, `?`/`:name` |
+| CMD_INJ | high | `exec/system/shell_exec/passthru/popen/proc_open/pcntl_exec`, backticks | `escapeshellarg()` |
+| CODE_INJECTION | high / medium | `eval`/`assert` with request data (high), `create_function` (medium), `preg_replace` with `/e` (medium) | constant code |
+| PATH_TRAVERSAL | high | `include/require*`, `file_get_contents/fopen/readfile/unlink/file_put_contents...`, `Storage::get/download`, `response()->download` | `basename()`, allow-list |
+| SSRF | high | `curl_init`, `curl_setopt(CURLOPT_URL)`, `file_get_contents('http://' . $x)`, Guzzle/`Http::get` with request data leading | fixed scheme + host |
+| OPEN_REDIRECT | medium | `header('Location: ' . $x)`, `redirect($x)`, `redirect()->to/away`, `Redirect::to`, `wp_redirect`, `new RedirectResponse` | relative paths, `wp_safe_redirect` |
+| XSS_RAW_HTML | high | `echo`, `print`, `<?= ?>`, `printf`, `exit($x)`, Blade `{!! request(...) !!}` | `htmlspecialchars`, `e()`, `esc_html` |
+| INSECURE_DESERIALIZATION | high | `unserialize()` of request data | `['allowed_classes' => false]`, `json_decode` |
+| XXE | medium | `libxml_disable_entity_loader(false)`, `LIBXML_NOENT` | default flags |
+| HARDCODED_SECRET | high | secret-named variables, properties, constants, array keys and `define()` with a literal; provider key formats; DB URIs with a password | `getenv()`, `env()`, placeholders; translation files |
+| WEAK_CRYPTO | medium | `md5`/`sha1` of a password | `password_hash`; legacy checks inside `hash_equals` or stretching loops |
+| INSECURE_RANDOM | medium | `rand/mt_rand/uniqid/lcg_value/str_shuffle` assigned to token/secret/nonce/salt names | `random_bytes`, `random_int` |
+| CERT_VALIDATION_DISABLED | high | `CURLOPT_SSL_VERIFYPEER/HOST` false/0, `'verify_peer' => false`, Guzzle `'verify' => false` | inside an `if` on a verify/ssl/option/debug switch |
+| LOG_SENSITIVE_DATA | medium | `error_log`, `syslog`, `Log::*`, `$logger->*` with password/token/secret variables | ids, counts |
+| EXCEPTION_DETAILS_IN_RESPONSE | medium | `getTraceAsString()/getTrace()` echoed, printed or returned in `response()->json` | logged only |
+| PAID_API_UNBOUNDED | medium | paid API URL or OpenAI/Anthropic SDK chain inside a loop or `array_map` callback | file with rate limit / cache / cap |
+
+## Debug / quality (low)
+
+`DEBUG_CONSOLE_OUTPUT` (`var_dump`, `print_r`/`var_export` without `true`, `dd`, `dump`), `EMPTY_CATCH_BLOCK`,
+`SELF_RECURSION`, `OVERLONG_METHOD` (80 lines / 15 branch points), `OVERLONG_FILE` (500 lines). The repo-level
+helper checks (`DUPLICATE_HELPER`, `HELPER_GRAB_BAG`, `UNUSED_HELPER`, `REINVENTED_STDLIB`) also cover PHP.
+
+Not implemented yet for PHP: NOSQL_INJ, REGEX_INJECTION, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE,
+INSECURE_COOKIE, ENDPOINT_NO_AUTH, SECURITY_BYPASS_TODO, TEST_STUB_LEAK.
+
+## Calibration
+
+- monicahq/monica (Laravel): 0 medium+.
+- WordPress/WordPress: 5 medium+, reviewed: `rand()` for a loopback nonce and for a fallback salt, the phpass
+  `md5($salt . $password)` legacy scheme, a nonce-protected admin `include WP_PLUGIN_DIR . '/' . $plugin`, and one
+  JSONP callback echo whose validation is in another file (known cross-file limit).
+- digininja/DVWA (intentionally vulnerable): SQL_INJ, CMD_INJ, PATH_TRAVERSAL, OPEN_REDIRECT, WEAK_CRYPTO found.
