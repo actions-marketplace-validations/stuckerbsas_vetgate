@@ -37,15 +37,15 @@ BUILDERS = {"sprintf", "vsprintf", "implode", "join", "trim", "ltrim", "rtrim", 
 SANITIZERS = {"intval", "floatval", "boolval", "abs", "absint", "count", "strlen", "mb_strlen", "htmlspecialchars",
               "htmlentities", "e", "esc_html", "esc_attr", "esc_url", "esc_js", "esc_sql", "escapeshellarg",
               "escapeshellcmd", "basename", "json_encode", "md5", "sha1", "hash", "crc32", "password_hash",
-              "filter_var", "filter_input", "preg_quote", "addslashes", "mysqli_real_escape_string",
+              "filter_var", "preg_quote", "mysqli_real_escape_string",
               "real_escape_string", "pg_escape_string", "pg_escape_literal", "sqlite_escape_string",
-              "strip_tags", "urlencode", "rawurlencode", "http_build_query", "is_numeric", "ctype_digit",
+              "urlencode", "rawurlencode", "http_build_query", "is_numeric", "ctype_digit",
               "in_array", "array_key_exists", "isset", "empty", "uniqid", "number_format", "round", "max", "min",
               "sanitize_text_field", "sanitize_key", "sanitize_file_name", "wp_kses", "wp_kses_post",
               "quote", "quoteIdentifier", "quoteName", "escape", "bin2hex", "date", "strtotime", "mktime", "checkdate",
-              "array_key_exists", "realpath", "is_file", "file_exists", "is_dir", "pathinfo", "dirname",
+              "array_key_exists",
               "serialize", "var_export", "print_r", "gettype", "get_class", "spl_object_hash", "array_keys"}
-SANITIZER_NAME_RE = re.compile(r"(?i)^(?:sanitiz|validat|escape|esc_|encode|clean|safe|whitelist|allowlist|quote|filter)")
+SANITIZER_NAME_RE = re.compile(r"(?i)^(?:sanitiz|validat|escape|esc_|encode|clean|safe|whitelist|allowlist|quote)")
 VALIDATOR_NAME_RE = re.compile(r"(?i)^(?:wp_)?(?:check|valid|verify|is_valid|is_allowed|is_safe|assert_valid)")
 VALIDATORS = {"in_array", "is_numeric", "ctype_digit", "ctype_alnum", "ctype_alpha", "ctype_xdigit", "preg_match",
               "filter_var", "array_key_exists", "is_int", "is_integer", "checkdate", "array_search"}
@@ -138,11 +138,23 @@ def concat_parts(n) -> list:
     """Flatten `a . b . c` and interpolated strings into ordered parts."""
     if n is None:
         return []
-    if n.type == "parenthesized_expression" and n.named_children:
-        return concat_parts(n.named_children[0])
-    if n.type == "binary_expression" and n.child_by_field_name("operator") is not None and \
-            n.child_by_field_name("operator").type == ".":
-        return concat_parts(n.child_by_field_name("left")) + concat_parts(n.child_by_field_name("right"))
+    out, stack = [], [n]
+    while stack:
+        c = stack.pop()
+        if c is None:
+            continue
+        if c.type == "parenthesized_expression" and c.named_children:
+            stack.append(c.named_children[0])
+        elif c.type == "binary_expression" and c.child_by_field_name("operator") is not None and \
+                c.child_by_field_name("operator").type == ".":
+            stack.append(c.child_by_field_name("right"))
+            stack.append(c.child_by_field_name("left"))
+        else:
+            out += _leaf_parts(c)
+    return out
+
+
+def _leaf_parts(n) -> list:
     if n.type in {"encapsed_string", "heredoc", "shell_command_expression"}:
         parts = []
         for c in n.named_children:
@@ -173,6 +185,10 @@ def scopes(root):
     for n in iter_nodes(root):
         if n.type in FUNCTION_LIKE - {"arrow_function"}:
             yield n
+
+
+def _own_host(txt: str) -> bool:
+    return bool(re.match(r"""^\$_SERVER\[\s*['"](?:SERVER_NAME|HTTP_HOST)['"]\s*\]$""", txt.strip()))
 
 
 class TaintAnalyzer:
@@ -288,11 +304,11 @@ class TaintAnalyzer:
         if not parts:
             return None
         first = parts[0]
-        if first.type == "subscript_expression" and node_text(first, self.src).startswith("$_SERVER"):
+        if first.type == "subscript_expression" and _own_host(node_text(first, self.src)):
             return None
         if first.type in {"string_content", "string"}:
             if len(parts) > 1 and parts[1].type == "subscript_expression" and \
-                    node_text(parts[1], self.src).startswith("$_SERVER"):
+                    _own_host(node_text(parts[1], self.src)):
                 return None
             lit = node_text(first, self.src).strip("'\"")
             if re.fullmatch(r"(?i)(?:https?:)?//|[a-z]+://", lit) and len(parts) > 1:
@@ -328,10 +344,11 @@ class TaintAnalyzer:
                             out.add(node_text(a, self.src))
             elif n.type == "binary_expression":
                 op = n.child_by_field_name("operator")
-                if op is not None and op.type in {"===", "==", "!==", "!="}:
+                if op is not None and op.type in {"===", "=="}:
                     l, r = n.child_by_field_name("left"), n.child_by_field_name("right")
                     for a, b in ((l, r), (r, l)):
-                        if a is not None and a.type == "variable_name" and b is not None and b.type in {"string", "integer"}:
+                        if a is not None and a.type == "variable_name" and b is not None and \
+                                b.type in {"string", "integer"} and node_text(b, self.src) not in {"''", '""', "0"}:
                             out.add(node_text(a, self.src))
             elif n.type == "match_expression" or n.type == "switch_statement":
                 cond = n.child_by_field_name("condition")
