@@ -1,0 +1,410 @@
+"""csharp-security, injection & data-handling rules: LDAP_INJ, XPATH_INJ, REGEX_INJECTION, INSECURE_COOKIE,
+LOG_SENSITIVE_DATA, JWT_HTTPS_METADATA_DISABLED, EXCEPTION_DETAILS_IN_RESPONSE."""
+import re
+
+from .common import (
+    TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, iter_nodes, line_of,
+    make_finding, node_text, short,
+)
+
+RULE_SEVERITY = {
+    "LDAP_INJ": "high",
+    "XPATH_INJ": "high",
+    "REGEX_INJECTION": "medium",
+    "INSECURE_COOKIE": "medium",
+    "LOG_SENSITIVE_DATA": "medium",
+    "JWT_HTTPS_METADATA_DISABLED": "medium",
+    "EXCEPTION_DETAILS_IN_RESPONSE": "medium",  # low when only .Message is returned
+}
+
+XPATH_METHODS = {"SelectNodes", "SelectSingleNode", "Evaluate", "Compile", "Select", "XPathSelectElement",
+                 "XPathSelectElements", "XPathEvaluate"}
+REGEX_STATIC = {"IsMatch", "Match", "Matches", "Replace", "Split", "Count", "EnumerateMatches"}
+LOG_METHODS = {"LogTrace", "LogDebug", "LogInformation", "LogWarning", "LogError", "LogCritical", "Log",
+               "Information", "Warning", "Error", "Debug", "Verbose", "Fatal", "Info", "Warn", "Trace"}
+SENSITIVE_NAME_RE = re.compile(
+    r"(?i)^(?:.*_)?(?:password|passwd|pwd|secret|client_?secret|api_?key|access_?token|refresh_?token|id_?token|"
+    r"bearer|token|private_?key|connection_?string|conn_?str|otp|pin)$")
+NOT_SENSITIVE_RE = re.compile(r"(?i)id$|count|length|type|expir|name$|url$|uri$|header|provider|validator|handler|"
+                              r"service|options|lifetime|cancellation|hash$|policy|kind|status|source|endpoint|path")
+MASK_METHOD_RE = re.compile(r"(?i)^(?:substring|mask|redact|hash|truncate|take|left|first|prefix|fingerprint|"
+                            r"obfuscate|anonymi[sz]e|computehash|hashdata)")
+AUTH_COOKIE_CONTEXT_RE =re.compile(r"(?i)auth|session|token|jwt|refresh|identity|login|sid\b")
+
+
+def _taint(node, ctx, expr):
+    taint: TaintAnalyzer = ctx["taint"]
+    scope = taint.scope_of(node)
+    if scope is None or expr is None:
+        return None
+    return taint.expr_taint(expr, taint.tainted(scope))
+
+
+def rule_ldap(node, src: bytes, ctx: dict, out: list):
+    expr = None
+    if node.type == "assignment_expression":
+        left = node.child_by_field_name("left")
+        if left is not None and left.type == "member_access_expression":
+            lname = node_text(left.child_by_field_name("name"), src)
+            recv = node_text(left.child_by_field_name("expression"), src).lower()
+            if lname == "Filter" and any(k in recv for k in ("search", "ds", "ldap", "query")):
+                expr = node.child_by_field_name("right")
+        elif left is not None and node_text(left, src) == "Filter" and node.parent is not None \
+                and node.parent.type == "initializer_expression":
+            creation = node.parent.parent
+            ctype = creation.child_by_field_name("type") if creation is not None else None
+            if ctype is not None and node_text(ctype, src).split(".")[-1] in {"DirectorySearcher", "SearchRequest"}:
+                expr = node.child_by_field_name("right")
+    elif node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
+        args = call_arguments(node)
+        if tname == "DirectorySearcher" and args:
+            expr = args[1] if len(args) >= 2 else args[0]
+        elif tname == "SearchRequest" and len(args) >= 2:
+            expr = args[1]
+    origin = _taint(node, ctx, expr)
+    if origin:
+        out.append(make_finding(
+            "LDAP_INJ", line_of(node), severity=RULE_SEVERITY["LDAP_INJ"],
+            source=origin, guard="LDAP filter built from request data without escaping (RFC 4515)",
+            sink="directory search filter",
+            reason=("Characters like *, (, ) and \\ in the value rewrite the filter, letting an attacker enumerate "
+                    "or match arbitrary directory objects (auth bypass in LDAP logins). Escape the value."),
+        ))
+
+
+def rule_xpath(node, src: bytes, ctx: dict, out: list):
+    if node.type != "invocation_expression":
+        return
+    _, name = invocation_name(node, src)
+    if name not in XPATH_METHODS:
+        return
+    args = call_arguments(node)
+    if not args or args[0].type not in {"interpolated_string_expression", "binary_expression", "identifier",
+                                        "invocation_expression"}:
+        return
+    origin = _taint(node, ctx, args[0])
+    if origin:
+        out.append(make_finding(
+            "XPATH_INJ", line_of(node), severity=RULE_SEVERITY["XPATH_INJ"],
+            source=origin, guard="XPath expression built from request data (no XsltArgumentList/variables)",
+            sink=f"XPath query ({name})",
+            reason=("Quotes in the value change the XPath predicate ('or 1=1'), exposing or matching nodes the "
+                    "caller should not see. Use parameterized XPath (variables) or strict allowlists."),
+        ))
+
+
+def rule_regex(node, src: bytes, ctx: dict, out: list):
+    pattern, label = None, None
+    if node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        if ctype is not None and node_text(ctype, src).split(".")[-1] == "Regex":
+            args = call_arguments(node)
+            pattern, label = (args[0] if args else None), "new Regex"
+    elif node.type == "invocation_expression":
+        recv, name = invocation_name(node, src)
+        if recv.split(".")[-1] == "Regex" and name in REGEX_STATIC:
+            args = call_arguments(node)
+            pattern, label = (args[1] if len(args) >= 2 else None), f"Regex.{name}"
+    origin = _taint(node, ctx, pattern)
+    if origin:
+        has_timeout = "TimeSpan" in node_text(node, src) or "MatchTimeout" in node_text(node, src)
+        out.append(make_finding(
+            "REGEX_INJECTION", line_of(node), severity=RULE_SEVERITY["REGEX_INJECTION"],
+            source=origin,
+            guard="request data used as a regex pattern without Regex.Escape"
+                  + ("" if has_timeout else " and without a match timeout"),
+            sink=f"regular expression engine ({label})",
+            reason=("The caller controls the pattern: catastrophic backtracking (ReDoS) can pin CPU, and "
+                    "metacharacters change what is matched. Use Regex.Escape and a match timeout."),
+        ))
+
+
+def rule_cookie(node, src: bytes, ctx: dict, out: list):
+    if node.type != "assignment_expression":
+        return
+    left = node.child_by_field_name("left")
+    right = node.child_by_field_name("right")
+    if left is None or right is None:
+        return
+    lname = node_text(left, src).split(".")[-1].strip()
+    rtxt = node_text(right, src).replace(" ", "")
+    if lname not in {"Secure", "HttpOnly"} or rtxt != "false":
+        return
+    holder = enclosing(node, {"object_creation_expression"})
+    htype = holder.child_by_field_name("type") if holder is not None else None
+    htxt = node_text(htype, src).split(".")[-1] if htype is not None else ""
+    recv = node_text(left, src).lower()
+    if htxt not in {"CookieOptions", "CookieBuilder", "HttpCookie", "Cookie"} and "cookie" not in recv:
+        return
+    stmt = enclosing(node, {"expression_statement", "local_declaration_statement", "lambda_expression",
+                            "method_declaration"})
+    context = " ".join(filter(None, [enclosing_member_name(node, src), node_text(stmt, src) if stmt is not None else ""]))
+    if lname == "HttpOnly" and not AUTH_COOKIE_CONTEXT_RE.search(context):
+        return  # e.g. CSRF/preferences cookies intentionally readable by JS
+    out.append(make_finding(
+        "INSECURE_COOKIE", line_of(node), severity=RULE_SEVERITY["INSECURE_COOKIE"],
+        source=f"cookie option {lname} = false",
+        guard=("cookie sent over plain HTTP" if lname == "Secure" else "auth/session cookie readable from JavaScript"),
+        sink="browser cookie",
+        reason=("Secure=false lets the cookie leak over HTTP to network attackers; HttpOnly=false on an auth "
+                "cookie lets any XSS steal the session."),
+    ))
+
+
+def _sensitive_idents(expr, src: bytes) -> list[str]:
+    hits = []
+    for n in iter_nodes(expr):
+        if n.type == "identifier":
+            parent = n.parent
+            # member access: judge the last segment only (user.Password, not user)
+            if parent is not None and parent.type == "member_access_expression" and (parent.child_by_field_name("expression") or parent).id == n.id:
+                continue
+            name = node_text(n, src).lstrip("_@")
+            if SENSITIVE_NAME_RE.match(name) and not NOT_SENSITIVE_RE.search(name) and not _is_masked(n, expr, src):
+                hits.append(name)
+    return hits
+
+
+def _is_masked(ident, root, src: bytes) -> bool:
+    """True if the value is truncated/masked before logging (apiKey[..8], Substring, Mask(...), Hash(...))."""
+    curr = ident.parent
+    while curr is not None and curr is not root.parent:
+        if curr.type == "element_access_expression":
+            return True
+        if curr.type == "invocation_expression":
+            _, name = invocation_name(curr, src)
+            if MASK_METHOD_RE.match(name):
+                return True
+        curr = curr.parent
+    return False
+
+
+def rule_log_sensitive(node, src: bytes, ctx: dict, out: list):
+    if node.type != "invocation_expression":
+        return
+    recv, name = invocation_name(node, src)
+    if name not in LOG_METHODS or not re.search(r"(?i)log", recv or "log"):
+        return
+    names = []
+    for a in call_arguments(node):
+        if a.type in {"string_literal", "verbatim_string_literal", "raw_string_literal"}:
+            continue
+        names += _sensitive_idents(a, src)
+    if names:
+        out.append(make_finding(
+            "LOG_SENSITIVE_DATA", line_of(node), severity=RULE_SEVERITY["LOG_SENSITIVE_DATA"],
+            source=f"logged value(s): {', '.join(sorted(set(names)))}",
+            guard="secret value passed to the logger without masking",
+            sink=f"application logs ({name})",
+            reason=("Logs are copied to consoles, files and third-party sinks with weak access control; secrets "
+                    "written there are effectively disclosed. Log a masked value or an identifier instead."),
+        ))
+
+
+def rule_jwt_https(node, src: bytes, ctx: dict, out: list):
+    if node.type != "assignment_expression":
+        return
+    left = node.child_by_field_name("left")
+    right = node.child_by_field_name("right")
+    if left is None or right is None:
+        return
+    if node_text(left, src).split(".")[-1].strip() == "RequireHttpsMetadata" and node_text(right, src).strip() == "false":
+        cond = enclosing(node, {"if_statement", "conditional_expression"})
+        if cond is not None and re.search(r"(?i)IsDevelopment|Environment", node_text(cond, src)):
+            return  # dev-only switch
+        out.append(make_finding(
+            "JWT_HTTPS_METADATA_DISABLED", line_of(node), severity=RULE_SEVERITY["JWT_HTTPS_METADATA_DISABLED"],
+            source="JwtBearer/OpenIdConnect option RequireHttpsMetadata = false",
+            guard="signing keys / discovery document may be fetched over plain HTTP",
+            sink="token validation key retrieval",
+            reason=("An attacker on the network path can serve their own signing keys, making forged tokens "
+                    "validate. Keep RequireHttpsMetadata on outside local development."),
+        ))
+
+
+RESPONSE_METHODS = {"Ok", "BadRequest", "Problem", "ValidationProblem", "Content", "Json", "StatusCode", "NotFound",
+                    "Conflict", "UnprocessableEntity", "Text", "InternalServerError", "WriteAsync",
+                    "WriteAsJsonAsync", "Created", "Accepted"}
+RESPONSE_TYPES = {"ObjectResult", "BadRequestObjectResult", "JsonResult", "ContentResult", "ProblemDetails",
+                  "OkObjectResult", "UnprocessableEntityObjectResult", "ConflictObjectResult"}
+ENDPOINT_RETURN_RE = re.compile(r"\b(?:IActionResult|IResult|ActionResult|Results<|IHttpActionResult|HttpResponseMessage)")
+DEV_GUARD_RE = re.compile(r"(?i)IsDevelopment|IncludeExceptionDetails|ShowDetailedErrors|DetailedErrors|Debugger\.IsAttached")
+
+
+LEAK_RANK = {None: 0, "message": 1, "full": 2}
+PASS_THROUGH_CALLS = {"Format", "Concat", "Join", "Append", "AppendLine", "AppendFormat", "Serialize",
+                      "SerializeObject", "ToJson"}
+
+
+def _max_level(a, b):
+    return a if LEAK_RANK[a] >= LEAK_RANK[b] else b
+
+
+def _exception_leak_level(expr, names: dict, src: bytes) -> str | None:
+    """How much exception data expr exposes: 'full' (stack trace / whole object), 'message', or None.
+
+    `names` maps the catch variable (value None) and locals derived from it inside the catch
+    (value 'message' / 'full', e.g. `var detail = ex.ToString();`) — the variable name itself does not matter.
+    """
+    level = None
+    for n in iter_nodes(expr):
+        if n.type != "identifier" or node_text(n, src) not in names:
+            continue
+        alias_level = names[node_text(n, src)]
+        if alias_level is not None:  # a local that already holds exception text
+            if not (n.parent is not None and n.parent.type == "member_access_expression"
+                    and (n.parent.child_by_field_name("name") or n.parent).id == n.id):
+                level = _max_level(level, alias_level)
+            continue
+        parent = n.parent
+        if parent is not None and parent.type == "member_access_expression" and (parent.child_by_field_name("expression") or parent).id == n.id:
+            member = node_text(parent.child_by_field_name("name"), src)
+            if member == "InnerException":
+                gp = parent.parent
+                while gp is not None and gp.type in {"conditional_access_expression", "member_binding_expression"}:
+                    gp = gp.parent
+                tail = node_text(gp, src) if gp is not None else ""
+                member = "Message" if re.search(r"InnerException\??\.Message\b", tail) else "StackTrace"
+            if member == "Message":
+                level = _max_level(level, "message")
+            elif member in {"StackTrace", "ToString", "Data", "Source", "TargetSite"}:
+                return "full"
+            continue
+        if parent is None:
+            continue
+        if parent.type == "argument":
+            # Whole exception passed as an argument: only a leak if that call *is* the response or a string
+            # builder; handing it to a project helper (logger, mapper, error-code builder) is not a leak by itself.
+            owner = parent.parent.parent if parent.parent is not None else None
+            if owner is not None and owner.type == "invocation_expression":
+                _, inv_name = invocation_name(owner, src)
+                if inv_name in RESPONSE_METHODS or inv_name in PASS_THROUGH_CALLS:
+                    return "full"
+            elif owner is not None and owner.type == "object_creation_expression":
+                ctype = owner.child_by_field_name("type")
+                if ctype is not None and node_text(ctype, src).split(".")[-1] in RESPONSE_TYPES:
+                    return "full"
+            continue
+        if parent.type in {"interpolation", "binary_expression", "return_statement",
+                           "anonymous_object_member_declarator", "arrow_expression_clause"}:
+            return "full"  # the whole exception object: ToString() includes type, message and stack trace
+    return level
+
+
+def _catch_aliases(body, exname: str, src: bytes) -> dict:
+    """{catch var: None} plus locals inside the catch that copy exception text (any names)."""
+    names = {exname: None}
+    for n in iter_nodes(body):
+        target, value = None, None
+        if n.type == "variable_declarator":
+            target = n.child_by_field_name("name")
+            vals = [c for c in n.children if c.is_named and (target is None or c.id != target.id)]
+            value = vals[-1] if vals else None
+        elif n.type == "assignment_expression":
+            target, value = n.child_by_field_name("left"), n.child_by_field_name("right")
+        if target is None or value is None or target.type != "identifier":
+            continue
+        lvl = _exception_leak_level(value, names, src)
+        if lvl is None and value.type == "identifier" and node_text(value, src) == exname:
+            lvl = "full"  # var e2 = ex;
+        if lvl is not None:
+            names[node_text(target, src)] = lvl
+    return names
+
+
+def _is_endpoint_function(fn, src: bytes) -> bool:
+    if fn is None:
+        return False
+    if fn.type == "method_declaration":
+        from .common import HTTP_ATTR_NAMES, extract_attribute_names
+        if extract_attribute_names(fn, src) & HTTP_ATTR_NAMES:
+            return True
+        ret = fn.child_by_field_name("returns") or fn.child_by_field_name("type")
+        return ret is not None and bool(ENDPOINT_RETURN_RE.search(node_text(ret, src)))
+    if fn.type == "lambda_expression":
+        arg = fn.parent
+        inv = enclosing(arg, {"invocation_expression"}) if arg is not None and arg.type == "argument" else None
+        return inv is not None and invocation_name(inv, src)[1].startswith("Map")
+    return False
+
+
+def rule_exception_leak(node, src: bytes, ctx: dict, out: list):
+    if node.type != "catch_clause":
+        return
+    decl = next((c for c in node.children if c.type == "catch_declaration"), None)
+    name_node = decl.child_by_field_name("name") if decl is not None else None
+    body = node.child_by_field_name("body") or next((c for c in node.children if c.type == "block"), None)
+    if name_node is None or body is None:
+        return
+    exname = node_text(name_node, src)
+    aliases = _catch_aliases(body, exname, src)
+    reported = set()
+    for n in iter_nodes(body):
+        candidate = None
+        if n.type == "invocation_expression":
+            _, name = invocation_name(n, src)
+            if name in RESPONSE_METHODS:
+                args = n.child_by_field_name("arguments")
+                candidate = args
+        elif n.type == "object_creation_expression":
+            ctype = n.child_by_field_name("type")
+            if ctype is not None and node_text(ctype, src).split(".")[-1] in RESPONSE_TYPES:
+                candidate = n
+        elif n.type == "return_statement":
+            fn = enclosing(n, {"method_declaration", "lambda_expression", "local_function_statement"})
+            if _is_endpoint_function(fn, src):
+                candidate = n
+        if candidate is None:
+            continue
+        level = _exception_leak_level(candidate, aliases, src)
+        if level is None or line_of(n) in reported:
+            continue
+        guard_if = enclosing(n, {"if_statement", "conditional_expression"})
+        if guard_if is not None and DEV_GUARD_RE.search(node_text(guard_if, src)[:300]):
+            continue
+        reported.add(line_of(n))
+        full = level == "full"
+        out.append(make_finding(
+            "EXCEPTION_DETAILS_IN_RESPONSE", line_of(n), severity="medium" if full else "low",
+            source=(f"exception '{exname}' stack trace / ToString() returned to the client" if full
+                    else f"exception '{exname}'.Message returned to the client"),
+            guard="internal error details in HTTP response (no generic error + correlation id)",
+            sink="HTTP response body",
+            reason=("Exception text leaks SQL fragments, file paths, hostnames, library versions"
+                    + (" and the full stack trace" if full else "")
+                    + " to callers, which maps the system for an attacker. Log it server-side and return a "
+                      "generic message with a correlation id."),
+        ))
+
+
+def hints_for(code: str) -> dict:
+    return {
+        "ldap": any(k in code for k in ("DirectorySearcher", "SearchRequest", "Ldap")),
+        "xpath": any(k in code for k in ("XPath", "SelectNodes", "SelectSingleNode")),
+        "regex": "Regex" in code,
+        "cookie": "Cookie" in code,
+        "log": "Log" in code,
+        "jwt": "RequireHttpsMetadata" in code,
+        "catch": "catch" in code,
+    }
+
+
+def run(node, src: bytes, ctx: dict, out: list, hints: dict):
+    t = node.type
+    if hints["ldap"] and t in {"assignment_expression", "object_creation_expression"}:
+        rule_ldap(node, src, ctx, out)
+    if hints["xpath"] and t == "invocation_expression":
+        rule_xpath(node, src, ctx, out)
+    if hints["regex"] and t in {"object_creation_expression", "invocation_expression"}:
+        rule_regex(node, src, ctx, out)
+    if t == "assignment_expression":
+        if hints["cookie"]:
+            rule_cookie(node, src, ctx, out)
+        if hints["jwt"]:
+            rule_jwt_https(node, src, ctx, out)
+    if hints["log"] and t == "invocation_expression":
+        rule_log_sensitive(node, src, ctx, out)
+    if hints["catch"] and t == "catch_clause":
+        rule_exception_leak(node, src, ctx, out)

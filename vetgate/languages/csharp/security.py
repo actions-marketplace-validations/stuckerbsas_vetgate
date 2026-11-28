@@ -4,7 +4,7 @@ Every finding carries source / guard / sink / reason so a developer or reviewing
 """
 import re
 
-from . import security_web
+from . import security_extra, security_web
 from .common import (
     HTTP_ATTR_NAMES, STRING_NODES, TaintAnalyzer, call_arguments, collect_const_names,
     dynamic_parts, enclosing, enclosing_member_name, extract_attribute_names, invocation_name,
@@ -23,6 +23,7 @@ RULE_SEVERITY = {
     "WEAK_CRYPTO": "medium",
 }
 RULE_SEVERITY.update(security_web.RULE_SEVERITY)
+RULE_SEVERITY.update(security_extra.RULE_SEVERITY)
 
 AUTH_ATTR_NAMES = {"Authorize", "AuthorizeAttribute", "AllowAnonymous", "AllowAnonymousAttribute"}
 
@@ -437,6 +438,7 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
     check_path = any(k in code_txt for k in ("File", "Directory", "Stream"))
     check_crypto = any(k in code_txt for k in ("MD5", "SHA1", "DES", "RC2"))
     web_hints = security_web.hints_for(code_txt)
+    extra_hints = security_extra.hints_for(code_txt)
 
     for node in iter_nodes(root):
         t = node.type
@@ -455,6 +457,7 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
         if check_deser and t in {"object_creation_expression", "member_access_expression"}:
             rule_insecure_deserialization(node, src, ctx, findings)
         security_web.run(node, src, ctx, findings, web_hints)
+        security_extra.run(node, src, ctx, findings, extra_hints)
     return findings
 
 

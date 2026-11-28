@@ -23,6 +23,13 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 | `CERT_VALIDATION_DISABLED` | high (low behind a config flag) | certificate callbacks that always return `true`, `DangerousAcceptAnyServerCertificateValidator` | callbacks with real checks (pinning, `SslPolicyErrors.None`) | validate chain or pin thumbprint |
 | `JWT_VALIDATION_DISABLED` | high | `ValidateIssuerSigningKey`, `RequireSignedTokens`, `ValidateLifetime`, `RequireExpirationTime` set to `false`; custom `SignatureValidator` | issuer/audience settings (multi-tenant setups) | keep signature + lifetime validation |
 | `INSECURE_RANDOM` | medium | `new Random()` / `Random.Shared` in token/password/OTP/nonce/reset contexts | jitter, backoff, sampling, test data | `RandomNumberGenerator` |
+| `LDAP_INJ` | high | request data in `DirectorySearcher.Filter` / `SearchRequest` filters | values passed through an escape/sanitize helper | RFC 4515 escaping |
+| `XPATH_INJ` | high | request data building `SelectNodes` / `SelectSingleNode` / `XPathEvaluate` expressions | constant expressions | XPath variables or strict allowlist |
+| `REGEX_INJECTION` | medium | request data used as a regex **pattern** (`new Regex(x)`, `Regex.IsMatch(input, x)`) | `Regex.Escape(x)`, request data as the input | `Regex.Escape` + match timeout |
+| `INSECURE_COOKIE` | medium | `Secure = false`; `HttpOnly = false` on auth/session/token cookies | `HttpOnly = false` on non-auth cookies (theme, CSRF) | `Secure = true`, `HttpOnly = true` |
+| `LOG_SENSITIVE_DATA` | medium | passwords, tokens, API keys, client secrets, connection strings passed to `ILogger`/Serilog calls | masked/truncated values (`key[..8]`, `Mask(...)`, hashes), names like `TokenType`, `TokenExpiry` | log an id or a masked value |
+| `JWT_HTTPS_METADATA_DISABLED` | medium | `RequireHttpsMetadata = false` | inside `if (env.IsDevelopment())` | keep it on outside local dev |
+| `EXCEPTION_DETAILS_IN_RESPONSE` | medium / low | a `catch` (any variable name) returning the exception to the client: `ToString()`, `StackTrace`, the whole object, or locals copied from them (medium); only `.Message` (low). Covers `Ok/BadRequest/Problem/Json/StatusCode`, `Results.*`, `ObjectResult`, anonymous objects and endpoint `return`s | exception passed to your own helper, details only inside `if (env.IsDevelopment())`, helpers that are not endpoints | log server-side, return a generic error + correlation id |
 | `CORS_PERMISSIVE` | high | `AllowCredentials()` with `AllowAnyOrigin()` or `SetIsOriginAllowed(_ => true)` | explicit `WithOrigins(...)`, any-origin without credentials | list trusted origins |
 
 ## Focus: debug (low)
@@ -51,6 +58,12 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 | `LOG_INTERPOLATION` | `_log.LogX($"...")` / concatenated log messages |
 | `HTTPCLIENT_PER_CALL` | `new HttpClient()` inside methods (not constructors) |
 | `THROW_EX_RESETS_STACK` | `throw ex;` inside the catch that declared `ex` |
+| `STRING_CONCAT_IN_LOOP` | `s += ...` on a string local inside a loop |
+| `DISPOSABLE_NOT_DISPOSED` | connections/streams/HttpResponseMessage/etc. in a local with no `using`, never disposed, returned or handed off |
+| `COUNT_INSTEAD_OF_ANY` | `Count() > 0` / `!= 0` / `>= 1` |
+| `GC_COLLECT` | `GC.Collect()` |
+| `FIRE_AND_FORGET_TASK` | `Task.Run(...)` as a statement or `_ = Task.Run(...)` |
+| `DEV_EXCEPTION_PAGE_UNGUARDED` | `UseDeveloperExceptionPage()` outside `if (env.IsDevelopment())` |
 
 ## Known limits
 

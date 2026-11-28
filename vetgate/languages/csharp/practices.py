@@ -1,6 +1,7 @@
 """csharp-practices: .NET best-practice signals (low severity, opt-in / post-edit feedback)."""
 import re
 
+from .practices_more import analyze_more
 from .common import (
     call_arguments, enclosing, invocation_name, iter_nodes, line_of, make_finding, node_text,
 )
@@ -100,6 +101,7 @@ def analyze(root, src: bytes, code: str, **_) -> list[dict]:
                         sink="exception diagnostics",
                         reason="'throw ex;' resets the stack trace and hides where the error happened; use 'throw;'.",
                     ))
+    out.extend(analyze_more(root, src))
     for f in out:
         f["severity"] = SEVERITY
         f["module"] = MODULE

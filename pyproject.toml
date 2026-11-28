@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vetgate"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast local security & quality gate for LLM-generated code (C# first). Deterministic, explainable, millisecond diff mode."
 readme = "README.md"
 keywords = ["security", "sast", "csharp", "dotnet", "llm", "code-review", "claude-code"]
