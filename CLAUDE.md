@@ -35,6 +35,7 @@ the reasoning about business logic. Every finding explains itself with `source` 
 vetgate/cli.py          CLI: targets, --focus, --lang, --diff, --files-from, formats, exit codes; `report`/`feedback` subcommands
 vetgate/core.py         finding schema (make_finding), severities, suppressions (vetgate-ignore), finalize, diff/file selection, text/compact/SARIF
 vetgate/hook.py         Claude Code PostToolUse hook (`vetgate-hook`): medium+ anywhere, low only on changed lines; silent when clean
+vetgate/config.py       .vetgate.toml loader (repo root; --config FILE / --no-config): focus, min_severity, disable, exclude, include_tests, [thresholds], [severity]; CLI flags win
 vetgate/repo.py         repo-level helper checks: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
 hooks/post_edit_gate.py repo-checkout wrapper for the PostToolUse hook
@@ -53,6 +54,8 @@ vetgate/languages/html/         .html/.htm/.vue/.svelte -> vetgate/markup.py
 fixtures/<lang>/*_fixture.*     regression fixtures (FIXTURE-RULES header + EXPECT markers)
 tests/test_fixtures.py          fixtures, core, feedback/redaction
 tests/test_repo.py              repo-level helper rules
+tests/test_config.py            .vetgate.toml parsing, CLI precedence, exclude, thresholds
+docs/vetgate.example.toml       commented example config
 run_fixtures.py                 fixtures + false-positive targets (from --fp-target, $VETGATE_FP_TARGETS, vetgate.local.json)
 docs/rules/csharp.md, nodejs.md rule references
 docs/rules/baseline.md          rules every language pack must implement

@@ -29,7 +29,7 @@ def _csv(value: str) -> list[str]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vetgate", description="Local multi-language security & quality gate.")
     p.add_argument("targets", nargs="*", default=["."], help="Files or directories (default: current directory).")
-    p.add_argument("--focus", type=_csv, default=["security"],
+    p.add_argument("--focus", type=_csv, default=None,
                    help="Comma list of: security, debug, quality, practices, all (default: security).")
     p.add_argument("--lang", type=_csv, default=["auto"],
                    help=f"Comma list of language packs or 'auto' (available: {', '.join(languages.LANGUAGE_PACKAGES)}).")
@@ -43,19 +43,39 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--disable", type=_csv, default=[], metavar="RULES", help="Comma list of rule ids to skip.")
     p.add_argument("--version", action="version", version=f"vetgate {__version__}")
     p.add_argument("--no-fail", action="store_true", help="Always exit 0 (report-only).")
+    p.add_argument("--config", metavar="FILE", help="Read this config file instead of .vetgate.toml in the repo root.")
+    p.add_argument("--no-config", action="store_true", help="Ignore .vetgate.toml.")
     g = p.add_argument_group("language-specific options")
     g.add_argument("--include-dapper", action="store_true", help="[csharp] Include dynamic Dapper SQL calls.")
     return p
 
 
+def load_config(args) -> dict:
+    """Merge .vetgate.toml (or --config FILE) into args; explicit CLI flags win, --disable lists are combined."""
+    from . import config
+    if getattr(args, "no_config", False):
+        cfg = {}
+    elif getattr(args, "config", None):
+        cfg = config.load(Path(args.config))
+    else:
+        cfg = config.discover(Path(args.targets[0]) if args.targets else Path("."))
+    args.focus = args.focus or cfg.get("focus") or ["security"]
+    args.min_severity = args.min_severity or cfg.get("min_severity")
+    args.disable = list(dict.fromkeys([*cfg.get("disable", []), *args.disable]))
+    args.include_tests = args.include_tests or cfg.get("include_tests", False)
+    return cfg
+
+
 def run(args) -> tuple[dict, int]:
+    from .config import apply_severity, is_excluded
+    cfg = load_config(args)
     focuses = list(ALL_FOCUSES) if "all" in args.focus else args.focus
     bad = [f for f in focuses if f not in ALL_FOCUSES]
     if bad:
         raise ValueError(f"unknown focus: {', '.join(bad)}")
     langs = languages.all_languages() if "auto" in args.lang else [languages.get(n) for n in args.lang]
     min_sev = args.min_severity or ("medium" if focuses == ["security"] else "low")
-    options = {"include_dapper": args.include_dapper}
+    options = {"include_dapper": args.include_dapper, "thresholds": cfg.get("thresholds", {})}
     ext_map = {ext: lang for lang in langs for ext in lang.EXTENSIONS}
 
     t0 = time.perf_counter()
@@ -75,7 +95,7 @@ def run(args) -> tuple[dict, int]:
         if lang is None:
             continue
         is_explicit = explicit if explicit is not None else f.resolve() in explicit_files
-        if not keep_file(f, is_explicit, args.include_tests, lang.is_test_file):
+        if not keep_file(f, is_explicit, args.include_tests, lang.is_test_file) or is_excluded(f, cfg):
             continue
         active = [x for x in focuses if x in lang.FOCUSES]
         for x in focuses:
@@ -85,6 +105,7 @@ def run(args) -> tuple[dict, int]:
         findings, syntax_errors = lang.analyze(f, source, active, options)
         for fd in findings:
             fd.setdefault("language", lang.NAME)
+        apply_severity(findings, cfg)
         repo_files.append((f, lang.NAME, source))
         results.append({"file": str(f), "language": lang.NAME, "syntax_errors": syntax_errors,
                         "findings": finalize(f, findings, min_sev, source, set(args.disable))})
@@ -93,7 +114,8 @@ def run(args) -> tuple[dict, int]:
     if "quality" in focuses and explicit is None and repo_files:
         from .repo import analyze as repo_analyze
         by_file = {r["file"]: r for r in results}
-        for fpath, fd in repo_analyze(repo_files):
+        for fpath, fd in repo_analyze(repo_files, cfg.get("thresholds", {}).get("grab_bag_max")):
+            apply_severity([fd], cfg)
             kept = finalize(Path(fpath), [fd], min_sev, Path(fpath).read_bytes(), set(args.disable))
             if kept and fpath in by_file:
                 by_file[fpath]["findings"].extend(kept)

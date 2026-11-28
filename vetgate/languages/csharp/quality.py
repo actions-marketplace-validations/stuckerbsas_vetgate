@@ -15,7 +15,10 @@ BRANCH_TYPES = {
 LOGIC_OP_RE = re.compile(r"&&|\|\||\?\?")
 
 
-def analyze(root, src: bytes, code: str, **_) -> list[dict]:
+def analyze(root, src: bytes, code: str, thresholds: dict | None = None, **_) -> list[dict]:
+    th = thresholds or {}
+    max_lines = th.get("overlong_method_lines", OVERLONG_LINES)
+    max_branches = th.get("overlong_method_branches", OVERLONG_BRANCHES)
     out: list[dict] = []
     for n in iter_nodes(root):
         t = n.type
@@ -38,11 +41,11 @@ def analyze(root, src: bytes, code: str, **_) -> list[dict]:
                 n_lines = body.end_point[0] - body.start_point[0] + 1
                 branches = sum(1 for d in iter_nodes(body) if d.type in BRANCH_TYPES)
                 branches += len(LOGIC_OP_RE.findall(node_text(body, src)))
-                if n_lines > OVERLONG_LINES or branches > OVERLONG_BRANCHES:
+                if n_lines > max_lines or branches > max_branches:
                     out.append(make_finding(
                         "OVERLONG_METHOD", line_of(n),
                         source=f"method '{mname}' ({n_lines} lines, {branches} branch points)",
-                        guard=f"exceeds {OVERLONG_LINES} lines or {OVERLONG_BRANCHES} branch points",
+                        guard=f"exceeds {max_lines} lines or {max_branches} branch points",
                         sink="maintainability / reviewability",
                         reason=("Long, branch-dense methods (common in unrefactored LLM output) hide edge cases "
                                 "and make diffs hard to review; extract cohesive helpers."),

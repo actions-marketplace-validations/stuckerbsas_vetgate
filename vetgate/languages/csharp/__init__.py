@@ -30,6 +30,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings.extend(_focus_module(focus).analyze(
             root, source, code,
             include_dapper=bool(options.get("include_dapper", False)),
+            thresholds=options.get("thresholds"),
         ))
     from . import cost, parity
     if "security" in focuses:
@@ -40,5 +41,5 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if "quality" in focuses:
         from ...core import overlong_file
         findings.extend(cost.analyze_recursion(root, source))
-        findings.extend(overlong_file(source, NAME))
+        findings.extend(overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines")))
     return findings, root.has_error

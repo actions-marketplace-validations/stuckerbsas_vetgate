@@ -57,9 +57,15 @@ def run() -> int:
     if lang is None or any(part in IGNORED_DIRS for part in path.parts):
         return 0  # unsupported language, build output, or intentionally-vulnerable fixtures
 
+    from .config import apply_severity, discover, is_excluded
+    cfg = discover(path)
+    if is_excluded(path, cfg):
+        return 0
+    focus = cfg.get("focus") or ["all"]
+    active = list(lang.FOCUSES) if "all" in focus else [x for x in lang.FOCUSES if x in focus]
     source = path.read_bytes()
-    findings, _ = lang.analyze(path, source, list(lang.FOCUSES), {})
-    findings = finalize(path, findings, "low", source)
+    findings, _ = lang.analyze(path, source, active, {"thresholds": cfg.get("thresholds", {})})
+    findings = finalize(path, apply_severity(findings, cfg), "low", source, set(cfg.get("disable", [])))
     changed = changed_lines(path)
     keep = [f for f in findings
             if SEVERITY_RANK[f["severity"]] >= SEVERITY_RANK["medium"] or changed is None or f["line"] in changed]

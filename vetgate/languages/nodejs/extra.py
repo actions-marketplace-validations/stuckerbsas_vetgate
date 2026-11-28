@@ -77,7 +77,10 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
     return out
 
 
-def analyze_practices(root, src: bytes, focuses: list[str]) -> list[dict]:
+def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | None = None) -> list[dict]:
+    th = thresholds or {}
+    max_lines = th.get("overlong_method_lines", OVERLONG_LINES)
+    max_branches = th.get("overlong_method_branches", OVERLONG_BRANCHES)
     code = src.decode("utf-8", errors="ignore")
     out = []
     async_safe = bool(ASYNC_SAFE_RE.search(code))
@@ -113,9 +116,9 @@ def analyze_practices(root, src: bytes, focuses: list[str]) -> list[dict]:
                 continue
             branches += c.type in BRANCH_TYPES
             stack.extend(c.children)
-        if not jsx and (lines > OVERLONG_LINES or branches > OVERLONG_BRANCHES):
+        if not jsx and (lines > max_lines or branches > max_branches):
             out.append(_f("OVERLONG_METHOD", n, "low", "nodejs-quality", source=f"function of {lines} lines, {branches} branches",
-                          guard=f"exceeds {OVERLONG_LINES} lines or {OVERLONG_BRANCHES} branch points",
+                          guard=f"exceeds {max_lines} lines or {max_branches} branch points",
                           sink="maintainability", reason="Long functions hide bugs; split by responsibility."))
         # async Express handler with await and no try/catch: a rejection never reaches the error middleware (Express 4)
         p = n.parent
