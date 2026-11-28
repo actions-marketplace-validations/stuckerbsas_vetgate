@@ -16,7 +16,7 @@ MODULE = "csharp-security"
 RULE_SEVERITY = {
     "SQL_INJ": "high",
     "CMD_INJ": "high",
-    "ENDPOINT_NO_AUTH": "high",
+    "ENDPOINT_NO_AUTH": "low",
     "HARDCODED_SECRET": "high",
     "INSECURE_DESERIALIZATION": "high",
     "PATH_TRAVERSAL": "high",

@@ -1,5 +1,7 @@
 # vetgate
 
+> **Beta.** C# only for now. Calibrated on a private 1,200-file .NET codebase and on public repos (eShop, nopCommerce, Bitwarden server, Jellyfin). Issues with false positives are very welcome.
+
 A fast, local, low-noise security and quality vetgate for code written or changed by LLM coding agents.
 C# / ASP.NET Core first; more languages plug into the same architecture.
 
@@ -17,7 +19,7 @@ obvious things cheaply, and keep human or LLM review for what needs reasoning.
 ## Install
 
 ```bash
-pip install .            # Python 3.10+; depends only on tree-sitter + tree-sitter-c-sharp
+pip install vetgate      # Python 3.10+; depends only on tree-sitter + tree-sitter-c-sharp
 ```
 
 ## Use
@@ -49,6 +51,7 @@ Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the lin
 **security** (default gate): `SQL_INJ`, `CMD_INJ`, `PATH_TRAVERSAL`, `INSECURE_DESERIALIZATION`,
 `HARDCODED_SECRET`, `ENDPOINT_NO_AUTH`, `WEAK_CRYPTO`, `SSRF`, `OPEN_REDIRECT`, `XSS_RAW_HTML`, `XXE`,
 `CERT_VALIDATION_DISABLED`, `JWT_VALIDATION_DISABLED`, `INSECURE_RANDOM`, `CORS_PERMISSIVE`
+(`ENDPOINT_NO_AUTH` is reported as low: many apps expose public endpoints without `[AllowAnonymous]`.)
 
 **debug** (low): `DEBUG_CONSOLE_OUTPUT`, `SECURITY_BYPASS_TODO`, `TEST_STUB_LEAK`
 **quality** (low): `ASYNC_NO_TRY_CATCH`, `EMPTY_CATCH_BLOCK`, `OVERLONG_METHOD`
@@ -70,12 +73,12 @@ Controllers/ToolsController.cs:19: [HIGH] CMD_INJ (deterministic, 1.0)
 
 ## Coding-agent integration
 
-- **Post-edit hook (Claude Code):** `hooks/post_edit_gate.py` runs as a `PostToolUse` hook on `Edit|Write`.
+- **Post-edit hook (Claude Code):** the `vetgate-hook` command runs as a `PostToolUse` hook on `Edit|Write`.
   It reports medium+ findings anywhere in the edited file and low findings only on lines changed vs git `HEAD`,
   so legacy noise does not flood the context. It says nothing when the file is clean and never blocks the edit.
   ```json
   { "hooks": { "PostToolUse": [ { "matcher": "Edit|Write|MultiEdit", "hooks": [
-      { "type": "command", "command": "python /path/to/vetgate/hooks/post_edit_gate.py", "timeout": 30 } ] } ] } }
+      { "type": "command", "command": "vetgate-hook", "timeout": 30 } ] } ] } }
   ```
 - **Skill:** [SKILL.md](SKILL.md) tells an agent when to run the vetgate and how to act on the results.
 
