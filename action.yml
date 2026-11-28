@@ -112,10 +112,14 @@ runs:
         import json, os
         data = json.load(open(os.environ["IN_SARIF"], encoding="utf-8"))
         bad = [r for run in data.get("runs", []) for r in run.get("results", []) if r.get("level") in ("error", "warning")]
+        def esc(v, prop=False):
+            # workflow-command escaping: scanned code text must not inject ::commands::
+            v = str(v).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            return v.replace(":", "%3A").replace(",", "%2C") if prop else v
         for r in bad:
             loc = r["locations"][0]["physicalLocation"]
-            print(f"::{'error' if r['level'] == 'error' else 'warning'} file={loc['artifactLocation']['uri']},"
-                  f"line={loc['region']['startLine']}::{r['ruleId']}: {r['message']['text']}")
+            print(f"::{'error' if r['level'] == 'error' else 'warning'} file={esc(loc['artifactLocation']['uri'], True)},"
+                  f"line={esc(loc['region']['startLine'], True)}::{esc(r['ruleId'])}: {esc(r['message']['text'])}")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"findings={len(bad)}\n")
         print(f"vetgate: {len(bad)} medium/high finding(s)")

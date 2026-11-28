@@ -90,7 +90,8 @@ def _f(rule, path, line, lang, **kw):
     return str(path), f
 
 
-def analyze(files: list[tuple[Path, str, bytes]]) -> list[tuple[str, dict]]:
+def analyze(files: list[tuple[Path, str, bytes]], grab_bag_max: int | None = None) -> list[tuple[str, dict]]:
+    grab_bag_max = grab_bag_max or GRAB_BAG_MAX
     out = []
     bodies = defaultdict(list)
     helpers = []  # (path, lang, name, line)
@@ -128,9 +129,9 @@ def analyze(files: list[tuple[Path, str, bytes]]) -> list[tuple[str, dict]]:
                 per_container[(cname or path.name, cls.start_point[0] + 1 if cname else 1)] += 1
                 helpers.append((path, lang, name, line))
         for (cname, cline), count in per_container.items():
-            if count > GRAB_BAG_MAX:
+            if count > grab_bag_max:
                 out.append(_f("HELPER_GRAB_BAG", path, cline, lang, source=f"{cname}: {count} helper functions",
-                              guard=f"more than {GRAB_BAG_MAX} helpers in one place", sink="cohesion",
+                              guard=f"more than {grab_bag_max} helpers in one place", sink="cohesion",
                               reason="A catch-all helpers file grows forever and hides duplicates; split it by topic "
                                      "(stringUtils, dateUtils...) next to the code that uses it."))
     for (lang, _), places in bodies.items():

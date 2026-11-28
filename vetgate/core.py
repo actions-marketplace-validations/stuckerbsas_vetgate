@@ -60,13 +60,14 @@ def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
 OVERLONG_FILE_LINES = 500
 
 
-def overlong_file(source: bytes, language: str) -> list[dict]:
-    """OVERLONG_FILE (quality, low): a source file over OVERLONG_FILE_LINES lines."""
+def overlong_file(source: bytes, language: str, limit: int | None = None) -> list[dict]:
+    """OVERLONG_FILE (quality, low): a source file over `limit` (default OVERLONG_FILE_LINES) lines."""
+    limit = limit or OVERLONG_FILE_LINES
     n = source.count(b"\n") + 1
-    if n <= OVERLONG_FILE_LINES:
+    if n <= limit:
         return []
     f = make_finding("OVERLONG_FILE", 1, severity="low", source=f"file of {n} lines",
-                     guard=f"exceeds {OVERLONG_FILE_LINES} lines", sink="maintainability",
+                     guard=f"exceeds {limit} lines", sink="maintainability",
                      reason="Large files mix responsibilities; split into modules with one responsibility each.")
     f["module"] = f"{language}-quality"
     return [f]

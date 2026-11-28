@@ -65,6 +65,30 @@ Exit code: `0` clean, `1` findings at or above the threshold, `2` error.
 
 Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the line above.
 
+## Configuration
+
+Put a `.vetgate.toml` in the repository root (git top-level, or the scan root outside git). The CLI, the
+PostToolUse hook and the pre-commit hook read it. CLI flags always override the file; `--disable` lists are
+combined. Use `--config FILE` to read another file and `--no-config` to ignore it. Unknown keys print a
+warning on stderr and are ignored. See [docs/vetgate.example.toml](docs/vetgate.example.toml).
+
+```toml
+focus = ["security", "quality"]
+min_severity = "medium"
+disable = ["DEBUG_CONSOLE_OUTPUT"]
+exclude = ["legacy/**", "scripts/*.js"]   # globs relative to the repo root
+include_tests = false
+
+[thresholds]
+overlong_method_lines = 80
+overlong_method_branches = 15
+overlong_file_lines = 500
+grab_bag_max = 15
+
+[severity]            # per-rule override
+ENDPOINT_NO_AUTH = "medium"
+```
+
 ## Rules (Node.js / TypeScript, HTML)
 
 **security**: `CMD_INJ`, `CODE_INJECTION`, `SQL_INJ`, `NOSQL_INJ`, `PATH_TRAVERSAL`, `SSRF`, `OPEN_REDIRECT`,

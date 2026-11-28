@@ -4,6 +4,7 @@ Blocks the commit on medium+ findings (any focus); lists low findings as informa
 Install: vetgate install-hook (or copy hooks/pre-commit.sample into .git/hooks/pre-commit).
 Skip once: git commit --no-verify.
 Findings recorded in .vetgate-baseline.json at the repo top-level are hidden (the CLI auto-uses it).
+.vetgate.toml in the repo root applies (exclude, disable, thresholds, severity); focus and min_severity are fixed here.
 """
 import subprocess
 import sys

@@ -15,6 +15,7 @@ dependencies = [
     "tree-sitter-c-sharp>=0.23",
     "tree-sitter-javascript>=0.23",
     "tree-sitter-typescript>=0.23",
+    "tomli>=1.1; python_version<'3.11'",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
