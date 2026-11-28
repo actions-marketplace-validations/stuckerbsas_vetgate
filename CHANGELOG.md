@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+- Case-log snippets drop whole PEM key blocks and unquoted high-entropy lines (fail closed).
+- CLAUDE.md project guide for coding agents.
+
 ## 0.3.2
 - Security hardening of the local case log: the hook prints findings before logging and logging can never
   break it; no code snippet is stored for secret-related rules or config files; snippets are redacted
