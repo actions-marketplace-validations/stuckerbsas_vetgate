@@ -35,6 +35,7 @@ the reasoning about business logic. Every finding explains itself with `source` 
 vetgate/cli.py          CLI: targets, --focus, --lang, --diff, --files-from, formats, exit codes; `report`/`feedback` subcommands
 vetgate/core.py         finding schema (make_finding), severities, suppressions (vetgate-ignore), finalize, diff/file selection, text/compact/SARIF
 vetgate/hook.py         Claude Code PostToolUse hook (`vetgate-hook`): medium+ anywhere, low only on changed lines; silent when clean
+vetgate/baseline.py     baseline mode: hashed fingerprints (path, rule, whitespace-free line, occurrence), filter_new
 vetgate/repo.py         repo-level helper checks: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
 hooks/post_edit_gate.py repo-checkout wrapper for the PostToolUse hook
@@ -84,6 +85,7 @@ why-fields. Register the pack in `LANGUAGE_PACKAGES`.
 vetgate <paths> [--focus security,debug,quality,practices,all] [--format json|text|compact|sarif]
 vetgate <repo> --diff [REF]          only changed files
 vetgate <repo> --focus quality       includes the repo-level helper checks (full scans only)
+vetgate <repo> --write-baseline [FILE]   record current findings; later runs auto-hide them (--baseline FILE, --no-baseline)
 vetgate feedback [--export cases.jsonl]
 vetgate report FILE:LINE [--kind false-positive|missed-issue] [--open]
 python -m pytest -q   (or python -m unittest discover -s tests)
@@ -135,5 +137,4 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
 2. Known trade-offs flagged by security review (kept for low noise, revisit with data): files with lines over
    3000 chars are skipped as minified; guard names are function-wide, not dominance-checked; the path
    traversal resolve+startsWith check is function-wide.
-3. Later: a ready-to-use GitHub Action (SARIF in PRs), a per-repo `.vetgate.toml`, a baseline mode (only new
-   findings), and a learned second layer trained on exported cases once there are a few hundred.
+3. Later: a ready-to-use GitHub Action (SARIF in PRs), a per-repo `.vetgate.toml`, and a learned second layer trained on exported cases once there are a few hundred.

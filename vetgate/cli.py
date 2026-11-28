@@ -42,10 +42,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=["json", "text", "compact", "sarif"], default="json")
     p.add_argument("--disable", type=_csv, default=[], metavar="RULES", help="Comma list of rule ids to skip.")
     p.add_argument("--version", action="version", version=f"vetgate {__version__}")
+    p.add_argument("--baseline", nargs="?", const="", metavar="FILE",
+                   help="Hide findings recorded in FILE (default: .vetgate-baseline.json, auto-used if present).")
+    p.add_argument("--write-baseline", nargs="?", const="", metavar="FILE",
+                   help="Record current findings as the baseline (default: .vetgate-baseline.json at the scan root).")
+    p.add_argument("--no-baseline", action="store_true", help="Ignore any baseline file.")
     p.add_argument("--no-fail", action="store_true", help="Always exit 0 (report-only).")
     g = p.add_argument_group("language-specific options")
     g.add_argument("--include-dapper", action="store_true", help="[csharp] Include dynamic Dapper SQL calls.")
     return p
+
+
+def apply_baseline(args, results: list[dict]) -> dict:
+    """--write-baseline / --baseline handling; mutates results in place and returns report fields."""
+    from . import baseline
+    targets = [Path(t) for t in args.targets] or [Path(".")]
+    root = baseline.find_root(targets[0])
+    findings = [f for r in results for f in r["findings"]]
+    if getattr(args, "write_baseline", None) is not None:
+        path = Path(args.write_baseline) if args.write_baseline else root / baseline.DEFAULT_NAME
+        return {"baseline_written": str(path), "baseline_size": baseline.write(path, findings, root)}
+    if getattr(args, "no_baseline", False):
+        return {}
+    spec = getattr(args, "baseline", None)
+    path = Path(spec) if spec else root / baseline.DEFAULT_NAME
+    if not path.is_file():
+        if spec:
+            raise FileNotFoundError(f"baseline not found: {path}")
+        return {}
+    known = baseline.load(path)
+    hidden = 0
+    for r in results:
+        r["findings"], n = baseline.filter_new(r["findings"], known, root)
+        hidden += n
+    return {"baseline": str(path), "baseline_hidden": hidden}
 
 
 def run(args) -> tuple[dict, int]:
@@ -98,6 +128,7 @@ def run(args) -> tuple[dict, int]:
             if kept and fpath in by_file:
                 by_file[fpath]["findings"].extend(kept)
 
+    base_info = apply_baseline(args, results)
     total = sum(len(r["findings"]) for r in results)
     report = {
         "focus": focuses,
@@ -108,8 +139,9 @@ def run(args) -> tuple[dict, int]:
         "elapsed_ms": round((time.perf_counter() - t0) * 1000),
         "unsupported_focus": {k: sorted(v) for k, v in skipped.items()},
         "results": [r for r in results if r["findings"]],
+        **base_info,
     }
-    return report, (0 if args.no_fail or total == 0 else 1)
+    return report, (0 if args.no_fail or total == 0 or "baseline_written" in base_info else 1)
 
 
 def main(argv=None) -> int:
@@ -126,9 +158,12 @@ def main(argv=None) -> int:
     if args.format == "text":
         print(render_text(report["results"]))
         print(f"-- {report['scanned_files']} file(s), {report['total_findings']} finding(s), "
-              f"min-severity={report['min_severity']}, {report['elapsed_ms']} ms", file=sys.stderr)
+              f"min-severity={report['min_severity']}, {report['elapsed_ms']} ms"
+              + (f", {report['baseline_hidden']} hidden by baseline" if report.get("baseline_hidden") else ""), file=sys.stderr)
     elif args.format == "compact":
         print(render_compact(report["results"]))
+        if report.get("baseline_hidden"):
+            print(f"-- {report['baseline_hidden']} finding(s) hidden by baseline", file=sys.stderr)
     elif args.format == "sarif":
         print(json.dumps(render_sarif(report["results"], __version__), indent=2))
     else:
