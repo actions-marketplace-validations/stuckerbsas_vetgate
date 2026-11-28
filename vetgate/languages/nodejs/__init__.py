@@ -35,9 +35,16 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         from . import cost
         findings += security.analyze(root, source, i18n=bool(I18N_PATH_RE.search(path.as_posix())))
         findings += cost.analyze(root, source)
+        from . import extra
+        from .common import TaintAnalyzer
+        findings += extra.analyze_security(root, source, TaintAnalyzer(root, source))
     if set(focuses) & {"debug", "quality", "practices"}:
-        from . import practices
+        from . import practices, extra
         findings += practices.analyze(root, source, focuses)
+        findings += extra.analyze_practices(root, source, focuses)
+        if "quality" in focuses:
+            from ...core import overlong_file
+            findings += overlong_file(source, NAME)
     if path.suffix.lower() in {".jsx", ".tsx"}:
         from ...markup import analyze as markup_analyze
         findings += markup_analyze(source.decode("utf-8", errors="ignore"), focuses, NAME)

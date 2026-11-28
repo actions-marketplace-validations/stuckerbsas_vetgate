@@ -69,7 +69,7 @@ def run(args) -> tuple[dict, int]:
         explicit_files = {t.resolve() for t in targets if t.is_file()}
         explicit = None  # decided per file below
 
-    results, skipped = [], {}
+    results, skipped, repo_files = [], {}, []
     for f in sorted(set(candidates)):
         lang = languages.for_path(f, langs)
         if lang is None:
@@ -85,8 +85,18 @@ def run(args) -> tuple[dict, int]:
         findings, syntax_errors = lang.analyze(f, source, active, options)
         for fd in findings:
             fd.setdefault("language", lang.NAME)
+        repo_files.append((f, lang.NAME, source))
         results.append({"file": str(f), "language": lang.NAME, "syntax_errors": syntax_errors,
                         "findings": finalize(f, findings, min_sev, source, set(args.disable))})
+
+    # Repo-level helper checks need every file at once: only on a full scan, never on --diff / --files-from.
+    if "quality" in focuses and explicit is None and repo_files:
+        from .repo import analyze as repo_analyze
+        by_file = {r["file"]: r for r in results}
+        for fpath, fd in repo_analyze(repo_files):
+            kept = finalize(Path(fpath), [fd], min_sev, Path(fpath).read_bytes(), set(args.disable))
+            if kept and fpath in by_file:
+                by_file[fpath]["findings"].extend(kept)
 
     total = sum(len(r["findings"]) for r in results)
     report = {

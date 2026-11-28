@@ -31,4 +31,14 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
             root, source, code,
             include_dapper=bool(options.get("include_dapper", False)),
         ))
+    from . import cost, parity
+    if "security" in focuses:
+        findings.extend(cost.analyze_cost(root, source, code))
+        findings.extend(parity.analyze_security(root, source, code))
+    if "practices" in focuses:
+        findings.extend(parity.analyze_practices(root, source, code))
+    if "quality" in focuses:
+        from ...core import overlong_file
+        findings.extend(cost.analyze_recursion(root, source))
+        findings.extend(overlong_file(source, NAME))
     return findings, root.has_error

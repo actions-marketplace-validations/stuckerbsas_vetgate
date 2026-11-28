@@ -54,6 +54,21 @@ def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
     return out
 
 
+OVERLONG_FILE_LINES = 500
+
+
+def overlong_file(source: bytes, language: str) -> list[dict]:
+    """OVERLONG_FILE (quality, low): a source file over OVERLONG_FILE_LINES lines."""
+    n = source.count(b"\n") + 1
+    if n <= OVERLONG_FILE_LINES:
+        return []
+    f = make_finding("OVERLONG_FILE", 1, severity="low", source=f"file of {n} lines",
+                     guard=f"exceeds {OVERLONG_FILE_LINES} lines", sink="maintainability",
+                     reason="Large files mix responsibilities; split into modules with one responsibility each.")
+    f["module"] = f"{language}-quality"
+    return [f]
+
+
 def finalize(path: Path, findings: list[dict], min_severity: str, source: bytes | None = None,
              disabled: set[str] | None = None) -> list[dict]:
     """Dedupe by (line, rule) keeping the most severe, apply threshold, suppressions and disabled rules."""

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+- Repo-level helper checks on full scans with `--focus quality` (C# and Node.js): `DUPLICATE_HELPER`,
+  `HELPER_GRAB_BAG`, `UNUSED_HELPER`, `REINVENTED_STDLIB`. Not run by the post-edit hook or with --diff.
+- `OVERLONG_METHOD` now fires at 80 lines or 15 branch points (was 120 / 25); new `OVERLONG_FILE` (> 500 lines),
+  both quality / low.
+- Baseline parity (docs/rules/baseline.md): every language implements the same core rules.
+- Node.js: `INSECURE_DESERIALIZATION`, `XXE`, `REGEX_INJECTION`, `ENDPOINT_NO_AUTH` (low), `TEST_STUB_LEAK`,
+  `ASYNC_NO_TRY_CATCH`, `OVERLONG_METHOD`.
+- C#: `CODE_INJECTION` (CSharpScript), `NOSQL_INJ` (MongoDB filters from request text), `SYNC_IO_IN_HANDLER`.
+- C#: `PAID_API_UNBOUNDED` (paid API calls in loops / LINQ `Select`, no rate limit, cache or cap) and
+  `SELF_RECURSION`. Razor views already get `IMG_NO_ALT`, `CLICK_NO_KEYBOARD` and `SCRIPT_NO_SRI`.
+
 ## 0.4.0
 - Node.js / TypeScript pack (`.js .mjs .cjs .jsx .ts .mts .cts .tsx`): 18 security rules with request-data
   taint (Express, Fastify, Koa, Next.js, NestJS) plus debug / quality / practices rules. See docs/rules/nodejs.md.

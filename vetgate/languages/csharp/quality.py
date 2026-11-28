@@ -6,8 +6,8 @@ from .common import has_descendant_type, iter_nodes, line_of, make_finding, node
 MODULE = "csharp-quality"
 SEVERITY = "low"
 
-OVERLONG_LINES = 120
-OVERLONG_BRANCHES = 25
+OVERLONG_LINES = 80
+OVERLONG_BRANCHES = 15
 BRANCH_TYPES = {
     "if_statement", "switch_section", "switch_expression_arm", "conditional_expression",
     "for_statement", "foreach_statement", "while_statement", "do_statement", "catch_clause",
