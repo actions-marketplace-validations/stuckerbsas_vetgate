@@ -1,0 +1,26 @@
+name: Missed issue
+description: vetgate did not flag a real vulnerability or bad practice
+labels: ["missed-issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tip: `vetgate report FILE:LINE --kind missed-issue` pre-fills this form. Remove anything confidential.
+  - type: input
+    id: expected
+    attributes:
+      label: Expected rule (or describe the problem)
+      placeholder: PATH_TRAVERSAL
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal code snippet
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is this exploitable / wrong?
+    validations:
+      required: true

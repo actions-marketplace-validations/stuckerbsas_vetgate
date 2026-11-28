@@ -42,5 +42,51 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(sarif["runs"][0]["results"][0]["level"], "error")
 
 
+class FeedbackTests(unittest.TestCase):
+    def test_log_resolve_and_report(self):
+        import os
+        import shutil
+        import tempfile
+        from vetgate import feedback
+        from vetgate.languages import for_path
+        from vetgate.core import finalize
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            os.environ["VETGATE_HOME"] = str(tmp / "home")
+            os.environ.pop("VETGATE_NO_LOG", None)
+            code = tmp / "Ctl.cs"
+            code.write_text(
+                "using System.Diagnostics;\nusing Microsoft.AspNetCore.Mvc;\n"
+                "public class C : ControllerBase {\n"
+                "  [HttpPost] public void A([FromQuery] string t) { Process.Start(t); }\n"
+                "  [HttpPost] public void B([FromQuery] string u) { Process.Start(u); }\n}\n", encoding="utf-8")
+            lang = for_path(code)
+            src = code.read_bytes()
+            fs = [f for f in finalize(code, lang.analyze(code, src, ["security"], {})[0], "medium", src)]
+            self.assertEqual(len(fs), 2)
+            feedback.log_findings(fs)
+            feedback.log_findings(fs)  # duplicates are not logged twice
+            self.assertEqual(len(feedback._load()), 2)
+            text = code.read_text(encoding="utf-8")
+            text = text.replace("Process.Start(t);", "/* removed */")
+            text = text.replace("Process.Start(u); }", "Process.Start(u); } // vetgate-ignore: CMD_INJ")
+            code.write_text(text, encoding="utf-8")
+            counts = feedback.resolve()
+            self.assertEqual(counts.get("fixed"), 1)
+            self.assertEqual(counts.get("suppressed"), 1)
+            out = tmp / "cases.jsonl"
+            self.assertEqual(feedback.export_dataset(out), 2)
+            import json as _json
+            labels = sorted(_json.loads(x)["label"] for x in out.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(labels, [0, 1])
+            url, body = feedback.build_report(f"{code}:5", "false-positive")
+            self.assertIn("issues/new", url)
+            self.assertIn("Process.Start(u)", body)
+        finally:
+            os.environ.pop("VETGATE_HOME", None)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

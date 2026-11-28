@@ -1,6 +1,8 @@
 """vetgate: multi-language, multi-focus local code gate.
 
-  vetgate [targets...] --focus security,quality [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
+  vetgate [targets...]
+  vetgate feedback                 label logged findings (fixed / suppressed / open)
+  vetgate report FILE:LINE         prepare a reviewed GitHub issue for a false positive / missed issue --focus security,quality [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
 
 Files are routed to a language pack by extension; each pack runs only the focuses it supports.
 Exit codes: 0 = no findings at/above threshold, 1 = findings, 2 = usage/runtime error.
@@ -101,6 +103,10 @@ def run(args) -> tuple[dict, int]:
 
 
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in {"report", "feedback"}:
+        from . import feedback
+        return feedback.main_report(argv[1:]) if argv[0] == "report" else feedback.main_feedback(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         report, code = run(args)

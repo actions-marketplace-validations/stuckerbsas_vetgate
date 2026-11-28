@@ -504,6 +504,87 @@ def _sql_detail(source: list[str], guard: str) -> dict:
     return {"source": ", ".join(uniq[:5]) or None, "guard": guard, "_parts": uniq}
 
 
+class _SqlFlowTracer:
+    """Follows SQL text through same-file helpers: params (via call sites), locals and helper return values."""
+
+    MAX_DEPTH = 4
+
+    def __init__(self, root, src: bytes, consts: set[str]):
+        self.src, self.consts = src, consts
+        self.ta = TaintAnalyzer(root, src)
+        self.callers: dict[int, list] = {}
+        for n in iter_nodes(root):
+            if n.type == "invocation_expression":
+                for m in self.ta._local_callees(n):
+                    self.callers.setdefault(m.id, []).append(n)
+
+    def _dynamic(self, expr):
+        """Parts list if expr builds SQL text from non-constant values."""
+        txt = node_text(expr, self.src)
+        if not SQL_KEYWORD_RE.search(txt):
+            return None
+        if expr.type == "interpolated_string_expression":
+            body = txt.lstrip("$@").strip('"')
+            if _is_safe_guid_set_sql(body):
+                return None
+        if is_string_building(expr, self.consts, self.src):
+            parts = [x for x in dynamic_parts(expr, self.consts, self.src) if not re.search(r"Sql$", x.strip())]
+            if parts and not _all_parts_safe(parts):
+                return parts
+        return None
+
+    def _method_of(self, node):
+        return enclosing(node, {"method_declaration", "local_function_statement"})
+
+    def resolve(self, expr, depth: int):
+        if expr is None or depth > self.MAX_DEPTH:
+            return None
+        parts = self._dynamic(expr)
+        if parts:
+            m = self._method_of(expr)
+            name = m.child_by_field_name("name") if m is not None else None
+            return parts, f"{node_text(name, self.src) if name is not None else '?'}() line {line_of(expr)}"
+        if expr.type == "parenthesized_expression":
+            inner = [c for c in expr.children if c.is_named]
+            return self.resolve(inner[0], depth) if inner else None
+        if expr.type == "identifier":
+            ident = node_text(expr, self.src)
+            method = self._method_of(expr)
+            if method is None:
+                return None
+            for d in iter_nodes(method):  # local declared in the same method
+                if d.type == "variable_declarator":
+                    dn = d.child_by_field_name("name")
+                    if dn is not None and node_text(dn, self.src) == ident and d.start_byte < expr.start_byte:
+                        vals = [c for c in d.children if c.is_named and c.id != dn.id]
+                        if vals:
+                            return self.resolve(vals[-1], depth + 1)
+            for i, prm in enumerate(self.ta._params(method)):  # parameter fed by same-file callers
+                pn = prm.child_by_field_name("name")
+                if pn is not None and node_text(pn, self.src) == ident:
+                    for call in self.callers.get(method.id, []):
+                        args = call_arguments(call)
+                        if i < len(args):
+                            hit = self.resolve(args[i], depth + 1)
+                            if hit:
+                                return hit
+            return None
+        if expr.type == "invocation_expression":
+            for m in self.ta._local_callees(expr):
+                body = m.child_by_field_name("body") or next(
+                    (c for c in m.children if c.type == "arrow_expression_clause"), None)
+                if body is None:
+                    continue
+                rets = [body] if body.type == "arrow_expression_clause" else [
+                    r for r in iter_nodes(body) if r.type == "return_statement"]
+                for r in rets:
+                    vals = [c for c in r.children if c.is_named]
+                    hit = self.resolve(vals[-1], depth + 1) if vals else None
+                    if hit:
+                        return hit
+        return None
+
+
 def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, src: bytes | None = None) -> dict[int, dict]:
     """Line -> {source, guard} for SQL sinks receiving dynamically built text."""
     lines_list = code.splitlines()
@@ -525,6 +606,7 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
 
     if root is not None and src is not None:
         consts = collect_const_names(root, src)
+        tracer = None
         for n in iter_nodes(root):
             expr, anchor = None, None
             if n.type == "invocation_expression":
@@ -544,6 +626,15 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                 parts = [x for x in dynamic_parts(expr, consts, src) if not re.search(r"Sql$", x.strip())]
                 if parts:
                     add(line_of(anchor), _sql_detail(parts, "string concatenation (+) into SQL text instead of parameters"))
+            elif expr.type in {"identifier", "invocation_expression"}:
+                # SQL text that arrives through a same-file helper: a parameter fed by callers, a local, or the
+                # return value of a helper that builds it.
+                tracer = tracer or _SqlFlowTracer(root, src, consts)
+                hit = tracer.resolve(expr, 0)
+                if hit:
+                    parts, where = hit
+                    add(line_of(anchor), _sql_detail(parts + [f"(built in {where})"],
+                                                     "dynamic SQL text built in a helper and executed raw"))
 
     var_to_line: dict[str, tuple[int, list[str]]] = {}
     for m in re.finditer(r'(?:var|string)\s+([a-zA-Z0-9_]+)\s*=\s*\$"([^"]+)"', code, re.DOTALL):

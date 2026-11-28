@@ -90,6 +90,16 @@ Controllers/ToolsController.cs:19: [HIGH] CMD_INJ (deterministic, 1.0)
   ```
 - **Skill:** [SKILL.md](SKILL.md) tells an agent when to run the vetgate and how to act on the results.
 
+## Feedback and data
+
+- **Report a false positive or a missed issue:** `vetgate report Path/File.cs:42` (add `--kind missed-issue`,
+  `--open` to open the browser). It prints the prefilled issue so you can review or trim the snippet; nothing is
+  sent automatically.
+- **Local case log:** the post-edit hook appends each finding it reports to `~/.vetgate/findings.jsonl` (local
+  only; `VETGATE_NO_LOG=1` disables it, `VETGATE_HOME` moves it). `vetgate feedback` labels cases as *fixed*
+  (likely true positive) or *suppressed* (likely false positive), and `vetgate feedback --export cases.jsonl`
+  writes them as a dataset for training a learned second layer.
+
 ## Development
 
 ```bash

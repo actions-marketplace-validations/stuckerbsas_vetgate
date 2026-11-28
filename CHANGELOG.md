@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+- `SQL_INJ` follows SQL text across same-file helpers: built in one method (or returned by a helper) and
+  executed raw in another.
+- Feedback loop: the post-edit hook keeps a local log (`~/.vetgate/findings.jsonl`, disable with
+  `VETGATE_NO_LOG=1`). `vetgate feedback` labels each case as fixed (likely true positive) or suppressed
+  (likely false positive); `--export cases.jsonl` writes a local training dataset.
+- `vetgate report FILE:LINE` prepares a GitHub issue (false positive / missed issue) for you to review;
+  nothing is sent automatically. Issue templates added.
+
 ## 0.3.0
 - Same-file helper flow: request data is followed into private/static helpers of the same file (sinks inside
   the helper are reported) and back out of helpers that return it. Still no cross-file analysis.

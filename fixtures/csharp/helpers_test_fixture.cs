@@ -45,13 +45,24 @@ public sealed class HelperFlowController : ControllerBase
 
     private static string BuildPath(string fileName) => Path.Combine(BaseDir, fileName);
 
-    // 3. KNOWN LIMIT (not reported yet): SQL text concatenated in one helper, executed raw in another
+    // 3. VULNERABLE: SQL text concatenated in one helper, executed raw in another
     [HttpGet("search")]
     public int Search([FromQuery] string term) => Count(term);
 
     private int Count(string t) => Exec("SELECT count(*) FROM users WHERE name = '" + t + "'");
 
-    private int Exec(string sql) => _db.Database.ExecuteSqlRaw(sql);
+    private int Exec(string sql) => _db.Database.ExecuteSqlRaw(sql); // EXPECT: SQL_INJ
+
+    // 3b. VULNERABLE: helper returns dynamic SQL, caller executes it
+    [HttpGet("by-sort")]
+    public int BySort([FromQuery] string column) => _db.Database.ExecuteSqlRaw(OrderedQuery(column)); // EXPECT: SQL_INJ
+
+    private static string OrderedQuery(string col) => "SELECT id FROM users ORDER BY " + col;
+
+    // SAFE: raw-SQL helper only ever called with constant SQL
+    public int Purge() => ExecConst("DELETE FROM sessions WHERE expires_at < now()");
+
+    private int ExecConst(string sql) => _db.Database.ExecuteSqlRaw(sql);
 
     // 4. VULNERABLE: helper returns the caller's URL unchanged
     [HttpGet("fetch")]

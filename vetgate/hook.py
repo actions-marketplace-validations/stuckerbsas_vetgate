@@ -78,6 +78,8 @@ def run() -> int:
     if len(keep) > MAX_LINES:
         lines.append(f"  +{len(keep) - MAX_LINES} more: vetgate \"{path}\" --focus all --format text")
 
+    from .feedback import log_findings
+    log_findings(keep)  # local only; VETGATE_NO_LOG=1 disables
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}}))
     return 0
 

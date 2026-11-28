@@ -1,0 +1,33 @@
+name: False positive
+description: vetgate flagged something that is not a real problem
+labels: ["false-positive"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tip: `vetgate report FILE:LINE` pre-fills this form. Remove anything confidential before submitting.
+  - type: input
+    id: rule
+    attributes:
+      label: Rule id
+      placeholder: SQL_INJ
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: vetgate version
+      placeholder: "0.3.1 (vetgate --version)"
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal code snippet
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is this safe?
+    validations:
+      required: true

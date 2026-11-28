@@ -81,6 +81,6 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 ## Known limits
 
 - No cross-file flow: taint through DI services, fields or methods declared in other files is not followed.
-- SQL built in one helper and executed raw in another helper is not reported yet.
+- SQL flow across helpers is followed only within one file (max 4 hops).
 - Name-based constant tracking: a local reused with the same name for dynamic text anywhere in the file is not trusted.
 - Business logic, IDOR/BOLA and tenant isolation are out of scope.
