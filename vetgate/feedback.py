@@ -88,7 +88,10 @@ def _window(path: Path, line: int, rule: str, context: int = 6) -> str:
     except OSError:
         return ""
     lo, hi = max(0, line - 1 - context), min(len(lines), line + context)
-    return redact("\n".join(lines[lo:hi]))
+    # Fail closed: any line that looks credential-related is dropped entirely, then the rest is redacted.
+    kept = ["<line redacted>" if _SENSITIVE_LINE_RE.search(t) or _HIGH_ENTROPY_RE.search(t) else t
+            for t in lines[lo:hi]]
+    return redact("\n".join(kept))
 
 
 NO_SNIPPET_RULES = {"HARDCODED_SECRET", "LOG_SENSITIVE_DATA", "TEST_STUB_LEAK"}
@@ -101,6 +104,10 @@ _REDACT_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
     re.compile(r"eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{5,}"),  # JWT
 ]
+_SENSITIVE_LINE_RE = re.compile(
+    r"(?i)passw|\bpwd\b|secret|token|api_?key|credential|connection_?string|private_?key|accountkey|"
+    r"sharedaccess|bearer|authorization|signing_?key|client_?secret|-----BEGIN")
+_HIGH_ENTROPY_RE = re.compile(r"[\"'][A-Za-z0-9+/=_\-]{24,}[\"']")
 _REDACT_KV = re.compile(
     r"(?i)((?:password|pwd|secret|api_?key|token|accountkey|sharedaccesskey|client_?secret)\s*[=:]\s*[\"']?)"
     r"([^\"';\s,)]{4,})")

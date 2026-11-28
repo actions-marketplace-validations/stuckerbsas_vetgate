@@ -50,6 +50,18 @@ class FeedbackTests(unittest.TestCase):
         self.assertNotIn("ghp_", out)
         self.assertIn("HARDCODED_SECRET", NO_SNIPPET_RULES)
 
+    def test_window_fails_closed(self):
+        import tempfile
+        from vetgate.feedback import _window
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "A.cs"
+            f.write_text('var a = 1;\nvar cfg = new { "Password": "x9!q", Other = 2 };\n'
+                         'var blob = "QWxhZGRpbjpvcGVuIHNlc2FtZQQWxhZGRp";\nProcess.Start(t);\n', encoding="utf-8")
+            w = _window(f, 4, "CMD_INJ")
+            self.assertNotIn("x9!q", w)
+            self.assertNotIn("QWxhZGRpbjpv", w)
+            self.assertIn("Process.Start(t);", w)
+
     def test_log_resolve_and_report(self):
         import os
         import shutil
