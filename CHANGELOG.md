@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+- Fix: ignored folders are matched relative to the scanned directory, so a repo that lives under a
+  `worktrees` folder is still scanned; edited / staged files are never dropped for being in `.claude`.
+
 ## 0.5.1
 - `hooks/pre_commit.py`: git pre-commit hook on staged files (blocks on medium+, lists low).
 - Scans skip `.claude`, `.worktrees` and `worktrees` (agent worktrees are full repo copies).

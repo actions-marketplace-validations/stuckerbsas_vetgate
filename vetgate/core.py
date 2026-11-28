@@ -7,8 +7,10 @@ from pathlib import Path
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3}
 IGNORED_DIRS = {"bin", "obj", ".git", "node_modules", "Migrations", "TestResults", "vendor", "dist", "build",
                 ".venv", "venv", "__pycache__", "fixtures", ".yarn", ".next", ".nuxt", ".output",
-                "coverage", "storybook-static", ".turbo", ".svelte-kit", "bower_components",
-                ".claude", ".worktrees", "worktrees"}
+                "coverage", "storybook-static", ".turbo", ".svelte-kit", "bower_components"}
+# Agent worktrees / scratch copies duplicate the repo. Skipped only below a directory being scanned
+# (relative path), never for a file named explicitly, staged, or edited by the agent.
+AGENT_COPY_DIRS = {".claude", ".worktrees", "worktrees"}
 WHY_FIELDS = ("source", "guard", "sink", "reason")
 
 
@@ -130,7 +132,8 @@ def expand_targets(targets: list[Path], extensions: set[str]) -> list[Path]:
         if t.is_file():
             files.append(t)
         elif t.is_dir():
-            files.extend(f for f in t.rglob("*") if f.suffix.lower() in extensions)
+            files.extend(f for f in t.rglob("*") if f.suffix.lower() in extensions and
+                         not any(part in IGNORED_DIRS | AGENT_COPY_DIRS for part in f.relative_to(t).parts[:-1]))
         else:
             raise FileNotFoundError(f"Target not found: {t}")
     return files
@@ -139,7 +142,11 @@ def expand_targets(targets: list[Path], extensions: set[str]) -> list[Path]:
 def keep_file(f: Path, explicit: bool, include_tests: bool, is_test) -> bool:
     if not f.is_file():
         return False
-    if not explicit and any(part in IGNORED_DIRS for part in f.parts):
+    try:
+        rel = f.resolve().relative_to(Path.cwd().resolve()).parts
+    except ValueError:
+        rel = f.parts
+    if not explicit and any(part in IGNORED_DIRS for part in rel[:-1]):
         return False
     if not include_tests and not explicit and is_test(f):
         return False
