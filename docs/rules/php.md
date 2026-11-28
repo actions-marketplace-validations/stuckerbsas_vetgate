@@ -9,7 +9,7 @@ Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) on
   Laravel `$request->input/query/get/all/post/cookie/header/json()`, `request('x')`, `Request::input()`,
   Symfony `$request->query|request|cookies|headers->get()`.
 - **Propagation:** assignments in source order (a later clean assignment kills), `.`, `??`, ternaries,
-  interpolated strings, heredocs, and string builders (`sprintf`, `implode`, `trim`, `base64_decode`...).
+  interpolated strings, heredocs, and string builders (`sprintf`, `implode`, `trim`, `base64_decode`, `json_decode`...).
 - **Killed by:** `(int)`/`(float)`/`(bool)` casts, `intval`, `htmlspecialchars`, `escapeshellarg`, `basename`,
   `json_encode`, `str_replace('..', ...)`, functions named `sanitize*/escape*/validate*/clean*/quote*`, and
   variables passed to `in_array`/`is_numeric`/`ctype_*`/`preg_match`/`filter_var`/`check*`/`valid*` in the same
@@ -38,15 +38,21 @@ Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) on
 | LOG_SENSITIVE_DATA | medium | `error_log`, `syslog`, `Log::*`, `$logger->*` with password/token/secret variables | ids, counts |
 | EXCEPTION_DETAILS_IN_RESPONSE | medium | `getTraceAsString()/getTrace()` echoed, printed or returned in `response()->json` | logged only |
 | PAID_API_UNBOUNDED | medium | paid API URL or OpenAI/Anthropic SDK chain inside a loop or `array_map` callback | file with rate limit / cache / cap |
+| NOSQL_INJ | high / medium | MongoDB files only: `find/findOne/updateOne/deleteMany/aggregate...` with a request array as the whole filter or tainted `$where` (high), or a request value as a filter field (medium) | `(string)` cast, constant filters |
+| JWT_VALIDATION_DISABLED | high | firebase/php-jwt `JWT::decode(..., ['none'])`, `new Key($k, 'none')` | a real algorithm |
+| CORS_PERMISSIVE | high | `Access-Control-Allow-Origin: *` or reflected `HTTP_ORIGIN` (`header()`, `->header/set/withHeader`) in a file that sends `Allow-Credentials: true`; `'allowed_origins' => ['*']` with `'supports_credentials' => true` | fixed origin, allow-list check around the header, no credentials |
+| INSECURE_COOKIE | medium / low | low when secure or httponly is omitted (PHP defaults); medium: `setcookie/setrawcookie/session_set_cookie_params` with `secure` false (positional or options array), `httponly` false on session/auth cookies; `'secure'/'http_only' => false` in cookie/session config | flags true or omitted |
+| ENDPOINT_NO_AUTH | low | `Route::post/put/patch/delete`, Slim `$app->post(...)`, Symfony `#[Route(methods: ['POST'])]`, top-level `REQUEST_METHOD === 'POST'` scripts, in a file with no auth/middleware/session/token hint | any auth hint in the file |
 
 ## Debug / quality (low)
 
 `DEBUG_CONSOLE_OUTPUT` (`var_dump`, `print_r`/`var_export` without `true`, `dd`, `dump`), `EMPTY_CATCH_BLOCK`,
+`SECURITY_BYPASS_TODO` (TODO/FIXME/HACK/XXX comments about auth, validation, csrf, tls, tokens...), `TEST_STUB_LEAK`
+(credential-named variables, array keys, properties or constants set to placeholders like `changeme`, `dummy`, `test`),
 `SELF_RECURSION`, `OVERLONG_METHOD` (80 lines / 15 branch points), `OVERLONG_FILE` (500 lines). The repo-level
 helper checks (`DUPLICATE_HELPER`, `HELPER_GRAB_BAG`, `UNUSED_HELPER`, `REINVENTED_STDLIB`) also cover PHP.
 
-Not implemented yet for PHP: NOSQL_INJ, REGEX_INJECTION, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE,
-INSECURE_COOKIE, ENDPOINT_NO_AUTH, SECURITY_BYPASS_TODO, TEST_STUB_LEAK.
+Not implemented yet for PHP: REGEX_INJECTION.
 
 ## Calibration
 
@@ -54,4 +60,4 @@ INSECURE_COOKIE, ENDPOINT_NO_AUTH, SECURITY_BYPASS_TODO, TEST_STUB_LEAK.
 - WordPress/WordPress: 5 medium+, reviewed: `rand()` for a loopback nonce and for a fallback salt, the phpass
   `md5($salt . $password)` legacy scheme, a nonce-protected admin `include WP_PLUGIN_DIR . '/' . $plugin`, and one
   JSONP callback echo whose validation is in another file (known cross-file limit).
-- digininja/DVWA (intentionally vulnerable): SQL_INJ, CMD_INJ, PATH_TRAVERSAL, OPEN_REDIRECT, WEAK_CRYPTO found.
+- digininja/DVWA (intentionally vulnerable): SQL_INJ, CMD_INJ, PATH_TRAVERSAL, OPEN_REDIRECT, WEAK_CRYPTO, INSECURE_COOKIE found.

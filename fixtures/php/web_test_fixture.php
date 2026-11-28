@@ -27,6 +27,12 @@ function redirect_safe()
     header('Location: /login?next=' . urlencode($_GET['next'])); // SAFE: relative path
     header('Location: /dashboard'); // SAFE
     return redirect('/home'); // SAFE
+    return new RedirectResponse('/account'); // SAFE: relative
+}
+
+function redirect_response_cases()
+{
+    return new RedirectResponse($_GET['next']); // EXPECT: OPEN_REDIRECT
 }
 
 function output_cases()

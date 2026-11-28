@@ -1,27 +1,54 @@
-# Base rules every language must have
+# Baseline: rules every language pack must have
 
-Each language pack implements these rules, adapted to its own APIs.
-Rules that only make sense in one ecosystem (ASYNC_VOID, PROTOTYPE_POLLUTION, new Buffer...) stay specific to that pack.
+Use this as the checklist when adding a language. Keep the same rule id and severity, adapted to the language's APIs.
+Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) stay in their own pack.
 
 ## Security
-SQL_INJ, CMD_INJ, CODE_INJECTION, NOSQL_INJ, PATH_TRAVERSAL, SSRF, OPEN_REDIRECT, XSS_RAW_HTML,
-INSECURE_DESERIALIZATION, XXE, REGEX_INJECTION, HARDCODED_SECRET, WEAK_CRYPTO, INSECURE_RANDOM,
-CERT_VALIDATION_DISABLED, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE, INSECURE_COOKIE, LOG_SENSITIVE_DATA,
-EXCEPTION_DETAILS_IN_RESPONSE, ENDPOINT_NO_AUTH (low), PAID_API_UNBOUNDED, SCRIPT_NO_SRI (markup)
+- [ ] SQL_INJ — user input concatenated into SQL
+- [ ] CMD_INJ — user input in shell/process execution
+- [ ] CODE_INJECTION — eval / dynamic compilation of user input
+- [ ] NOSQL_INJ — request data as Mongo-style filter or `$where`
+- [ ] PATH_TRAVERSAL — user input in file paths
+- [ ] SSRF — user-controlled URL in HTTP client
+- [ ] OPEN_REDIRECT — user-controlled redirect target
+- [ ] XSS_RAW_HTML — unescaped user input in HTML output
+- [ ] INSECURE_DESERIALIZATION — unsafe deserializers on untrusted data
+- [ ] XXE — XML parser with external entities enabled
+- [ ] REGEX_INJECTION — user input compiled as regex
+- [ ] HARDCODED_SECRET — keys, tokens, connection strings in code
+- [ ] WEAK_CRYPTO — MD5/SHA1/DES for security purposes
+- [ ] INSECURE_RANDOM — non-crypto random for tokens/ids
+- [ ] CERT_VALIDATION_DISABLED — TLS verification turned off
+- [ ] JWT_VALIDATION_DISABLED — `none` alg / signature not checked
+- [ ] CORS_PERMISSIVE — `*` or reflected origin with credentials
+- [ ] INSECURE_COOKIE — secure/httponly false (medium) or missing (low)
+- [ ] LOG_SENSITIVE_DATA — passwords/tokens written to logs
+- [ ] EXCEPTION_DETAILS_IN_RESPONSE — stack traces returned to client
+- [ ] ENDPOINT_NO_AUTH (low) — state-changing endpoint without auth
+- [ ] PAID_API_UNBOUNDED — paid API call in loop/without limit
 
 ## Debug / quality / practices (low)
-DEBUG_CONSOLE_OUTPUT, SECURITY_BYPASS_TODO, TEST_STUB_LEAK, EMPTY_CATCH_BLOCK, ASYNC_NO_TRY_CATCH,
-SELF_RECURSION, OVERLONG_METHOD, FIRE_AND_FORGET (unawaited async), SYNC_IO_IN_HANDLER, IMG_NO_ALT,
-CLICK_NO_KEYBOARD (markup)
+- [ ] DEBUG_CONSOLE_OUTPUT — leftover debug prints
+- [ ] SECURITY_BYPASS_TODO — TODO/FIXME next to disabled security
+- [ ] TEST_STUB_LEAK — fake auth / test users in production code
+- [ ] EMPTY_CATCH_BLOCK — swallowed exceptions
+- [ ] ASYNC_NO_TRY_CATCH — async handler without error handling
+- [ ] FIRE_AND_FORGET — unawaited async call
+- [ ] SYNC_IO_IN_HANDLER — blocking IO inside request handler
+- [ ] SELF_RECURSION — unbounded self recursion
+- [ ] OVERLONG_METHOD — method over size limit
 
-## Gaps closed in 0.5.0
-| Missing in | Rules |
-|---|---|
-| Node.js | ENDPOINT_NO_AUTH, INSECURE_DESERIALIZATION (node-serialize, js-yaml load), XXE (libxmljs noent), REGEX_INJECTION (new RegExp(req...)), TEST_STUB_LEAK, ASYNC_NO_TRY_CATCH, OVERLONG_METHOD |
-| C# | CODE_INJECTION (CSharpScript.EvaluateAsync, dynamic compilation), NOSQL_INJ (MongoDB filters built from strings), SYNC_IO_IN_HANDLER (File.ReadAllText in controllers) |
+## Markup (HTML/JSX/Vue/Svelte)
+- [ ] SCRIPT_NO_SRI, IMG_NO_ALT, CLICK_NO_KEYBOARD
 
-Not in the base set because they are ecosystem-specific: LDAP_INJ and XPATH_INJ (C#), PROTOTYPE_POLLUTION (JS), and the .NET and Node runtime practice rules.
+## Repo-level (all languages, automatic)
+DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
 
-PHP pack, not yet implemented: NOSQL_INJ, REGEX_INJECTION, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE, INSECURE_COOKIE, ENDPOINT_NO_AUTH, SECURITY_BYPASS_TODO, TEST_STUB_LEAK, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
+## Done checklist for a new pack
+- [ ] Every rule above implemented or listed as a gap in `docs/rules/<lang>.md`
+- [ ] Fixtures with positive and negative cases (`FIXTURE-RULES` / `EXPECT`)
+- [ ] `pytest` and `run_fixtures.py` green, KryossApi 0 medium+
+- [ ] Calibrated on 1 clean real project (0 medium+) and 1 vulnerable one
 
-New packs (Python...) start from this list.
+## Status
+PHP still missing: REGEX_INJECTION, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).

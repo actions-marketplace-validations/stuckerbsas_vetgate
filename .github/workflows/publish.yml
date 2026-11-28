@@ -3,7 +3,7 @@ name: publish
 # Publishes to PyPI with Trusted Publishing (no API token stored) when a tag like v0.1.0 is pushed.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
 
 jobs:
   build:

@@ -429,6 +429,8 @@ def analyze(root, src: bytes, path=None) -> list[dict]:
             kids = n.named_children
             if len(kids) >= 2:
                 _secret(ctx, n, ctx.text(kids[0]), kids[-1], out)
+    from .extra import analyze_security
+    out += analyze_security(root, src, ctx.t)
     return out
 
 

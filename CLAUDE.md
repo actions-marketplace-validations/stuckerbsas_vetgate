@@ -139,7 +139,7 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
 
 ## Next steps
 
-1. PHP pack gaps: NOSQL_INJ, REGEX_INJECTION, JWT/CORS/cookie rules, ENDPOINT_NO_AUTH (see docs/rules/php.md).
+1. PHP pack gaps: REGEX_INJECTION, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
 2. Known trade-offs flagged by security review (kept for low noise, revisit with data): files with lines over
    3000 chars are skipped as minified; guard names are function-wide, not dominance-checked; the path
    traversal resolve+startsWith check is function-wide.

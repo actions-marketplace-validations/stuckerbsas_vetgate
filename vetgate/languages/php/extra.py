@@ -1,0 +1,306 @@
+"""Baseline parity rules for PHP (see docs/rules/baseline.md).
+
+security: NOSQL_INJ, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE, INSECURE_COOKIE, ENDPOINT_NO_AUTH (low)
+debug:    SECURITY_BYPASS_TODO, TEST_STUB_LEAK (low)
+"""
+import re
+
+from ...core import make_finding, short
+from ..csharp.debug import STUB_NAME_RE, STUB_VALUE_RE
+from .common import CALL_TYPES, TaintAnalyzer, call_args, call_name, enclosing, iter_nodes, line_of, node_text, \
+    string_value
+
+MONGO_LIB_RE = re.compile(r"MongoDB\\|\bMongoClient\b|Jenssegers\\Mongodb|MongoDB\\Laravel|->selectCollection\(|"
+                          r"->selectDatabase\(")
+MONGO_METHODS = {"find", "findOne", "findOneAndUpdate", "findOneAndDelete", "findOneAndReplace", "updateOne",
+                 "updateMany", "deleteOne", "deleteMany", "countDocuments", "count", "replaceOne", "aggregate",
+                 "distinct"}
+MUTATING = {"post", "put", "patch", "delete", "any", "match"}
+ROUTER_RECV_RE = re.compile(r"^(?:Route|\$(?:app|router|route|routes|group|r))$")
+AUTH_HINT_RE = re.compile(r"(?i)auth|middleware|sanctum|passport|guard|session|jwt|IsGranted|denyAccessUnlessGranted|"
+                          r"getUser\(|current_user|is_user_logged_in|permission|can:|isAdmin|login|api_?key|token|"
+                          r"nonce|csrf|signed")
+CRED_TRUE_RE = re.compile(r"(?i)Access-Control-Allow-Credentials['\"]?\s*(?::|,)\s*['\"]?\s*true|"
+                          r"['\"]supports_credentials['\"]\s*=>\s*true")
+ORIGIN_CHECK_RE = re.compile(r"(?i)in_array|allow|whitelist|trusted|preg_match|===|==|str_ends_with|isset\(\$allowed")
+AUTH_COOKIE_RE = re.compile(r"(?i)sess|token|auth|jwt|sid|remember|login|refresh")
+
+
+def _f(rule, node, sev, module, **kw):
+    f = make_finding(rule, line_of(node), severity=sev, **kw)
+    f["module"] = module
+    return f
+
+
+def _sec(rule, node, sev, **kw):
+    return _f(rule, node, sev, "php-security", **kw)
+
+
+def _pairs(arr, src):
+    """{key: value_node} of a literal array (string keys only)."""
+    out = {}
+    if arr is None or arr.type != "array_creation_expression":
+        return out
+    for el in arr.named_children:
+        if el.type == "array_element_initializer" and len(el.named_children) == 2:
+            k = string_value(el.named_children[0], src)
+            if k is not None:
+                out[k] = el.named_children[1]
+    return out
+
+
+def _is_false(n, src):
+    return n is not None and node_text(n, src).strip().lower() in {"false", "0"}
+
+
+# ------------------------------------------------------------------ NOSQL_INJ
+def _nosql(t: TaintAnalyzer, n, name, args, src, out):
+    if n.type == "function_call_expression" or name not in MONGO_METHODS or not args:
+        return
+    a0 = args[0]
+    sink = f"MongoDB query ({name})"
+    if a0.type in {"variable_name", "subscript_expression"} or \
+            (a0.type in CALL_TYPES and call_name(a0, src)[1] in {"json_decode", "all", "input", "json", "post", "query"}):
+        inner = a0
+        if a0.type == "function_call_expression" and call_name(a0, src)[1] == "json_decode" and call_args(a0):
+            inner = call_args(a0)[0]
+        origin = t.taint_of(inner)
+        if origin:
+            out.append(_sec("NOSQL_INJ", n, "high", source=origin, guard="request data used directly as a query filter",
+                            sink=sink, reason=("Arrays like ['$ne' => null] or ['$where' => ...] in the input become "
+                                               "query operators: login bypass, data dump. Build the filter from "
+                                               "validated scalar fields.")))
+        return
+    if a0.type != "array_creation_expression":
+        return
+    for key, val in _pairs(a0, src).items():
+        if key == "$where":
+            origin = t.taint_of(val)
+            if origin:
+                out.append(_sec("NOSQL_INJ", n, "high", source=origin, guard="request data in $where (server-side "
+                                "JavaScript)", sink=sink, reason="$where runs JavaScript on the database server."))
+                return
+        elif val.type in {"variable_name", "subscript_expression", "member_call_expression", "scoped_call_expression",
+                          "function_call_expression"} and t.is_source(val) or \
+                (val.type == "variable_name" and t.taint_of(val)):
+            origin = t.taint_of(val)
+            if origin:
+                out.append(_sec("NOSQL_INJ", n, "medium", confidence=0.8, source=origin,
+                                guard=f"request value used as filter field '{key}' without (string) cast / validation",
+                                sink=sink, reason=("PHP turns ?user[$ne]=x into an array, so an equality filter becomes "
+                                                   "an operator (auth bypass). Cast with (string) or validate.")))
+                return
+
+
+# ------------------------------------------------------------------ JWT
+def _jwt(n, recv, name, args, src, out):
+    hit = None
+    if n.type == "scoped_call_expression" and recv.rsplit("\\", 1)[-1] == "JWT" and name == "decode":
+        for a in args[1:]:
+            if re.search(r"""['"]none['"]""", node_text(a, src), re.I) and a.type == "array_creation_expression":
+                hit = node_text(a, src)
+    elif n.type == "object_creation_expression":
+        cls = node_text(n.named_children[0], src).lstrip("\\") if n.named_children else ""
+        if cls.rsplit("\\", 1)[-1] == "Key" and len(args) >= 2 and (string_value(args[1], src) or "").lower() == "none":
+            hit = "new Key(..., 'none')"
+    if hit:
+        out.append(_sec("JWT_VALIDATION_DISABLED", n, "high", source=short(hit, 60),
+                        guard="'none' algorithm accepted", sink="JWT verification",
+                        reason="Unsigned tokens are accepted, so anyone can mint a session for any user. Pin a real "
+                               "algorithm (HS256/RS256) and a key."))
+
+
+# ------------------------------------------------------------------ CORS
+def _cors_value_bad(val, src) -> str | None:
+    txt = node_text(val, src)
+    sv = string_value(val, src)
+    if sv is not None:
+        sv = re.sub(r"(?i)^\s*access-control-allow-origin\s*:\s*", "", sv).strip()
+        return "*" if sv == "*" else None
+    if "HTTP_ORIGIN" in txt or re.search(r"""headers->get\(\s*['"]Origin['"]|getHeaderLine\(\s*['"]Origin""", txt):
+        return "reflected Origin header"
+    return None
+
+
+def _cors(code, n, name, args, src, out):
+    if not CRED_TRUE_RE.search(code) or not args:
+        return
+    what = None
+    if n.type == "function_call_expression" and name == "header":
+        first = node_text(args[0], src)
+        if re.match(r"""(?i)['"]\s*access-control-allow-origin\s*:""", first):
+            what = _cors_value_bad(args[0], src)
+    elif n.type != "function_call_expression" and name in {"header", "set", "withHeader", "headers"} and len(args) >= 2:
+        if (string_value(args[0], src) or "").lower() == "access-control-allow-origin":
+            what = _cors_value_bad(args[1], src)
+    if what and what != "*":
+        cond = enclosing(n, {"if_statement", "conditional_expression", "else_if_clause"})
+        if cond is not None and ORIGIN_CHECK_RE.search(node_text(cond.child_by_field_name("condition") or cond, src)[:300]):
+            return
+    if what:
+        out.append(_cors_f(n, f"Access-Control-Allow-Origin: {what} with credentials"))
+
+
+def _cors_f(n, what):
+    return _sec("CORS_PERMISSIVE", n, "high", source=what, guard="credentials allowed for every origin",
+                sink="cross-origin authenticated requests",
+                reason="Any website can make credentialed requests to this API from a victim's browser and read "
+                       "the responses. List trusted origins.")
+
+
+# ------------------------------------------------------------------ INSECURE_COOKIE
+def _cookie(n, name, args, src, out):
+    if n.type != "function_call_expression" or name not in {"setcookie", "setrawcookie", "session_set_cookie_params"}:
+        return
+    is_session = name == "session_set_cookie_params"
+    cname = "session" if is_session else (string_value(args[0], src) or node_text(args[0], src) if args else "")
+    auth = is_session or bool(AUTH_COOKIE_RE.search(cname))
+    opts = next((a for a in args if a.type == "array_creation_expression"), None)
+    secure = httponly = None
+    if opts is not None:
+        p = {k.lower(): v for k, v in _pairs(opts, src).items()}
+        secure, httponly = p.get("secure"), p.get("httponly")
+    else:
+        base = 3 if is_session else 5  # (lifetime, path, domain, secure, httponly) / (name, value, exp, path, domain, ...)
+        secure = args[base] if len(args) > base else None
+        httponly = args[base + 1] if len(args) > base + 1 else None
+    bad = None
+    if _is_false(secure, src):
+        bad = ("secure", "cookie sent over plain HTTP")
+    elif _is_false(httponly, src) and auth:
+        bad = ("httponly", "auth/session cookie readable from JavaScript")
+    if not bad and not (not is_session and len(args) >= 2 and string_value(args[1], src) == ""):  # deletion
+        missing = [k for k, v in (("secure", secure), ("httponly", httponly)) if v is None]
+        if missing:
+            out.append(_sec("INSECURE_COOKIE", n, "low", source=f"{name}(...) without {'/'.join(missing)}",
+                            guard="cookie flags left to defaults (secure/httponly off)", sink="browser cookie",
+                            reason="PHP defaults send the cookie over HTTP and expose it to JavaScript; pass "
+                                   "['secure' => true, 'httponly' => true, 'samesite' => 'Lax']."))
+        return
+    if bad:
+        out.append(_sec("INSECURE_COOKIE", n, "medium", source=f"{name}(...) {bad[0]}: false", guard=bad[1],
+                        sink="browser cookie",
+                        reason="secure=false leaks the session over HTTP; httponly=false on a session cookie lets any "
+                               "XSS steal it."))
+
+
+def _cookie_pair(n, src, out):
+    kids = n.named_children
+    if len(kids) != 2:
+        return
+    k = (string_value(kids[0], src) or "").lower()
+    if k not in {"secure", "http_only", "httponly"} or not _is_false(kids[1], src):
+        return
+    holder = enclosing(n, {"function_call_expression", "return_statement", "assignment_expression"})
+    ctxt = node_text(holder, src) if holder is not None else ""
+    if not re.search(r"(?i)cookie|session", ctxt):
+        return
+    if holder is not None and holder.type == "function_call_expression":
+        return  # setcookie/session_set_cookie_params are handled by _cookie
+    out.append(_sec("INSECURE_COOKIE", n, "medium", source=f"cookie option {k} => false",
+                    guard=("cookie sent over plain HTTP" if k == "secure" else "session cookie readable from JavaScript"),
+                    sink="browser cookie",
+                    reason="secure=false leaks the session over HTTP; httponly=false on a session cookie lets any XSS "
+                           "steal it."))
+
+
+# ------------------------------------------------------------------ ENDPOINT_NO_AUTH
+def _no_auth_f(n, what):
+    return _sec("ENDPOINT_NO_AUTH", n, "low", source=what, guard="no authentication middleware or check in the file",
+                sink="state-changing endpoint",
+                reason="A write endpoint with no auth is callable by anyone; add middleware / an auth check, or mark "
+                       "it public on purpose with a vetgate-ignore comment.")
+
+
+def _routes(root, src, code, out):
+    no_comments = re.sub(r"/\*.*?\*/|//[^\n]*|#(?!\[)[^\n]*", "", code, flags=re.S)
+    if AUTH_HINT_RE.search(no_comments):
+        return
+    for n in iter_nodes(root):
+        if n.type in {"scoped_call_expression", "member_call_expression"}:
+            recv, name = call_name(n, src)
+            args = call_args(n)
+            if name.lower() in MUTATING and ROUTER_RECV_RE.match(recv.replace(" ", "")) and len(args) >= 2 and \
+                    string_value(args[0], src) is not None:
+                out.append(_no_auth_f(n, f"{recv}{'::' if n.type == 'scoped_call_expression' else '->'}{name}"
+                                         f"('{string_value(args[0], src)}')"))
+        elif n.type == "attribute":
+            txt = node_text(n, src)
+            if re.match(r"Route\b", txt) and re.search(r"""(?i)methods\s*:\s*\[?[^\]]*['"](?:POST|PUT|PATCH|DELETE)""",
+                                                       txt):
+                out.append(_no_auth_f(n, short(f"#[{txt}]", 60)))
+    # plain script: top-level POST handler
+    m = re.search(r"""\$_SERVER\[\s*['"]REQUEST_METHOD['"]\s*\]\s*===?\s*['"]POST['"]""", no_comments)
+    if m and "function " not in no_comments[:m.start()].split("\n")[-1]:
+        line = code[:code.find(m.group(0))].count("\n") if code.find(m.group(0)) >= 0 else 0
+        for n in iter_nodes(root):
+            if n.type == "binary_expression" and n.start_point[0] == line and enclosing(n, {"function_definition",
+                                                                                          "method_declaration"}) is None:
+                out.append(_no_auth_f(n, "top-level REQUEST_METHOD === 'POST' handler"))
+                break
+
+
+def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
+    code = src.decode("utf-8", errors="ignore")
+    out: list[dict] = []
+    is_mongo = bool(MONGO_LIB_RE.search(code))
+    for n in iter_nodes(root):
+        if n.type in CALL_TYPES:
+            recv, name = call_name(n, src)
+            args = call_args(n)
+            if is_mongo:
+                _nosql(taint, n, name, args, src, out)
+            _jwt(n, recv, name, args, src, out)
+            _cors(code, n, name, args, src, out)
+            _cookie(n, name, args, src, out)
+        elif n.type == "object_creation_expression":
+            al = next((c for c in n.named_children if c.type == "arguments"), None)
+            _jwt(n, "", "", [c.named_children[-1] if c.type == "argument" and c.named_children else c
+                             for c in (al.named_children if al is not None else []) if c.type != "comment"], src, out)
+        elif n.type == "array_element_initializer":
+            _cookie_pair(n, src, out)
+            kids = n.named_children
+            if len(kids) == 2 and string_value(kids[0], src) == "allowed_origins" and CRED_TRUE_RE.search(code) and \
+                    re.fullmatch(r"\[\s*['\"]\*['\"]\s*,?\s*\]", node_text(kids[1], src)):
+                out.append(_cors_f(n, "'allowed_origins' => ['*'] with 'supports_credentials' => true"))
+    _routes(root, src, code, out)
+    return out
+
+
+# ------------------------------------------------------------------ debug
+TODO_RE = re.compile(r"^(?://+|/\*+|\*|#)\s*(TODO|FIXME|HACK|XXX)\b|\b(TODO|FIXME|HACK|XXX)\s*[:(]")
+TODO_TOPIC_RE = re.compile(r"(?i)auth|permission|role|admin|validat|sanitiz|csrf|cors|ssl|tls|cert|token|secret|"
+                           r"password|security|bypass|skip|disable")
+
+
+def analyze_debug(root, src: bytes) -> list[dict]:
+    out: list[dict] = []
+    for n in iter_nodes(root):
+        t = n.type
+        if t == "comment":
+            txt = node_text(n, src)
+            if TODO_RE.search(txt) and TODO_TOPIC_RE.search(txt):
+                out.append(_f("SECURITY_BYPASS_TODO", n, "low", "php-debug", source=txt.strip("/*# ")[:100],
+                              guard="pending marker on a security-relevant path", sink="auth / validation control flow",
+                              reason="TODO/FIXME next to auth or validation usually means a check was skipped to make "
+                                     "code run."))
+            continue
+        key = val = None
+        if t == "assignment_expression":
+            key, val = n.child_by_field_name("left"), n.child_by_field_name("right")
+        elif t == "array_element_initializer" and len(n.named_children) == 2:
+            key, val = n.named_children
+        elif t in {"property_element", "const_element"} and len(n.named_children) >= 2:
+            key, val = n.named_children[0], n.named_children[-1]
+        if key is None or val is None:
+            continue
+        lit = string_value(val, src)
+        if not lit:
+            continue
+        kname = (string_value(key, src) or node_text(key, src)).split("->")[-1].lstrip("$")
+        if STUB_NAME_RE.search(kname) and STUB_VALUE_RE.match(lit):
+            out.append(_f("TEST_STUB_LEAK", n, "low", "php-debug", source=f"{kname} = \"{lit}\"",
+                          guard="placeholder credential in non-test code", sink="authentication / credential use",
+                          reason="A dummy credential in production code either fails at runtime or becomes a "
+                                 "guessable real one; load it from configuration."))
+    return out

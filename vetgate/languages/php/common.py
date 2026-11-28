@@ -33,7 +33,7 @@ BUILDERS = {"sprintf", "vsprintf", "implode", "join", "trim", "ltrim", "rtrim", 
             "str_pad", "ucfirst", "lcfirst", "ucwords", "stripslashes", "strval", "str_repeat", "nl2br",
             "preg_replace", "array_merge", "mb_strtolower", "mb_strtoupper", "gzuncompress", "gzinflate",
             "hex2bin", "html_entity_decode", "strrev", "wordwrap", "current", "reset", "end", "array_pop",
-            "array_shift", "array_values", "explode", "str_split", "array_map", "array_filter", "array_slice"}
+            "array_shift", "array_values", "json_decode", "explode", "str_split", "array_map", "array_filter", "array_slice"}
 SANITIZERS = {"intval", "floatval", "boolval", "abs", "absint", "count", "strlen", "mb_strlen", "htmlspecialchars",
               "htmlentities", "e", "esc_html", "esc_attr", "esc_url", "esc_js", "esc_sql", "escapeshellarg",
               "escapeshellcmd", "basename", "json_encode", "md5", "sha1", "hash", "crc32", "password_hash",
@@ -96,6 +96,8 @@ CALL_TYPES = {"function_call_expression", "member_call_expression", "nullsafe_me
 
 def call_args(call) -> list:
     args = call.child_by_field_name("arguments")
+    if args is None:  # object_creation_expression has no "arguments" field
+        args = next((c for c in call.named_children if c.type == "arguments"), None)
     if args is None:
         return []
     out = []

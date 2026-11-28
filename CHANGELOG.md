@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+- GitHub Action (`action.yml`): scans PR diffs, uploads SARIF to code scanning, fails on medium+.
+- Baseline mode: record existing findings and only gate on new ones (all languages).
+- `.vetgate.toml` config: thresholds, severity overrides, disabled rules.
+- PHP language pack: baseline security, debug and quality rules, incl. NOSQL_INJ, JWT_VALIDATION_DISABLED,
+  CORS_PERMISSIVE, INSECURE_COOKIE, ENDPOINT_NO_AUTH, SECURITY_BYPASS_TODO, TEST_STUB_LEAK.
+- `docs/rules/baseline.md`: checklist every language pack follows.
+
 ## 0.5.4
 - Same as 0.5.3 (not published: PyPI rejected an invalid classifier).
 
