@@ -44,7 +44,7 @@ def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
     out: dict[int, set[str] | None] = {}
     for i, line in enumerate(source.decode("utf-8", errors="ignore").splitlines(), start=1):
         m = SUPPRESS_RE.search(line)
-        if not m or ("//" not in line and "#" not in line and "/*" not in line):
+        if not m or not any(t in line for t in ("//", "#", "/*", "@*", "<!--")):
             continue
         rules = {r.strip() for r in m.group(1).split(",")} if m.group(1) else None
         for ln in (i, i + 1):

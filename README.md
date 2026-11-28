@@ -3,7 +3,8 @@
 > **Beta.** C# only for now. Calibrated on a private 1,200-file .NET codebase and on public repos (eShop, nopCommerce, Bitwarden server, Jellyfin). Issues with false positives are very welcome.
 
 A fast, local, low-noise security and quality vetgate for code written or changed by LLM coding agents.
-C# / ASP.NET Core first; more languages plug into the same architecture.
+C# / ASP.NET Core first (code, Razor views and appsettings/web.config); more languages plug into the same
+architecture.
 
 - **Deterministic and explainable.** Every finding says where the data comes from (`source`), which control is
   missing (`guard`), where it lands (`sink`) and why that is exploitable (`reason`).
@@ -13,7 +14,8 @@ C# / ASP.NET Core first; more languages plug into the same architecture.
 - **Built for agents.** A post-edit hook feeds findings back to the coding agent after every edit, and the
   `compact` format uses one line per finding.
 
-It is a pre-filter, not a full SAST: no cross-file flow, no business-logic or IDOR analysis. Use it to catch the
+It is a pre-filter, not a full SAST: data is followed within one file (including its private helpers) but not
+across files, and there is no business-logic or IDOR analysis. Use it to catch the
 obvious things cheaply, and keep human or LLM review for what needs reasoning.
 
 ## Install
@@ -60,6 +62,9 @@ Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the lin
 **practices** (low): `ASYNC_VOID`, `SYNC_OVER_ASYNC`, `THREAD_SLEEP_IN_ASYNC`, `LOG_INTERPOLATION`,
 `HTTPCLIENT_PER_CALL`, `THROW_EX_RESETS_STACK`, `STRING_CONCAT_IN_LOOP`, `DISPOSABLE_NOT_DISPOSED`,
 `COUNT_INSTEAD_OF_ANY`, `GC_COLLECT`, `FIRE_AND_FORGET_TASK`, `DEV_EXCEPTION_PAGE_UNGUARDED`
+
+**Razor views** (`.cshtml`, `.razor`): `XSS_RAW_HTML` for `Html.Raw` / `MarkupString`.
+**Config files** (`appsettings*.json`, `web.config`, `app.config`): `HARDCODED_SECRET`.
 
 Full reference (what is flagged, what is not, how to fix): [docs/rules/csharp.md](docs/rules/csharp.md)
 

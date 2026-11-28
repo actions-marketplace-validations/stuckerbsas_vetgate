@@ -69,7 +69,7 @@ def run(args) -> tuple[dict, int]:
 
     results, skipped = [], {}
     for f in sorted(set(candidates)):
-        lang = ext_map.get(f.suffix.lower())
+        lang = languages.for_path(f, langs)
         if lang is None:
             continue
         is_explicit = explicit if explicit is not None else f.resolve() in explicit_files

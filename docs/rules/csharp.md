@@ -1,6 +1,7 @@
 # C# rules
 
-Scope for every rule: one file, one method/lambda at a time (closures inherit their parent's taint).
+Scope for every rule: one file. Taint is tracked per method/lambda (closures inherit their parent's taint) and
+follows request data into and out of private/static helpers declared in the same file.
 "Request data" means: `[From*]` string parameters, string parameters of `[Http*]` actions and of
 `app.Map*` minimal-API lambdas, and `Request.Query/Form/Headers/RouteValues/Cookies/Body`.
 Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line or the line above.
@@ -65,8 +66,21 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 | `FIRE_AND_FORGET_TASK` | `Task.Run(...)` as a statement or `_ = Task.Run(...)` |
 | `DEV_EXCEPTION_PAGE_UNGUARDED` | `UseDeveloperExceptionPage()` outside `if (env.IsDevelopment())` |
 
+## Razor views (`.cshtml`, `.razor`)
+
+| Rule | Sev | Flags | Does not flag |
+|---|---|---|---|
+| `XSS_RAW_HTML` | high / low | `@Html.Raw(...)`, `(MarkupString)...`, `new MarkupString(...)`: high with request data, low (review) with model/view data | literals, localizer / `T("...")`, `Url.*`, `Json.Serialize`, sanitize/encode calls |
+
+## Config files (`appsettings*.json`, `web.config`, `app.config`)
+
+| Rule | Sev | Flags | Does not flag |
+|---|---|---|---|
+| `HARDCODED_SECRET` | high / low | connection-string passwords, `AccountKey`/`SharedAccessKey`, provider tokens (GitHub, AWS, Stripe, Slack, OpenAI-style, Google), values of password/secret/api-key/signing-key settings | empty values, `<placeholders>`, `${ENV}`, `#{token}#`, Key Vault references; `*.Development.json` and local databases are low |
+
 ## Known limits
 
-- No inter-procedural or cross-file flow: taint through your own helper methods, DI services or fields is not followed.
+- No cross-file flow: taint through DI services, fields or methods declared in other files is not followed.
+- SQL built in one helper and executed raw in another helper is not reported yet.
 - Name-based constant tracking: a local reused with the same name for dynamic text anywhere in the file is not trusted.
 - Business logic, IDOR/BOLA and tenant isolation are out of scope.

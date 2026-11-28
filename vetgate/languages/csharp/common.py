@@ -281,6 +281,101 @@ class TaintAnalyzer:
         self.root = root
         self.src = source_bytes
         self._cache: dict[tuple, dict[str, str]] = {}
+        # Same-file helper methods: name -> declarations. Used for (1) return summaries (which parameters flow
+        # to the return value) and (2) call-site seeding (a helper's parameter is tainted when some caller in
+        # this file passes request data in that position). Still single-file: nothing crosses files.
+        self.methods: dict[str, list] = {}
+        self.class_names: set[str] = set()
+        for n in iter_nodes(root):
+            if n.type in {"method_declaration", "local_function_statement"}:
+                name = n.child_by_field_name("name")
+                if name is not None:
+                    self.methods.setdefault(node_text(name, source_bytes), []).append(n)
+            elif n.type in {"class_declaration", "record_declaration", "struct_declaration"}:
+                name = n.child_by_field_name("name")
+                if name is not None:
+                    self.class_names.add(node_text(name, source_bytes))
+        self.call_seeds: dict[tuple, str] = {}
+        self._seeds_ready = not self.methods
+        self._summaries: dict[int, set[int]] = {}
+        self._summary_busy: set[int] = set()
+
+    # ---------------------------------------------------------------- same-file helpers
+    @staticmethod
+    def _params(method) -> list:
+        plist = method.child_by_field_name("parameters") or next(
+            (c for c in method.children if c.type == "parameter_list"), None)
+        return [c for c in plist.children if c.type == "parameter"] if plist is not None else []
+
+    def _local_callees(self, inv) -> list:
+        """Same-file method declarations an invocation may call (by name, arity-compatible)."""
+        fn = inv.child_by_field_name("function")
+        if fn is None:
+            return []
+        if fn.type == "identifier":
+            name = node_text(fn, self.src)
+        elif fn.type == "member_access_expression":
+            recv = node_text(fn.child_by_field_name("expression"), self.src)
+            if recv not in {"this", "base"} and recv not in self.class_names:
+                return []
+            name = node_text(fn.child_by_field_name("name"), self.src)
+        else:
+            return []
+        argc = len(call_arguments(inv))
+        return [m for m in self.methods.get(name, []) if len(self._params(m)) >= argc]
+
+    def _ensure_seeds(self):
+        if self._seeds_ready:
+            return
+        self._seeds_ready = True  # set first: tainted() below must not re-enter
+        invocations = [n for n in iter_nodes(self.root) if n.type == "invocation_expression" and self._local_callees(n)]
+        for _ in range(3):  # small fixed point: helper -> helper chains
+            self._cache.clear()
+            seeds: dict[tuple, str] = {}
+            for inv in invocations:
+                scope = self.scope_of(inv)
+                if scope is None:
+                    continue
+                t = self.tainted(scope)
+                args = call_arguments(inv)
+                name = invocation_name(inv, self.src)[1]
+                for m in self._local_callees(inv):
+                    for i, a in enumerate(args):
+                        o = self.expr_taint(a, t)
+                        if o and (m.id, i) not in seeds:
+                            seeds[(m.id, i)] = f"{o} -> passed to {name}() at line {line_of(inv)}"
+            if seeds == self.call_seeds:
+                break
+            self.call_seeds = seeds
+        self._cache.clear()
+
+    def returns_param(self, method) -> set[int]:
+        """Indexes of parameters whose data can reach this method's return value."""
+        if method.id in self._summaries:
+            return self._summaries[method.id]
+        if method.id in self._summary_busy:
+            return set()
+        self._summary_busy.add(method.id)
+        out: set[int] = set()
+        body = method.child_by_field_name("body") or next(
+            (c for c in method.children if c.type == "arrow_expression_clause"), None)
+        if body is not None:
+            for i, prm in enumerate(self._params(method)):
+                pname = prm.child_by_field_name("name")
+                if pname is None:
+                    continue
+                taint = {node_text(pname, self.src): "#param"}
+                self._propagate(body, taint, "any")
+                rets = [body] if body.type == "arrow_expression_clause" else [
+                    r for r in iter_nodes(body, FUNCTION_LIKE) if r.type == "return_statement"]
+                for r in rets:
+                    vals = [c for c in r.children if c.is_named]
+                    if vals and self.expr_taint(vals[-1], taint):
+                        out.add(i)
+                        break
+        self._summary_busy.discard(method.id)
+        self._summaries[method.id] = out
+        return out
 
     def scope_of(self, node):
         return enclosing(node, FUNCTION_LIKE)
@@ -294,6 +389,7 @@ class TaintAnalyzer:
         """
         if scope is None:
             return {}
+        self._ensure_seeds()
         key = (scope.id, mode)
         if key in self._cache:
             return self._cache[key]
@@ -302,6 +398,11 @@ class TaintAnalyzer:
         taint.update(self._seed_params(scope))
         self._cache[key] = taint  # provisional, guards recursion
         body = scope.child_by_field_name("body") or scope
+        self._propagate(body, taint, mode)
+        self._cache[key] = taint
+        return taint
+
+    def _propagate(self, body, taint: dict, mode: str):
         for n in iter_nodes(body, FUNCTION_LIKE):
             if n is not body and n.type in FUNCTION_LIKE:
                 continue
@@ -321,8 +422,6 @@ class TaintAnalyzer:
                 right = n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
                     self._assign(taint, node_text(left, self.src), right, "any")
-        self._cache[key] = taint
-        return taint
 
     def _assign(self, taint: dict, name: str, value, mode: str = "any"):
         origin = self.leading_taint(value, taint) if mode == "leading" else self.expr_taint(value, taint)
@@ -377,6 +476,13 @@ class TaintAnalyzer:
             if name in STRING_PASSTHROUGH and fn is not None and fn.type == "member_access_expression":
                 recv = fn.child_by_field_name("expression")
                 return self.leading_taint(recv, taint) if recv is not None else None
+            args = call_arguments(expr)
+            for m in self._local_callees(expr):
+                for i in self.returns_param(m):
+                    if i < len(args):
+                        hit = self.leading_taint(args[i], taint)
+                        if hit:
+                            return f"{hit} -> returned by {name}()"
             return None
         return None
 
@@ -407,6 +513,10 @@ class TaintAnalyzer:
                 out[pname] = f"request parameter '{pname}' ([{sorted(attrs & FROM_ATTR_NAMES)[0]}])"
             elif is_endpoint and text_type:
                 out[pname] = f"endpoint parameter '{pname}'"
+        for i, prm in enumerate(self._params(scope)) if scope.type in {"method_declaration", "local_function_statement"} else []:
+            pn = prm.child_by_field_name("name")
+            if pn is not None and (scope.id, i) in self.call_seeds:
+                out.setdefault(node_text(pn, self.src), self.call_seeds[(scope.id, i)])
         return out
 
     def _is_map_lambda(self, lam) -> bool:
@@ -453,6 +563,13 @@ class TaintAnalyzer:
                     hit = self.expr_taint(a, taint)
                     if hit:
                         return hit
+            args = call_arguments(expr)
+            for m in self._local_callees(expr):
+                for i in self.returns_param(m):
+                    if i < len(args):
+                        hit = self.expr_taint(args[i], taint)
+                        if hit:
+                            return f"{hit} -> returned by {name}()"
             return None
         if t == "element_access_expression":
             if REQUEST_SOURCE_RE.search(txt):

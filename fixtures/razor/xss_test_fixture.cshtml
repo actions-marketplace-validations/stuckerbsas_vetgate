@@ -1,0 +1,15 @@
+@* FIXTURE-RULES: XSS_RAW_HTML *@
+@model ProductViewModel
+@inject IViewLocalizer Localizer
+
+<h1>@Model.Name</h1>                                   @* SAFE: Razor encodes @expr by default *@
+
+<div>@Html.Raw(Context.Request.Query["msg"])</div>    @* EXPECT: XSS_RAW_HTML *@ (high: request data)
+<div>@Html.Raw(Model.DescriptionHtml)</div>           @* EXPECT: XSS_RAW_HTML *@ (low: stored data, review)
+<div>@((MarkupString)Model.Bio)</div>                 @* EXPECT: XSS_RAW_HTML *@
+
+<div>@Html.Raw("<br/>")</div>                         @* SAFE: literal *@
+<div>@Html.Raw(Localizer["Welcome"])</div>            @* SAFE: resource string *@
+<script>var cfg = @Html.Raw(Json.Serialize(Model.Config));</script>  @* SAFE: JSON-encoded *@
+<div>@Html.Raw(HtmlSanitizer.Sanitize(Model.Comment))</div>          @* SAFE: sanitized *@
+<div>@Html.Raw(Model.Legacy)</div> @* vetgate-ignore: XSS_RAW_HTML -- admin-authored content *@

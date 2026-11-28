@@ -53,7 +53,7 @@ def run() -> int:
     from . import languages
     from .core import IGNORED_DIRS, SEVERITY_RANK, finalize, short
 
-    lang = languages.by_extension(path.suffix)
+    lang = languages.for_path(path)
     if lang is None or any(part in IGNORED_DIRS for part in path.parts):
         return 0  # unsupported language, build output, or intentionally-vulnerable fixtures
 

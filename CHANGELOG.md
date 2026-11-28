@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+- Same-file helper flow: request data is followed into private/static helpers of the same file (sinks inside
+  the helper are reported) and back out of helpers that return it. Still no cross-file analysis.
+- New `razor` pack (`.cshtml`, `.razor`): `XSS_RAW_HTML` for `Html.Raw` / `MarkupString`; high when the value
+  comes from the request, low (review) for model/view data. Localization, JSON-encoded and sanitized values
+  are ignored.
+- New `dotnetconfig` pack (`appsettings*.json`, `web.config`, `app.config`): `HARDCODED_SECRET` for
+  connection-string passwords, storage/service-bus account keys, provider tokens and sensitive keys.
+  Placeholders, `${ENV}`, Key Vault references and empty values are ignored; `*.Development.json` and local
+  databases are low.
+- `vetgate-ignore` also works in Razor (`@* ... *@`) and XML (`<!-- ... -->`) comments.
+
 ## 0.2.0
 - C# security: `LDAP_INJ`, `XPATH_INJ`, `REGEX_INJECTION`, `INSECURE_COOKIE`, `LOG_SENSITIVE_DATA`,
   `JWT_HTTPS_METADATA_DISABLED`, `EXCEPTION_DETAILS_IN_RESPONSE` (22 security rules total).

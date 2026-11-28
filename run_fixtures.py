@@ -67,7 +67,7 @@ def check_fp_target(target: Path) -> list[str]:
         if "security" not in lang.FOCUSES:
             continue
         for f in sorted(target.rglob("*")):
-            if f.suffix.lower() not in lang.EXTENSIONS or not f.is_file():
+            if languages.for_path(f, [lang]) is None or not f.is_file():
                 continue
             if lang.is_test_file(f) or any(p in IGNORED_DIRS for p in f.parts):
                 continue
@@ -95,7 +95,7 @@ def main() -> int:
     for name in names:
         lang = languages.get(name)
         for fx in sorted((Path(args.fixtures) / name).glob("*_fixture.*")):
-            if fx.suffix.lower() in lang.EXTENSIONS:
+            if fx.suffix.lower() in lang.EXTENSIONS:  # fixtures may not match accepts() name filters
                 errors += check_fixture(fx, lang)
 
     if not args.skip_fp:
