@@ -7,7 +7,8 @@ from pathlib import Path
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3}
 IGNORED_DIRS = {"bin", "obj", ".git", "node_modules", "Migrations", "TestResults", "vendor", "dist", "build",
                 ".venv", "venv", "__pycache__", "fixtures", ".yarn", ".next", ".nuxt", ".output",
-                "coverage", "storybook-static", ".turbo", ".svelte-kit", "bower_components"}
+                "coverage", "storybook-static", ".turbo", ".svelte-kit", "bower_components",
+                ".claude", ".worktrees", "worktrees"}
 WHY_FIELDS = ("source", "guard", "sink", "reason")
 
 

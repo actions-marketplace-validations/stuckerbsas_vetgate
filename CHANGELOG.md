@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+- `hooks/pre_commit.py`: git pre-commit hook on staged files (blocks on medium+, lists low).
+- Scans skip `.claude`, `.worktrees` and `worktrees` (agent worktrees are full repo copies).
+
 ## 0.5.0
 - Repo-level helper checks on full scans with `--focus quality` (C# and Node.js): `DUPLICATE_HELPER`,
   `HELPER_GRAB_BAG`, `UNUSED_HELPER`, `REINVENTED_STDLIB`. Not run by the post-edit hook or with --diff.
