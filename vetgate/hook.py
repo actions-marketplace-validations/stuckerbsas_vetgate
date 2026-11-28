@@ -60,6 +60,13 @@ def run() -> int:
     source = path.read_bytes()
     findings, _ = lang.analyze(path, source, list(lang.FOCUSES), {})
     findings = finalize(path, findings, "low", source)
+    try:
+        from . import baseline
+        root = baseline.find_root(path)
+        if (root / baseline.DEFAULT_NAME).is_file():
+            findings, _ = baseline.filter_new(findings, baseline.load(root / baseline.DEFAULT_NAME), root)
+    except Exception:  # noqa: BLE001  (a broken baseline must not hide the gate)
+        pass
     changed = changed_lines(path)
     keep = [f for f in findings
             if SEVERITY_RANK[f["severity"]] >= SEVERITY_RANK["medium"] or changed is None or f["line"] in changed]

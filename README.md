@@ -100,6 +100,20 @@ Details: [docs/rules/nodejs.md](docs/rules/nodejs.md)
 
 Full reference (what is flagged, what is not, how to fix): [docs/rules/csharp.md](docs/rules/csharp.md)
 
+## Baseline (only new findings)
+
+For a repo with legacy findings, record them once and let the gate report only new ones:
+
+```
+vetgate . --focus all --write-baseline      # writes .vetgate-baseline.json at the git top-level
+vetgate . --focus all                       # auto-uses the baseline; exit code counts new findings only
+vetgate . --baseline other.json             # explicit file; --no-baseline ignores it
+```
+
+Fingerprints use the relative path, rule, the finding line with whitespace removed and an occurrence index, so
+they survive line shifts. The file stores only sha256 hashes, never code. The PostToolUse and pre-commit hooks
+also respect the baseline.
+
 ## Repo-level helper checks
 
 A full scan with `--focus quality` (any language) also looks across files: `DUPLICATE_HELPER` (copy-pasted
