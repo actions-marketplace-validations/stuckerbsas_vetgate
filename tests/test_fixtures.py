@@ -61,6 +61,12 @@ class FeedbackTests(unittest.TestCase):
             self.assertNotIn("x9!q", w)
             self.assertNotIn("QWxhZGRpbjpv", w)
             self.assertIn("Process.Start(t);", w)
+            f.write_text('var k = @"\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo\n'
+                         'abcDEF123/+xyz\n-----END RSA PRIVATE KEY-----";\nProcess.Start(t);\n', encoding="utf-8")
+            w = _window(f, 7, "CMD_INJ")
+            self.assertNotIn("MIIEow", w)
+            self.assertNotIn("abcDEF123", w)
+            self.assertIn("Process.Start(t);", w)
 
     def test_log_resolve_and_report(self):
         import os

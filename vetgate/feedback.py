@@ -88,10 +88,20 @@ def _window(path: Path, line: int, rule: str, context: int = 6) -> str:
     except OSError:
         return ""
     lo, hi = max(0, line - 1 - context), min(len(lines), line + context)
-    # Fail closed: any line that looks credential-related is dropped entirely, then the rest is redacted.
-    kept = ["<line redacted>" if _SENSITIVE_LINE_RE.search(t) or _HIGH_ENTROPY_RE.search(t) else t
-            for t in lines[lo:hi]]
-    return redact("\n".join(kept))
+    # Fail closed: multi-line key blocks are dropped as a whole, then any credential-looking line, then the
+    # remaining text is redacted.
+    window = redact("\n".join(lines[lo:hi]))
+    kept, in_block = [], False
+    for t in window.splitlines():
+        if _PEM_EDGE_RE.search(t):
+            in_block = "BEGIN" in t
+            kept.append("<line redacted>")
+            continue
+        if in_block or _SENSITIVE_LINE_RE.search(t) or _HIGH_ENTROPY_RE.search(t):
+            kept.append("<line redacted>")
+        else:
+            kept.append(t)
+    return "\n".join(kept)
 
 
 NO_SNIPPET_RULES = {"HARDCODED_SECRET", "LOG_SENSITIVE_DATA", "TEST_STUB_LEAK"}
@@ -105,9 +115,10 @@ _REDACT_PATTERNS = [
     re.compile(r"eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{5,}"),  # JWT
 ]
 _SENSITIVE_LINE_RE = re.compile(
-    r"(?i)passw|\bpwd\b|secret|token|api_?key|credential|connection_?string|private_?key|accountkey|"
-    r"sharedaccess|bearer|authorization|signing_?key|client_?secret|-----BEGIN")
-_HIGH_ENTROPY_RE = re.compile(r"[\"'][A-Za-z0-9+/=_\-]{24,}[\"']")
+    r"(?i)passw|\bpwd\b|secret|token|api[_ ]?key|credential|connection[_ ]?string|private[_ ]?key|accountkey|"
+    r"sharedaccess|bearer|authorization|signing[_ ]?key|client[_ ]?secret|-----(?:BEGIN|END)")
+_HIGH_ENTROPY_RE = re.compile(r"[\"'][A-Za-z0-9+/=_\-]{24,}[\"']|[A-Za-z0-9+/=]{40,}")
+_PEM_EDGE_RE = re.compile(r"-----(?:BEGIN|END) [A-Z ]*-----")
 _REDACT_KV = re.compile(
     r"(?i)((?:password|pwd|secret|api_?key|token|accountkey|sharedaccesskey|client_?secret)\s*[=:]\s*[\"']?)"
     r"([^\"';\s,)]{4,})")
