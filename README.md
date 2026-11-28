@@ -119,6 +119,22 @@ Controllers/ToolsController.cs:19: [HIGH] CMD_INJ (deterministic, 1.0)
     reason: Request-controlled text becomes part of the executable or its command line; ...
 ```
 
+## GitHub Action
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
+  - uses: stuckerbsas/vetgate@v0
+```
+
+On pull requests only changed files are scanned. Findings go to code scanning as SARIF, and the job fails on
+medium+ unless `fail: false`. Inputs and a full workflow: [docs/github-action.md](docs/github-action.md).
+
 ## Coding-agent integration
 
 - **Post-edit hook (Claude Code):** the `vetgate-hook` command runs as a `PostToolUse` hook on `Edit|Write`.

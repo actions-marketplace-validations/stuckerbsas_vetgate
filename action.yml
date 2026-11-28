@@ -1,0 +1,124 @@
+name: vetgate
+description: Local, deterministic security and quality gate for LLM-written code, with SARIF upload to code scanning.
+author: stuckerbsas
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  version:
+    description: vetgate version to install from PyPI (empty = latest).
+    required: false
+    default: ""
+  path:
+    description: File or directory to scan.
+    required: false
+    default: "."
+  focus:
+    description: Comma list of focuses (security, debug, quality, practices).
+    required: false
+    default: security
+  min-severity:
+    description: Lowest severity to report (low, medium, high). Empty = vetgate default.
+    required: false
+    default: ""
+  diff:
+    description: >
+      Base git ref; only files changed vs this ref are scanned. On pull_request it defaults to the PR base.
+      Set to "none" to force a full scan.
+    required: false
+    default: ""
+  fail:
+    description: Fail the job when there are medium or high findings.
+    required: false
+    default: "true"
+  upload-sarif:
+    description: Upload the SARIF file to GitHub code scanning (needs security-events write permission).
+    required: false
+    default: "true"
+  sarif-file:
+    description: Where to write the SARIF report.
+    required: false
+    default: vetgate.sarif
+  python-version:
+    description: Python version used to run vetgate.
+    required: false
+    default: "3.12"
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ inputs.sarif-file }}
+  findings:
+    description: Number of medium or high findings.
+    value: ${{ steps.check.outputs.findings }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install vetgate
+      shell: bash
+      env:
+        VETGATE_VERSION: ${{ inputs.version }}
+      run: |
+        if [ -n "$VETGATE_VERSION" ]; then
+          python -m pip install --disable-pip-version-check "vetgate==$VETGATE_VERSION"
+        else
+          python -m pip install --disable-pip-version-check vetgate
+        fi
+
+    - name: Run vetgate
+      shell: bash
+      env:
+        IN_PATH: ${{ inputs.path }}
+        IN_FOCUS: ${{ inputs.focus }}
+        IN_MIN_SEV: ${{ inputs.min-severity }}
+        IN_DIFF: ${{ inputs.diff }}
+        IN_SARIF: ${{ inputs.sarif-file }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        args=(--focus "$IN_FOCUS" --format sarif --no-fail)
+        [ -n "$IN_MIN_SEV" ] && args+=(--min-severity "$IN_MIN_SEV")
+        ref="$IN_DIFF"
+        if [ -z "$ref" ] && [ -n "$PR_BASE_SHA" ]; then
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" >/dev/null 2>&1 || true
+          ref="$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null || echo "$PR_BASE_SHA")"
+        fi
+        if [ -n "$ref" ] && [ "$ref" != "none" ]; then
+          args+=(--diff "$ref")
+        fi
+        echo "vetgate ${args[*]} $IN_PATH"
+        vetgate "${args[@]}" "$IN_PATH" > "$IN_SARIF"
+
+    - name: Upload SARIF
+      if: ${{ always() && inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: vetgate
+
+    - name: Check findings
+      id: check
+      shell: bash
+      env:
+        IN_SARIF: ${{ inputs.sarif-file }}
+        IN_FAIL: ${{ inputs.fail }}
+      run: |
+        python - <<'EOF'
+        import json, os
+        data = json.load(open(os.environ["IN_SARIF"], encoding="utf-8"))
+        bad = [r for run in data.get("runs", []) for r in run.get("results", []) if r.get("level") in ("error", "warning")]
+        for r in bad:
+            loc = r["locations"][0]["physicalLocation"]
+            print(f"::{'error' if r['level'] == 'error' else 'warning'} file={loc['artifactLocation']['uri']},"
+                  f"line={loc['region']['startLine']}::{r['ruleId']}: {r['message']['text']}")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            out.write(f"findings={len(bad)}\n")
+        print(f"vetgate: {len(bad)} medium/high finding(s)")
+        if bad and os.environ.get("IN_FAIL", "true").lower() != "false":
+            raise SystemExit(1)
+        EOF

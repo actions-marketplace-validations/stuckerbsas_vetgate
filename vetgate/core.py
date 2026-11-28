@@ -179,6 +179,17 @@ def render_compact(results: list[dict]) -> str:
 SARIF_LEVEL = {"high": "error", "medium": "warning", "low": "note"}
 
 
+def _sarif_uri(file: str) -> str:
+    """Repo-relative URI when possible (code scanning ignores absolute paths, e.g. from --diff)."""
+    p = Path(file)
+    if p.is_absolute():
+        try:
+            p = p.resolve().relative_to(Path.cwd().resolve())
+        except ValueError:
+            pass
+    return p.as_posix()
+
+
 def render_sarif(results: list[dict], tool_version: str = "0.1.0") -> dict:
     """SARIF 2.1.0 for GitHub code scanning and IDEs."""
     rules: dict[str, dict] = {}
@@ -199,7 +210,7 @@ def render_sarif(results: list[dict], tool_version: str = "0.1.0") -> dict:
                 "level": SARIF_LEVEL[f["severity"]],
                 "message": {"text": msg},
                 "locations": [{"physicalLocation": {
-                    "artifactLocation": {"uri": Path(f["file"]).as_posix()},
+                    "artifactLocation": {"uri": _sarif_uri(f["file"])},
                     "region": {"startLine": f["line"]},
                 }}],
                 "properties": {"confidence": f["confidence"], "engine": f["engine"]},
