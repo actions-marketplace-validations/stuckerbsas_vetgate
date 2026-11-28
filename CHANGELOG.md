@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+- Security hardening of the local case log: the hook prints findings before logging and logging can never
+  break it; no code snippet is stored for secret-related rules or config files; snippets are redacted
+  (tokens, keys, passwords, JWTs); the log file is owner-only where supported; corrupt log lines are skipped.
+
 ## 0.3.1
 - `SQL_INJ` follows SQL text across same-file helpers: built in one method (or returned by a helper) and
   executed raw in another.

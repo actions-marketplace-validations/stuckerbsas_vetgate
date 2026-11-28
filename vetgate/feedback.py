@@ -65,20 +65,51 @@ def log_findings(findings: list[dict]) -> None:
                     "ts": now, "file": str(p.resolve()), "line": f["line"], "rule": f["rule"],
                     "severity": f["severity"], "language": f.get("language"), "line_hash": _line_hash(p, f["line"]),
                     "source": f.get("source"), "guard": f.get("guard"), "outcome": "open",
-                    "snippet": _window(p, f["line"]),
+                    "snippet": _window(p, f["line"], f["rule"]),
                 }) + "\n")
-    except OSError:
+        try:
+            os.chmod(log_path(), 0o600)  # owner-only where the OS supports it
+        except OSError:
+            pass
+    except Exception:  # noqa: BLE001  best effort: logging must never affect the gate
         pass
 
 
-def _window(path: Path, line: int, context: int = 6) -> str:
-    """Code around the finding, kept locally so the case survives later edits of the file."""
+def _window(path: Path, line: int, rule: str, context: int = 6) -> str:
+    """Code around the finding, kept locally so the case survives later edits of the file.
+
+    Never stored for secret-related rules or config files, and every window is passed through redact()
+    so credentials in surrounding lines do not end up in the log or an exported dataset.
+    """
+    if rule in NO_SNIPPET_RULES or path.suffix.lower() in {".json", ".config"}:
+        return ""
     try:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
         return ""
     lo, hi = max(0, line - 1 - context), min(len(lines), line + context)
-    return "\n".join(lines[lo:hi])
+    return redact("\n".join(lines[lo:hi]))
+
+
+NO_SNIPPET_RULES = {"HARDCODED_SECRET", "LOG_SENSITIVE_DATA", "TEST_STUB_LEAK"}
+_REDACT_PATTERNS = [
+    re.compile(r"AIza[0-9A-Za-z\-_]{35}"),
+    re.compile(r"gh[pousr]_[0-9A-Za-z]{36}"),
+    re.compile(r"sk[-_](?:live_|test_|ant-)?[0-9A-Za-z\-_]{16,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
+    re.compile(r"eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{5,}"),  # JWT
+]
+_REDACT_KV = re.compile(
+    r"(?i)((?:password|pwd|secret|api_?key|token|accountkey|sharedaccesskey|client_?secret)\s*[=:]\s*[\"']?)"
+    r"([^\"';\s,)]{4,})")
+
+
+def redact(text: str) -> str:
+    for pat in _REDACT_PATTERNS:
+        text = pat.sub("<redacted>", text)
+    return _REDACT_KV.sub(lambda m: m.group(1) + "<redacted>", text)
 
 
 def export_dataset(dest: Path) -> int:
@@ -104,11 +135,17 @@ def _load() -> list[dict]:
     if not log_path().exists():
         return []
     out = []
-    for line in log_path().read_text(encoding="utf-8").splitlines():
+    try:
+        raw = log_path().read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    for line in raw.splitlines():
         try:
-            out.append(json.loads(line))
+            rec = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(rec, dict) and {"file", "line", "rule", "severity"} <= rec.keys():
+            out.append(rec)
     return out
 
 

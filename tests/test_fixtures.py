@@ -43,6 +43,13 @@ class CoreTests(unittest.TestCase):
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_redaction(self):
+        from vetgate.feedback import NO_SNIPPET_RULES, redact
+        out = redact('var cs = "Server=x;Password=hunter2pass;"; var k = "ghp_' + "a" * 36 + '";')
+        self.assertNotIn("hunter2pass", out)
+        self.assertNotIn("ghp_", out)
+        self.assertIn("HARDCODED_SECRET", NO_SNIPPET_RULES)
+
     def test_log_resolve_and_report(self):
         import os
         import shutil
