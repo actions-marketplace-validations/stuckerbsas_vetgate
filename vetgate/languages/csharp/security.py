@@ -647,7 +647,8 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
         parts = detail.get("_parts")
         if parts is not None and literal_helpers:
             real = [p for p in parts if p and not p.startswith("(")]
-            if real and all((m := re.match(r"^(\w+)\s*\(", p.strip())) and m.group(1) in literal_helpers
+            # only a part that is exactly one helper call (no member access / operators after it)
+            if real and all((m := re.fullmatch(r"(\w+)\s*\([^()]*\)", p.strip())) and m.group(1) in literal_helpers
                             for p in real):
                 return  # every dynamic part is a same-file helper that only returns string literals
         if detail.get("_parts") is not None and _all_parts_safe(detail.pop("_parts")):
@@ -670,9 +671,13 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
             expr, anchor = None, None
             if n.type == "invocation_expression":
                 _, name = invocation_name(n, src)
-                if name in RAW_SQL_METHODS and not (name == "FromSql" and "FormattableString" in code):
+                if name in RAW_SQL_METHODS:
                     args = call_arguments(n)
                     expr = args[0] if args else None
+                    # FromSql($"...") binds the interpolation holes as parameters (FormattableString overload);
+                    # decided per call, not by searching the file for "FormattableString"
+                    if name == "FromSql" and expr is not None and expr.type == "interpolated_string_expression":
+                        expr = None
                     fn = n.child_by_field_name("function")
                     anchor = (fn.child_by_field_name("name") if fn is not None and fn.type == "member_access_expression" else None) or n
             elif n.type == "assignment_expression":

@@ -1,0 +1,33 @@
+{
+  "name": "vetgate",
+  "version": "0.9.1",
+  "description": "npm launcher for vetgate, the local security and quality gate for LLM-written code (runs the Python engine from PyPI).",
+  "keywords": ["security", "sast", "llm", "code-review", "claude-code", "pre-commit"],
+  "homepage": "https://github.com/stuckerbsas/vetgate",
+  "bugs": {
+    "url": "https://github.com/stuckerbsas/vetgate/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stuckerbsas/vetgate.git",
+    "directory": "npm"
+  },
+  "license": "MIT",
+  "bin": {
+    "vetgate": "bin/vetgate.js",
+    "vetgate-hook": "bin/vetgate-hook.js",
+    "vetgate-pre-commit": "bin/vetgate-pre-commit.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

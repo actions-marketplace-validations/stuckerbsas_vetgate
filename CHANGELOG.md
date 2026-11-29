@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.1
+- C# SQL_INJ: `FromSql(...)` is judged per call (interpolated string = parameterized) instead of by a file-wide `FormattableString` text match; the literal-helper exemption only applies to a bare helper call.
+- **npm launcher (`npm/`, not published yet).** `npx vetgate` / `npm i -g vetgate` run the Python engine; no
+  rules or detection in JavaScript. Resolution at run time: `VETGATE_BIN` (`VETGATE_HOOK_BIN`,
+  `VETGATE_PRE_COMMIT_BIN`), the console script on PATH, `python -m vetgate` (`python` / `py -3` on Windows), opt-in
+  `pipx run` / `uvx` pinned to the npm version (`VETGATE_NPM_EPHEMERAL=1`). Arguments, stdio, exit codes and
+  signals are forwarded; a missing engine exits 127 with install instructions; a version mismatch prints one
+  warning line. The current directory is untrusted: no relative / in-cwd PATH entries, `PYTHONSAFEPATH=1`
+  and a `sys.path` scrub so a planted `vetgate/` or `json.py` never runs. CI job `npm-wrapper` (ubuntu +
+  windows, Node 18 + 22).
+
 ## 0.9.0
 Payment and pricing rules (focus `security`, C#, Node.js / TypeScript, PHP; shared engine `vetgate/payments.py`,
 one units adapter per pack). See docs/rules/payments.md.

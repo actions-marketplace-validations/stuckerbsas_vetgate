@@ -9,3 +9,6 @@ dist/
 
 # local-only configuration (private false-positive target paths)
 vetgate.local.json
+
+# npm wrapper tarballs (npm pack)
+*.tgz

@@ -22,3 +22,23 @@ jobs:
         run: |
           vetgate fixtures/csharp/cmd_test_fixture.cs --format compact || test $? -eq 1
           vetgate fixtures/csharp/cmd_test_fixture.cs --format sarif > gate.sarif || test $? -eq 1
+
+  npm-wrapper:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["18", "22"]
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test
+      - run: npm pack --dry-run
