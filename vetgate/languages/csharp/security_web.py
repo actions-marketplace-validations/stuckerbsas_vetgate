@@ -7,8 +7,8 @@ when request data controls the start of the URL (scheme/host), not when it is a 
 import re
 
 from .common import (
-    TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, line_of, make_finding,
-    node_text, short,
+    TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, iter_nodes, line_of,
+    make_finding, node_text, short,
 )
 
 RULE_SEVERITY = {
@@ -95,12 +95,50 @@ def _assignment_parts(node, src: bytes):
     return lname, right, (node_text(op, src) if op is not None else "=")
 
 
+HTTP_TYPE_HINT_RE = re.compile(r"(?i)http|web|rest|client|request|flurl|socket")
+
+
+def _non_http_receiver(node, recv: str, src: bytes) -> bool:
+    """`var service = new SessionService(); service.GetAsync(id)`: an SDK service fetching a resource by id (Stripe,
+    repositories), not an HTTP client taking a URL. True only when the receiver's type is known from a local
+    `new T(...)` in the same method / lambda and T does not look like an HTTP client."""
+    recv = recv.strip()
+    m = re.fullmatch(r"\(?\s*new\s+([\w.]+)\s*\([^()]*\)\s*\)?", recv)
+    if m:
+        tname = m.group(1).split(".")[-1]
+        return not HTTP_TYPE_HINT_RE.search(tname)
+    if not re.fullmatch(r"[A-Za-z_]\w*", recv):
+        return False
+    scope = node.parent
+    while scope is not None and scope.type not in {"method_declaration", "local_function_statement",
+                                                   "lambda_expression", "compilation_unit"}:
+        scope = scope.parent
+    if scope is None:
+        return False
+    types = []
+    for d in iter_nodes(scope):
+        if d.type == "variable_declarator" and d.start_byte < node.start_byte:
+            dn = d.child_by_field_name("name") or next((c for c in d.children if c.type == "identifier"), None)
+            if dn is None or node_text(dn, src) != recv:
+                continue
+            kids = [g for c in d.children for g in ([c] + (list(c.children) if c.type == "equals_value_clause" else []))]
+            val = next((c for c in kids if c.type == "object_creation_expression"), None)
+            if val is None:
+                return False  # declared from something else (factory, DI): unknown type
+            t = val.child_by_field_name("type")
+            types.append(node_text(t, src).split(".")[-1].split("<")[0] if t is not None else "")
+    return bool(types) and all(t and not HTTP_TYPE_HINT_RE.search(t) for t in types)
+
+
 def rule_ssrf(node, src: bytes, ctx: dict, out: list):
     url_expr, label = None, None
     if node.type == "invocation_expression":
         recv, name = invocation_name(node, src)
         args = call_arguments(node)
         if name in HTTP_URL_METHODS and args:
+            if _non_http_receiver(node, recv, src) and \
+                    not re.search(r"(?i)url|uri|link|href|endpoint|address", node_text(args[0], src)):
+                return
             url_expr, label = args[0], f"{(recv.split('.')[-1] or 'client')}.{name}"
         elif name == "Create" and recv.split(".")[-1] in {"WebRequest", "HttpWebRequest"} and args:
             url_expr, label = args[0], f"{recv.split('.')[-1]}.Create"

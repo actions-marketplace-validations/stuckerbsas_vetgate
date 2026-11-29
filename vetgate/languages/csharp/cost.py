@@ -54,8 +54,18 @@ def _unbounded(inv, src: bytes) -> str | None:
     return None
 
 
+def _arity(fn) -> int:
+    params = fn.child_by_field_name("parameters")
+    return len([c for c in params.children if c.type == "parameter"]) if params is not None else 0
+
+
 def analyze_recursion(root, src: bytes) -> list[dict]:
     out = []
+    overloads: dict[tuple[str, int], int] = {}
+    for fn in iter_nodes(root):
+        if fn.type in METHODS and fn.child_by_field_name("name") is not None:
+            key = (node_text(fn.child_by_field_name("name"), src), _arity(fn))
+            overloads[key] = overloads.get(key, 0) + 1
     for fn in iter_nodes(root):
         if fn.type not in METHODS:
             continue
@@ -64,15 +74,20 @@ def analyze_recursion(root, src: bytes) -> list[dict]:
         if name_node is None or body is None:
             continue
         name = node_text(name_node, src)
-        params = fn.child_by_field_name("parameters")
-        arity = len([c for c in params.children if c.type == "parameter"]) if params is not None else 0
+        arity = _arity(fn)
+        if overloads.get((name, arity), 0) > 1:
+            continue  # Equals(object) -> Equals(T): a same-arity overload, not recursion
         for inv in iter_nodes(body):
             if inv.type != "invocation_expression":
                 continue
             recv, cname = invocation_name(inv, src)
             args = inv.child_by_field_name("arguments")
-            nargs = len([c for c in args.children if c.type == "argument"]) if args is not None else 0
-            if cname == name and recv in {"", "this"} and nargs == arity and \
+            arg_nodes = [c for c in args.children if c.type == "argument"] if args is not None else []
+            nargs = len(arg_nodes)
+            # `Equals(obj as T)` / `Load((Plugin)x)`: the cast picks another (possibly inherited) overload
+            casts = any(any(g.type in {"as_expression", "cast_expression"} for g in a.named_children)
+                        for a in arg_nodes)
+            if cname == name and recv in {"", "this"} and nargs == arity and not casts and \
                     enclosing(inv, METHODS).id == fn.id:
                 f = make_finding("SELF_RECURSION", line_of(inv), severity="low",
                                  source=f"{name}() calls itself", guard="recursion depth depends on the input",

@@ -219,6 +219,7 @@ class Table:
     cols: dict = field(default_factory=dict)
     fks: list = field(default_factory=list)       # (cols, ref_table, file, line)
     indexes: list = field(default_factory=list)   # [cols]
+    uniques: list = field(default_factory=list)   # [cols] of PRIMARY KEY / UNIQUE constraints and unique indexes
 
 
 @dataclass
@@ -236,6 +237,7 @@ class Model:
     dialect: str | None
     tables: dict = field(default_factory=dict)
     rls: set = field(default_factory=set)
+    rls_used: bool = False  # any ENABLE RLS / CREATE POLICY / security policy / dynamic RLS loop, anywhere
     grants: list = field(default_factory=list)
     comments: dict = field(default_factory=dict)  # file -> all comment text
 
@@ -316,13 +318,17 @@ class Builder:
                 body = stmt[cols_start + 1:matching_paren(stmt, cols_start)]
                 ti = self.m.table(norm_name(m.group(1)))
                 ti.indexes.append(ident_list(body))
-                ti.unique |= bool(re.match(r"(?i)^CREATE\s+UNIQUE\b", stmt))
+                if re.match(r"(?i)^CREATE\s+UNIQUE\b", stmt):
+                    ti.unique = True
+                    ti.uniques.append(ident_list(body))
                 return
             m = PG_POLICY.match(stmt)
             if m:
                 self.m.rls.add(norm_name(m.group(1)))
+                self.m.rls_used = True
                 return
         if re.match(r"(?i)^(CREATE|ALTER)\s+SECURITY\s+POLICY\b", stmt):
+            self.m.rls_used = True
             for pm in MS_POLICY.finditer(stmt):
                 self.m.rls.add(norm_name(pm.group(1)))
             return
@@ -371,7 +377,7 @@ class Builder:
         t = Table(name, path, line_of(off), created=True)
         if prev is not None and not prev.created:
             # ALTER / CREATE INDEX seen first (file order is not always run order): keep what they added
-            t.pk, t.unique, t.fks, t.indexes = prev.pk, prev.unique, prev.fks, prev.indexes
+            t.pk, t.unique, t.fks, t.indexes, t.uniques = prev.pk, prev.unique, prev.fks, prev.indexes, prev.uniques
             t.cols.update(prev.cols)
         self.m.tables[name] = t
         rest_off = off + m.start(3)
@@ -397,10 +403,13 @@ class Builder:
                 t.pk = True
                 if cols:
                     t.indexes.append(cols)
+                    t.uniques.append(cols)
             elif kind in {"UNIQUE", "INDEX", "KEY"}:
                 t.unique |= kind == "UNIQUE"
                 if cols:
                     t.indexes.append(cols)
+                    if kind == "UNIQUE":
+                        t.uniques.append(cols)
             elif kind == "FOREIGN":
                 ref = re.search(rf"(?is)\bREFERENCES\s+({QNAME})", item)
                 t.fks.append((cols, norm_name(ref.group(1)) if ref else "?", path, line_of(off)))
@@ -427,8 +436,10 @@ class Builder:
         if pk:
             t.pk = True
             t.indexes.append([cname])
+            t.uniques.append([cname])
         if re.search(r"(?i)\bUNIQUE\b", mods):
             t.indexes.append([cname])
+            t.uniques.append([cname])
             t.unique = True
         ref = re.search(rf"(?is)\bREFERENCES\s+({QNAME})", mods)
         if ref:
@@ -443,6 +454,7 @@ class Builder:
         rest_off = off + m.start(2)
         if re.search(r"(?i)\b(ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\b", rest):
             self.m.rls.add(name)
+            self.m.rls_used = True
         if re.search(r"(?i)\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b", rest):
             self.m.rls.discard(name)
         rn = re.match(rf"(?is)^RENAME\s+TO\s+({IDENT})", rest)
@@ -504,7 +516,11 @@ class Builder:
                 in_add = False
 
 
-DYNAMIC_RLS = re.compile(r"(?is)%I\s+(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY\s+\S+\s+ON\s+%I")
+# format() placeholder for a table name: %I, %s, %1$I, %1$s ...
+_FMT = r"%(?:\d+\$)?[Is]"
+DYNAMIC_RLS = re.compile(rf"(?is){_FMT}\s+(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY\s+\S+\s+ON\s+{_FMT}")
+# table names listed as literals in the loop source (ARRAY['a','b'] / VALUES ('ms.t', 'col')): schema-qualified ok
+_DYN_NAME = re.compile(r"'((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)'")
 
 
 def migration_order(path: Path):
@@ -520,6 +536,7 @@ def build(files: list[tuple[Path, str]], dialect: str | None) -> Model:
     for path, text in sorted(files, key=lambda f: migration_order(f[0])):
         b.feed(path, text)
         if DYNAMIC_RLS.search(text):  # FOREACH t IN ARRAY[...] LOOP EXECUTE format('ALTER TABLE %I ENABLE RLS', t)
-            dynamic += [x.lower() for x in re.findall(r"'([A-Za-z_]\w*)'", text)]
+            model.rls_used = True  # even when the loop's table names cannot be resolved
+            dynamic += [x.lower().split(".")[-1] for x in _DYN_NAME.findall(text)]
     model.rls |= {n for n in dynamic if n in model.tables}
     return model

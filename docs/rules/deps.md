@@ -25,17 +25,27 @@ Two rules, one module (`vetgate/deps/`), four ecosystems: NuGet, npm, Composer (
   host, or `type: git`, `directory:`, `commit:`; poetry `[package.source]` or uv `registry` not on pypi.org).
 - **Private wins:** a name seen from a private source in any manifest of the scan is never sent, even when another
   manifest lists the same name without a source.
-- **Composer:** composer.lock packages of `type: path`, with a `path` dist / source, or whose dist / source URL host
-  is not packagist.org, github.com, gitlab.com or bitbucket.org (or a subdomain; `git@host:` URLs too; Private
-  Packagist `repo.packagist.com` counts as private) are never sent, nor packages provided by a `path` repository of
-  composer.json. `composer.json` without a lock: when it declares a private repository (`path`, `artifact`, a vcs /
-  composer repository on another host, or `"packagist.org": false`), none of its packages are sent, because the
-  source of each package is unknown without the lock.
-- **requirements*.txt:** `--index-url` / `-i` not on pypi.org makes every package of the file private. Any
-  `--extra-index-url` not on pypi.org, `--find-links` / `-f` and `--no-index` do too (pip may pick a package from
-  either index, so the names are possibly private). pip applies index options to the whole install, so an option
-  in a file included with `-r` / `-c` counts for the including file, and the included files' packages are private
-  too. Indexes set in `pip.conf` or `PIP_INDEX_URL` are not read.
+- **Composer:** only packagist.org is public. Every composer.json repository other than a `composer` repository on
+  packagist.org / repo.packagist.org (vcs, git, github, gitlab, bitbucket, path, artifact, package, another composer
+  repository such as Private Packagist `repo.packagist.com`..., whatever its host), `"packagist.org": false` and any
+  entry of unknown shape is a custom (private) repository. A composer.lock package is sent only when its
+  `notification-url` is on packagist.org, or, when composer.json declares no custom repository (or is absent),
+  every dist / source URL is on github.com / api.github.com / codeload.github.com / gitlab.com / bitbucket.org
+  (where packagist.org packages download from; an entry with no URL is not sent). Never sent, whatever the
+  `notification-url`: `type: path` or a `path` dist / source, a name provided by a `path` / `package` repository,
+  a dist / source URL under a declared repository URL (GitHub zipball / codeload URLs are matched to
+  `github.com/<owner>/<repo>`). An unreadable composer.json counts as declaring custom repositories. Global Composer
+  config (`~/.composer/config.json`, `COMPOSER_*`) is not read. `composer.json` without a lock: with any custom
+  repository, none of its packages are sent, because the source of each package is unknown without the lock.
+- **requirements*.txt:** `--index-url` / `--pypi-url` / `-i` not on pypi.org makes every package of the file
+  private. Any `--extra-index-url` not on pypi.org, `--find-links` / `-f`, `--no-index` and a `-r` / `-c` URL do too
+  (pip may pick a package from either index, so the names are possibly private). Long options match by unambiguous
+  prefix as in pip (`--ind`, `--extra`, `--no-i`, `--py`), on any line and anywhere on it. Fail closed: an
+  unknown or ambiguous option (`--bogus`, `--e`, `--no-`) or a line that cannot be split makes the file private;
+  the other options pip accepts in a requirements file (`-r`, `-c`, `-e`, `--pre`, `--hash`, `--trusted-host`...)
+  do not. pip applies index options to the whole install, so an option in a file included with `-r` / `-c` counts
+  for the including file, and the included files' packages are private too. Indexes set in `pip.conf` or
+  `PIP_INDEX_URL` are not read.
 - **NuGet:** `nuget.config` (any case) from the manifest folder up to the git root (closest first, `<clear/>`
   hides farther files). A source not on api.nuget.org (another host, a local folder or share) is private. With
   `<packageSourceMapping>`, ids matching a private source's patterns are never sent. Without a mapping nothing tells

@@ -2,7 +2,7 @@
 import re
 
 from ...core import make_finding, short
-from ..nodejs.security import (CONN_URI_RE, NOT_SENSITIVE_RE, PLACEHOLDER_RE, PROVIDER_PATTERNS,
+from ..nodejs.security import (CONN_URI_RE, CSS_SELECTOR_RE, NOT_SENSITIVE_RE, PLACEHOLDER_RE, PROVIDER_PATTERNS,
                                RANDOM_BENIGN_RE, RANDOM_SECURITY_RE, SECRET_KEY_RE, SENSITIVE_NAME_RE,
                                SQL_KEYWORD_RE)
 from .common import (CALL_TYPES, FUNCTION_LIKE, TaintAnalyzer, call_args, call_name, concat_parts, enclosing,
@@ -280,8 +280,8 @@ def _secret(ctx, n, name, value, out):
         out.append(_secret_f(n, "connection string with password"))
         return
     if ctx.i18n or not val.isascii() or re.fullmatch(r"[A-Z][A-Z0-9_]+", val) or \
-            not re.search(r"[A-Za-z0-9]{6,}", val):
-        return  # translation string, constant name or masked placeholder
+            not re.search(r"[A-Za-z0-9]{6,}", val) or CSS_SELECTOR_RE.fullmatch(val):
+        return  # translation string, constant name, masked placeholder or a page-object CSS selector
     bare = name.lstrip("$").split("->")[-1]
     if SECRET_KEY_RE.match(bare) and len(val) >= 8 and " " not in val and not PLACEHOLDER_RE.match(val) and \
             not re.match(r"(?i)^(?:env|getenv|\$|%|\{)", val):
@@ -316,8 +316,19 @@ def _random(ctx, n, name, out):
     assign = enclosing(n, {"assignment_expression"})
     if assign is not None:
         ctxt = ctx.text(assign.child_by_field_name("left"))
+    shuffled_material = False
+    if name == "shuffle":
+        # shuffle() reorders its argument in place: judge by what is shuffled. Shuffling display candidates inside
+        # scan_token() makes no secret; shuffling a character pool inside reset_link() builds one.
+        args = call_args(n)
+        ctxt = ctx.text(args[0]) if args else ""
+        shuffled_material = bool(re.search(r"(?i)char|alphabet|pool|letter|digit|symbol|alnum", ctxt))
+    elif name == "array_rand":
+        # array_rand() returns an existing array key: `$randomKey = array_rand($rows)` is an index, not a key.
+        ctxt = re.sub(r"(?i)key$", "", ctxt.strip())
     fn = enclosing(n, FUNCTION_LIKE)
-    if not ctxt and fn is not None and fn.child_by_field_name("name") is not None:
+    if (shuffled_material or (not ctxt and name != "shuffle")) and fn is not None and \
+            fn.child_by_field_name("name") is not None:
         ctxt += " " + ctx.text(fn.child_by_field_name("name"))
     if RANDOM_SECURITY_RE.search(ctxt) and not RANDOM_BENIGN_RE.search(ctxt):
         out.append(_f("INSECURE_RANDOM", n, "medium", source=f"{name}() for {short(ctxt.strip(), 40)}",

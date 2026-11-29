@@ -10,10 +10,16 @@ public sealed class QualityVariants
 {
     private readonly HttpClient _http = new();
 
-    // 1. LOW: async without local error boundary
-    public async Task<string> FetchAsync(string url) // EXPECT: ASYNC_NO_TRY_CATCH
+    // 1. SAFE: ordinary async method (not an entry point): its caller can handle the exception
+    public async Task<string> FetchAsync(string url)
     {
         return await _http.GetStringAsync(url);
+    }
+
+    // 1b. LOW: event handler (nothing above it catches)
+    private async void OnTick(object? sender, EventArgs e) // EXPECT: ASYNC_NO_TRY_CATCH
+    {
+        await _http.GetStringAsync("https://example.org/tick");
     }
 
     // 2. LOW: swallowed exception
@@ -64,5 +70,70 @@ public sealed class QualityVariants
     {
         if (id is null) throw new ArgumentNullException(nameof(id));
         await Task.Delay(1);
+    }
+}
+
+// ASYNC_NO_TRY_CATCH reports entry points only: controller actions, minimal-API handlers,
+// hosted-service ExecuteAsync and event handlers.
+public class OrdersController : AppControllerBase
+{
+    private readonly HttpClient _http = new();
+
+    // 7. LOW: convention action on a project base controller (no [Http*] attribute)
+    public async Task<string> List() // EXPECT: ASYNC_NO_TRY_CATCH
+    {
+        return await _http.GetStringAsync("https://example.org/orders");
+    }
+
+    // 8. SAFE: [NonAction], private helper and an override (filter hook) are not actions
+    [NonAction]
+    public async Task<string> LoadAsync() => await Helper();
+
+    [NonAction]
+    public async Task<string> LoadBlockAsync()
+    {
+        return await Helper();
+    }
+
+    private async Task<string> Helper()
+    {
+        return await _http.GetStringAsync("https://example.org/h");
+    }
+}
+
+public class Worker : BackgroundService
+{
+    // 9. LOW: hosted service entry point
+    protected override async Task ExecuteAsync(CancellationToken ct) // EXPECT: ASYNC_NO_TRY_CATCH
+    {
+        await Task.Delay(1000, ct);
+    }
+}
+
+public static class Endpoints
+{
+    public static void Register(WebApplication app, Button button)
+    {
+        // 10. LOW: minimal-API lambda handler and a method group handler
+        app.MapGet("/a", async (HttpClient http) => // EXPECT: ASYNC_NO_TRY_CATCH
+        {
+            return await http.GetStringAsync("https://example.org/a");
+        });
+        app.MapPost("/b", HandleB);
+        // 11. LOW: event subscription lambda
+        button.Click += async (s, e) => // EXPECT: ASYNC_NO_TRY_CATCH
+        {
+            await Task.Delay(1);
+        };
+        // 12. SAFE: async lambda passed to an ordinary call
+        Task.Run(async () =>
+        {
+            await Task.Delay(1);
+        });
+    }
+
+    private static async Task<string> HandleB(HttpClient http) // EXPECT: ASYNC_NO_TRY_CATCH
+    {
+        return await http.GetStringAsync("https://example.org/b");
     }
 }

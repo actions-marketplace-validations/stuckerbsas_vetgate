@@ -45,6 +45,8 @@ vetgate/config.py       .vetgate.toml loader (repo root; --config FILE / --no-co
 vetgate/repo.py         repo-level helper checks: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
 vetgate/deps/           manifests.py (NuGet/npm/Composer/PyPI parsers), osv.py (OSV client + cache), __init__.py
                         (DEPENDENCY_VULNERABLE, focus deps, opt-in network; DEPENDENCY_UNPINNED, security, offline)
+vetgate/payments.py     CLIENT_TRUSTED_PRICE, PAYMENT_WEBHOOK_UNVERIFIED, COUPON_REUSE_RACE engine on per-function units;
+                        each pack's payments.py builds the units (endpoints, request roots); docs/rules/payments.md
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
 hooks/post_edit_gate.py repo-checkout wrapper for the PostToolUse hook
 vetgate/pre_commit.py   `vetgate-pre-commit`: git pre-commit gate on staged files: blocks medium+, lists low
@@ -137,9 +139,15 @@ Use a local virtualenv with `pip install -e .` (plus pytest).
 - Thresholds (`vetgate/thresholds.py`): OVERLONG_METHOD 80 lines (line count only; own body, nested functions and
   JSX components excluded), DEEP_NESTING 4 levels, HIGH_COMPLEXITY 15, OVERLONG_FILE 500 lines,
   DUPLICATE_HELPER >= 8 lines and 60 tokens, HELPER_GRAB_BAG > 15 functions.
+- Vendored code (`core.is_vendored`: `wwwroot/lib`, `wwwroot/lib_npm`, `lib/packages`, `vendor`, `third_party`,
+  `thirdparty`, `*.min.js`, `*.bundle.js`) is skipped below a scanned directory and in `--diff` lists, never for an
+  explicit file; kept out of `IGNORED_DIRS` (the hook and the deps / env walkers use that set).
 - Scans skip `.claude`, `.worktrees`, `worktrees` only below the scanned directory (agent copies of the repo).
-  `*-wt` / `wt-*` are skipped only when they are git worktrees (`.git` file with `gitdir:`), `bin_*` / `publish` only
-  when git ignores them; every skipped copy is listed in `skipped_dirs` (JSON) or one stderr line.
+  A directory below the target is skipped as a git worktree only when its own `.git` file points to an existing
+  `<repo>/.git/worktrees/<name>` (or a bare repo's `worktrees/<name>`) (submodules / stale gitdirs are scanned; a folder holding worktrees is walked,
+  each worktree child skipped). Named `*-wt` / `wt-*` (or directly inside one): always; any other name: only
+  inside its own main repo. `bin_*` / `publish` only when git ignores them; every skipped copy is listed in
+  `skipped_dirs` (JSON) or one stderr line.
 
 ## Current state (0.5.x)
 

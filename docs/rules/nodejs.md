@@ -25,6 +25,9 @@ Propagation: locals, destructuring, template strings, string builders, same-file
 | INSECURE_COOKIE | medium | `secure: false` / `httpOnly: false` on session / auth cookies |
 | EXCEPTION_DETAILS_IN_RESPONSE | medium / low | `err.stack` (medium) or `err.message` (low) sent to the client |
 | PAID_API_UNBOUNDED | medium | paid API (Google Maps/Places/Gemini, OpenAI, Anthropic, ...) in a loop, `.map`, `setInterval` or deps-less `useEffect`, with no rate limit / cache / cap in the file |
+| CLIENT_TRUSTED_PRICE | high / medium / low | checkout / order / payment handler sending `req.body` prices to Stripe (`unit_amount`, `amount`), MercadoPago (`unit_price`, `transaction_amount`), PayPal (`value`) or passing client `line_items` through (high); persisting them with Prisma / Sequelize / Mongoose `create` (medium with a product reference, else low; donation / admin flows low). See [payments.md](payments.md) |
+| PAYMENT_WEBHOOK_UNVERIFIED | high / medium | payment webhook that sets `status: 'paid'` with no `stripe.webhooks.constructEvent` / `x-signature` HMAC / PayPal verification and no provider fetch (`new Payment(client).get`, `paymentIntents.retrieve`); medium when the fetch comes after the write or the status is copied from the body |
+| COUPON_REUSE_RACE | medium / low | `findUnique` + `if (coupon.used)` + a separate `update({ data: { used: true } })` with no `$transaction` / lock / conditional `updateMany({ where: { used: false } })`; low for a multi-use counter with no per-user check |
 | SCRIPT_NO_SRI | low / medium | external `<script src>` / stylesheet without `integrity=` (medium over `http://`) |
 | IMG_NO_ALT | low | `<img>` without `alt` (use `alt=""` for decorative images) |
 | CLICK_NO_KEYBOARD | low | click handler on `div/span/li/...` with no key handler or tabindex |
@@ -34,4 +37,5 @@ Propagation: locals, destructuring, template strings, string builders, same-file
 | DEBUG_CONSOLE_OUTPUT, SECURITY_BYPASS_TODO, EMPTY_CATCH_BLOCK, SYNC_IO_IN_HANDLER, PROMISE_WITHOUT_CATCH, PROCESS_EXIT_IN_HANDLER, DEPRECATED_BUFFER_CTOR, ASYNC_PROMISE_EXECUTOR | low | debug / quality / practices |
 
 Markup rules run on `.html .htm .vue .svelte`, `.jsx/.tsx` and Razor `.cshtml/.razor`.
-Skipped: `.min.js`, `.d.ts`, bundles and files with lines over 3000 characters.
+Skipped: `.min.js`, `.d.ts`, bundles and files with lines over 3000 characters. Below a scanned directory, vendored
+folders are skipped too: `wwwroot/lib`, `wwwroot/lib_npm`, `lib/packages`, `vendor`, `third_party`, `thirdparty`.

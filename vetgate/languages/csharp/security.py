@@ -31,7 +31,7 @@ AUTH_ATTR_NAMES = {"Authorize", "AuthorizeAttribute", "AllowAnonymous", "AllowAn
 SECRET_PATTERNS = [
     ("Google API key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
     ("GitHub personal access token", re.compile(r"ghp_[0-9A-Za-z]{36}")),
-    ("OpenAI-style secret key", re.compile(r"sk-[0-9A-Za-z]{20,}")),
+    ("OpenAI-style secret key", re.compile(r"(?<![0-9A-Za-z_\-])sk-(?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{20,}")),
     ("PEM private key", re.compile(r"-----BEGIN (?![A-Z ]*(?:FAKE|EXAMPLE|DUMMY|TEST))[A-Z ]*PRIVATE KEY-----(?:\\n|\\r|\s)*[A-Za-z0-9+/=]{40,}")),
     ("connection string password", re.compile(
         r"(?:^|;)\s*(?:Password|Pwd)\s*=\s*(?!field\b|parameter\b|missing\b|required\b|empty\b)[^;\"'\s]{6,}",
@@ -52,7 +52,8 @@ DAPPER_METHODS = (
 )
 SINK_HINTS = (
     "fromsqlraw", "fromsqlrawinterpolated", "executesqlraw", "executesqlrawasync",
-    "sqlcommand", "executereader", "executereaderasync", "executenonquery", "executenonqueryasync",
+    "sqlcommand", "executereader", "executereaderasync", "executenonquery", "executenonqueryasync", "fromsql(",
+    "dataadapter", "command(",
 )
 DAPPER_HINTS = tuple(m.lower() + "(" for m in DAPPER_METHODS)
 SQL_KEYWORD_RE = re.compile(
@@ -71,7 +72,10 @@ DAPPER_DYNAMIC_CALL_RE = re.compile(
     r"\.\s*(?:" + "|".join(DAPPER_METHODS) + r")\s*(?:<[^>]+>)?\s*\(\s*(\$[\"'][^;\n]+|[^,\)\n]+\+[^;\n]+)",
     re.IGNORECASE,
 )
-RAW_SQL_METHODS = {"FromSqlRaw", "ExecuteSqlRaw", "ExecuteSqlRawAsync", "SqlQueryRaw"}
+RAW_SQL_METHODS = {"FromSqlRaw", "ExecuteSqlRaw", "ExecuteSqlRawAsync", "SqlQueryRaw", "FromSql"}
+# ADO.NET command / adapter constructors take the SQL text first: new MySqlDataAdapter(sql, conn).
+ADO_SQL_CTOR_RE = re.compile(r"(?:Sql|MySql|Npgsql|Sqlite|SQLite|OleDb|Odbc|Oracle)(?:Command|DataAdapter)")
+# EF Core <= 2.x FromSql(string) runs the text raw; EF Core 7+ FromSql takes a FormattableString (parameterized).
 CONCAT_DYNAMIC_RE = re.compile(r'\+\s*(?!\s*@?"|\s*\$"|\s*\')')
 SQL_REASON = ("Attacker-influenced text is spliced into the SQL string itself, so quotes or keywords in the value "
               "change the query structure (read/modify/delete other rows). Use parameters "
@@ -279,11 +283,37 @@ def rule_cmd_injection(node, src: bytes, ctx: dict, out: list):
                 sink=sink, reason=CMD_REASON_DYNAMIC))
 
 
+def _serialize_only(node, src: bytes) -> bool:
+    """`new BinaryFormatter()` used only to write: `(new BinaryFormatter()).Serialize(ms, v)` or a local formatter in
+    a method that never calls Deserialize. Writing a payload instantiates no attacker-chosen types; a formatter
+    stored in a field or returned is still reported (its use is elsewhere)."""
+    p = node.parent
+    while p is not None and p.type == "parenthesized_expression":
+        p = p.parent
+    if p is not None and p.type == "member_access_expression":
+        member = p.child_by_field_name("name")
+        return member is not None and node_text(member, src) == "Serialize"
+    method = enclosing(node, {"method_declaration", "local_function_statement", "constructor_declaration",
+                              "lambda_expression"})
+    if method is None or "Deserialize" in node_text(method, src):
+        return False
+    decl = p.parent if p is not None and p.type == "equals_value_clause" else p
+    if decl is None or decl.type != "variable_declarator":
+        return False
+    name_node = decl.child_by_field_name("name") or next((c for c in decl.children if c.type == "identifier"), None)
+    if name_node is None:
+        return False
+    var = node_text(name_node, src)
+    body = node_text(method, src)
+    return re.search(rf"\b{re.escape(var)}\s*\.\s*Serialize\s*\(", body) is not None and \
+        re.search(rf"\breturn\s+{re.escape(var)}\b|=\s*{re.escape(var)}\s*;", body) is None
+
+
 def rule_insecure_deserialization(node, src: bytes, ctx: dict, out: list):
     if node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")
         tname = node_text(ctype, src).split(".")[-1].split("<")[0] if ctype is not None else ""
-        if tname in DANGEROUS_FORMATTERS:
+        if tname in DANGEROUS_FORMATTERS and not _serialize_only(node, src):
             out.append(make_finding(
                 "INSECURE_DESERIALIZATION", line_of(node),
                 source=f"'{tname}' instance (payload origin not locally bounded)",
@@ -585,12 +615,41 @@ class _SqlFlowTracer:
         return None
 
 
+def _literal_return_helpers(root, src: bytes) -> set[str]:
+    """Names of same-file methods whose every return value is a string literal (e.g. a switch over an enum that
+    returns fixed SQL fragments). Overloads must all qualify."""
+    good: dict[str, bool] = {}
+    for m in iter_nodes(root):
+        if m.type not in {"method_declaration", "local_function_statement"}:
+            continue
+        name_node = m.child_by_field_name("name")
+        body = m.child_by_field_name("body")
+        if name_node is None:
+            continue
+        name = node_text(name_node, src)
+        ok = False
+        if body is not None:
+            rets = [r for r in iter_nodes(body) if r.type == "return_statement"]
+            vals = [next((c for c in r.children if c.is_named), None) for r in rets]
+            ok = bool(vals) and all(v is not None and v.type in STRING_NODES and v.type != "interpolated_string_expression"
+                                    for v in vals)
+        good[name] = good.get(name, True) and ok
+    return {n for n, ok in good.items() if ok}
+
+
 def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, src: bytes | None = None) -> dict[int, dict]:
     """Line -> {source, guard} for SQL sinks receiving dynamically built text."""
     lines_list = code.splitlines()
     hits: dict[int, dict] = {}
+    literal_helpers = _literal_return_helpers(root, src) if root is not None and src is not None else set()
 
     def add(line: int, detail: dict):
+        parts = detail.get("_parts")
+        if parts is not None and literal_helpers:
+            real = [p for p in parts if p and not p.startswith("(")]
+            if real and all((m := re.match(r"^(\w+)\s*\(", p.strip())) and m.group(1) in literal_helpers
+                            for p in real):
+                return  # every dynamic part is a same-file helper that only returns string literals
         if detail.get("_parts") is not None and _all_parts_safe(detail.pop("_parts")):
             return
         detail.pop("_parts", None)
@@ -611,7 +670,7 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
             expr, anchor = None, None
             if n.type == "invocation_expression":
                 _, name = invocation_name(n, src)
-                if name in RAW_SQL_METHODS:
+                if name in RAW_SQL_METHODS and not (name == "FromSql" and "FormattableString" in code):
                     args = call_arguments(n)
                     expr = args[0] if args else None
                     fn = n.child_by_field_name("function")
@@ -620,6 +679,11 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                 left = n.child_by_field_name("left")
                 if left is not None and node_text(left, src).split(".")[-1] == "CommandText":
                     expr, anchor = n.child_by_field_name("right"), n
+            elif n.type == "object_creation_expression":
+                ctype = n.child_by_field_name("type")
+                if ctype is not None and ADO_SQL_CTOR_RE.fullmatch(node_text(ctype, src).split(".")[-1]):
+                    args = call_arguments(n)
+                    expr, anchor = (args[0] if args else None), n
             if expr is None or expr.type == "interpolated_string_expression":
                 continue  # interpolation is handled above (with the safe SET exemption)
             if expr.type == "binary_expression" and is_string_building(expr, consts, src):

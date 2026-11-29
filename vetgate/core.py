@@ -11,8 +11,13 @@ IGNORED_DIRS = {"bin", "obj", ".git", "node_modules", "Migrations", "TestResults
 # (relative path), never for a file named explicitly, staged, or edited by the agent.
 AGENT_COPY_DIRS = {".claude", ".worktrees", "worktrees"}
 # A name alone never hides code from the scanner (anyone can call a folder `wt-x` or `publish`):
-# - `*-wt` / `wt-*` is skipped only when it is a git worktree: it (or one of its immediate children) holds a `.git`
-#   *file* starting with `gitdir:`;
+# - a git worktree below the scan target is skipped only when it is a verified worktree itself: its own `.git` *file*
+#   says `gitdir: <repo>/.git/worktrees/<name>` (or `<bare-repo>/worktrees/<name>`, absolute or relative) and that
+#   directory exists with a HEAD (the main repository lists it). A folder
+#   holding worktrees (`.runner-wt/`) is walked: each worktree child is skipped, everything else is scanned.
+#   Submodules (`gitdir: .../.git/modules/...`) and stale / fake gitdirs are scanned. A worktree named `*-wt` /
+#   `wt-*`, or directly inside such a folder, is skipped wherever its main repository is; a worktree with any other
+#   name only when it sits inside its own main repository's working tree (a copy of code that is scanned anyway);
 # - `bin_*` and `publish` are skipped only when git ignores them (hardened `git check-ignore`, else the .gitignore
 #   parser) and nothing in them is tracked. `publish/` is still scanned for config / env files: that folder is what
 #   reaches the server.
@@ -29,18 +34,43 @@ def reset_skipped() -> None:
     _copy_cache.clear()
 
 
-def _is_worktree(d: Path) -> bool:
-    def gitfile(p: Path) -> bool:
-        g = p / ".git"
-        try:
-            return g.is_file() and g.read_text(encoding="utf-8", errors="ignore").lstrip().startswith("gitdir:")
-        except OSError:
-            return False
-    if gitfile(d):
+def _worktree_main(d: Path) -> Path | None:
+    """Main repository working dir of `d` when `d` itself is a verified git worktree (see the comment above)."""
+    g = d / ".git"
+    try:
+        if not g.is_file():
+            return None
+        text = g.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    value = text[len("gitdir:"):].strip()
+    if not value:
+        return None
+    gitdir = Path(value.splitlines()[0].strip())
+    if not gitdir.is_absolute():
+        gitdir = d / gitdir
+    try:
+        gitdir = gitdir.resolve()
+        if gitdir.parent.name != "worktrees" or not gitdir.is_dir() or not (gitdir / "HEAD").is_file():
+            return None
+    except OSError:
+        return None
+    common = gitdir.parent.parent  # <repo>/.git, or a bare repository
+    return common.parent if common.name == ".git" else common
+
+
+def _is_worktree(d: Path, named: bool) -> bool:
+    main = _worktree_main(d)
+    if main is None:
+        return False
+    if named:
         return True
     try:
-        return any(c.is_dir() and gitfile(c) for c in d.iterdir())
-    except OSError:
+        d.resolve().relative_to(main.resolve())
+        return True
+    except (OSError, ValueError):
         return False
 
 
@@ -53,11 +83,11 @@ def is_copy_dir(path: Path, config_file: bool = False) -> bool:
     skip = False
     if name in AGENT_COPY_DIRS:
         skip = True
-    elif WORKTREE_NAME_RE.match(name):
-        skip = _is_worktree(path)
     elif BUILD_COPY_RE.match(name) or (not config_file and name in PUBLISH_DIRS):
         from .gitignore import dir_ignored
         skip = dir_ignored(path)
+    if not skip and name not in IGNORED_DIRS:
+        skip = _is_worktree(path, bool(WORKTREE_NAME_RE.match(name) or WORKTREE_NAME_RE.match(path.parent.name)))
     _copy_cache[key] = skip
     if skip:
         SKIPPED_DIRS.add(str(path))
@@ -187,6 +217,24 @@ def _skip_dirs(f: Path) -> set:
     return skip - {"Migrations"} if f.suffix.lower() == ".sql" else skip
 
 
+# Vendored third-party code (copied libraries, not the project's own code). Like IGNORED_DIRS these are skipped only
+# below a scanned directory (and for --diff / --files-from lists), never for a file named explicitly. Kept out of
+# IGNORED_DIRS on purpose: the hook and the deps / env walkers match that set and must keep their behavior.
+# `vendor` is matched exact-case (like IGNORED_DIRS): `Views/Vendor/` is a domain folder in marketplace apps.
+VENDORED_DIRS = {"third_party", "thirdparty"}
+VENDORED_PATHS = {("wwwroot", "lib"), ("wwwroot", "lib_npm"), ("lib", "packages")}
+VENDORED_FILE_RE = re.compile(r"(?i)\.(?:min|bundle)\.js$")
+
+
+def is_vendored(dir_parts, name: str = "") -> bool:
+    """`dir_parts`: the file's directories relative to the scan target; `name`: its file name."""
+    low = [p.lower() for p in dir_parts]
+    if "vendor" in dir_parts or any(p in VENDORED_DIRS for p in low) \
+            or any(pair in VENDORED_PATHS for pair in zip(low, low[1:])):
+        return True
+    return bool(name and VENDORED_FILE_RE.search(name))
+
+
 def expand_targets(targets: list[Path], extensions: set[str], accept=None) -> list[Path]:
     """Files below the targets with one of `extensions`, or for which `accept(path)` is true (name-based packs)."""
     files = []
@@ -200,7 +248,7 @@ def expand_targets(targets: list[Path], extensions: set[str], accept=None) -> li
                 if not (by_ext or by_name):
                     continue
                 parts = f.relative_to(t).parts[:-1]
-                if any(p in _skip_dirs(f) - AGENT_COPY_DIRS for p in parts):
+                if any(p in _skip_dirs(f) - AGENT_COPY_DIRS for p in parts) or is_vendored(parts, f.name):
                     continue
                 d, copy = t, False
                 for p in parts:
@@ -215,7 +263,10 @@ def expand_targets(targets: list[Path], extensions: set[str], accept=None) -> li
     return files
 
 
-def keep_file(f: Path, explicit: bool, include_tests: bool, is_test) -> bool:
+def keep_file(f: Path, explicit: bool, include_tests: bool, is_test, listed: bool = False,
+              base: Path | None = None) -> bool:
+    """`listed`: the file comes from a --diff / --files-from list (vendored paths are judged relative to `base`, the
+    repo / target directory; a full directory scan already dropped them in expand_targets)."""
     if not f.is_file():
         return False
     try:
@@ -224,6 +275,13 @@ def keep_file(f: Path, explicit: bool, include_tests: bool, is_test) -> bool:
         rel = f.parts
     if not explicit and any(part in _skip_dirs(f) - AGENT_COPY_DIRS for part in rel[:-1]):
         return False
+    if listed and not explicit:
+        try:
+            vrel = f.resolve().relative_to(base.resolve()).parts if base is not None else rel
+        except ValueError:
+            vrel = rel
+        if is_vendored(vrel[:-1], f.name):
+            return False
     if not include_tests and not explicit and is_test(f):
         return False
     return True

@@ -81,6 +81,7 @@ CREATE TABLE pg_contacts (
     member_ids    uuid[],
     password      varchar(100), -- EXPECT: DB_PLAINTEXT_SENSITIVE_COLUMN
     password_hash text,
+    password_plain text, -- EXPECT: DB_PLAINTEXT_SENSITIVE_COLUMN
     hashed_ssn    text,
     ssn           char(11), -- EXPECT: DB_PLAINTEXT_SENSITIVE_COLUMN
     card_number   varchar(19), -- EXPECT: DB_PLAINTEXT_SENSITIVE_COLUMN

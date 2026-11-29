@@ -476,12 +476,25 @@ class TaintAnalyzer:
             return None
         if t == "binary_expression":
             op = node_text(expr.child_by_field_name("operator"), self.src)
+            # JS logical operators return an operand, not a boolean: `req.body.email || ''` is the request value.
+            if op in {"||", "??"}:
+                for side in (expr.child_by_field_name("left"), expr.child_by_field_name("right")):
+                    hit = self.expr_taint(side, taint, aliases) if side is not None else None
+                    if hit:
+                        return hit
+                return None
+            if op == "&&":
+                right = expr.child_by_field_name("right")
+                return self.expr_taint(right, taint, aliases) if right is not None else None
             if op in COMPARISON_OPS:
                 return None
         if t == "unary_expression":
             return None
         if t == "ternary_expression":
-            for b in (expr.child_by_field_name("consequence"), expr.child_by_field_name("alternative")):
+            cons = expr.child_by_field_name("consequence")
+            if cons is not None and self._allowlist_pick(expr.child_by_field_name("condition"), cons):
+                cons = None  # ['jpg', 'png'].includes(x) ? x : 'jpg' only yields a listed literal
+            for b in (cons, expr.child_by_field_name("alternative")):
                 hit = self.expr_taint(b, taint, aliases) if b is not None else None
                 if hit:
                     return hit
@@ -494,6 +507,26 @@ class TaintAnalyzer:
                 if hit:
                     return hit
         return None
+
+    def _allowlist_pick(self, cond, value) -> bool:
+        """cond is `[<string literals>].includes(E)` (or a Set literal .has(E)) and value is the same E."""
+        cond = unwrap(cond)
+        if cond is None or cond.type != "call_expression":
+            return False
+        fn = cond.child_by_field_name("function")
+        args = call_args(cond)
+        if fn is None or fn.type != "member_expression" or len(args) != 1:
+            return False
+        if node_text(fn.child_by_field_name("property"), self.src) not in {"includes", "has"}:
+            return False
+        obj = unwrap(fn.child_by_field_name("object"))
+        if obj is not None and obj.type == "new_expression":
+            obj = next((a for a in call_args(obj)), None)
+        if obj is None or obj.type != "array" or not obj.named_children or \
+                not all(c.type == "string" for c in obj.named_children):
+            return False
+        norm = lambda n: re.sub(r"\s+", "", node_text(n, self.src))  # noqa: E731
+        return norm(args[0]) == norm(unwrap(value))
 
     def leading_taint(self, expr, taint: dict, aliases: set[str]) -> str | None:
         """Origin if request data controls the start of the value (URL scheme/host)."""

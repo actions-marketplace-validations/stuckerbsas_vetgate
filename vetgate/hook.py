@@ -1,17 +1,25 @@
 """Claude Code PostToolUse hook (`vetgate-hook`): run the gate on the file just edited and feed findings back to the agent.
 
-Reports:
-  - medium/high (security) findings anywhere in the file;
-  - low findings (debug, quality, practices) only on lines changed vs git HEAD (all lines if untracked / no git),
-    so editing a large legacy file does not flood the context with pre-existing noise.
-Silent (no output) when the file is clean or not handled by any language pack. Never blocks; never fails the edit.
+Output (vetgate/hookfmt.py): `vetgate <file>: FAIL nH nM. Resolve blocking issues now.` with one group per rule +
+severity (exact lines, one `cause:` and one `fix:` line), or `vetgate <file>: PASS. No blocking fixes required.`
+  - blocking findings (medium+, or high+ when .vetgate.toml sets min_severity = "high") anywhere in the file,
+    always shown, never deduplicated;
+  - low (non-blocking) findings only on lines changed vs git HEAD (all lines if untracked / no git), and only the
+    ones not yet shown in this session (vetgate/hookstate.py; per repo with a 12 h TTL when the payload has no
+    session_id), summarised per rule, plus one `details:` command for the full report.
+A bare PASS line when only already-shown lows remain or the file was just fixed. Silent when the file has no
+finding at all (and was not failing before in this session) or the file is not handled
+by any language pack. The deps focus never runs here. VETGATE_NO_LOG=1 disables the findings log only; the
+session state still applies. Never blocks; never fails the edit; any internal error prints nothing.
 """
+from __future__ import annotations
+
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
-MAX_LINES = 12
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 
 
@@ -31,30 +39,30 @@ def changed_lines(path: Path) -> set[int] | None:
     return lines
 
 
-def run() -> int:
-    try:
-        payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        return 0
-    tool_input = payload.get("tool_input") or {}
-    raw = tool_input.get("file_path") or (payload.get("tool_response") or {}).get("filePath")
-    if not raw:
-        return 0
-    path = Path(raw)
-    if not path.is_file():
-        return 0
+def display_path(path: Path, cwd: str | None) -> str:
+    """Path for the `details:` command: relative to the session cwd, else to the git top-level, else absolute
+    (a bare file name would not resolve from the agent's cwd); posix slashes."""
+    from .gitsafe import toplevel
+    p = path.resolve()
+    for base in (cwd, toplevel(p.parent)):
+        if not base:
+            continue
+        try:
+            return p.relative_to(Path(base).resolve()).as_posix()
+        except (ValueError, OSError):
+            continue
+    return p.as_posix()
 
+
+def blocking_severity(cfg: dict) -> str:
+    return "high" if cfg.get("min_severity") == "high" else "medium"
+
+
+def scan(path: Path, cfg: dict) -> list[dict]:
     from . import languages
-    from .core import IGNORED_DIRS, SEVERITY_RANK, finalize, short
-
+    from .config import apply_severity
+    from .core import finalize
     lang = languages.for_path(path)
-    if lang is None or any(part in IGNORED_DIRS for part in path.parts):
-        return 0  # unsupported language, build output, or intentionally-vulnerable fixtures
-
-    from .config import apply_severity, discover, is_excluded
-    cfg = discover(path)
-    if is_excluded(path, cfg):
-        return 0
     focus = [x for x in (cfg.get("focus") or ["all"]) if x != "deps"]  # deps (network) never runs in hooks
     active = list(lang.FOCUSES) if "all" in focus else [x for x in lang.FOCUSES if x in focus]
     source = path.read_bytes()
@@ -67,41 +75,77 @@ def run() -> int:
             findings, _ = baseline.filter_new(findings, baseline.load(root / baseline.DEFAULT_NAME), root)
     except Exception:  # noqa: BLE001  (a broken baseline must not hide the gate)
         pass
-    changed = changed_lines(path)
-    keep = [f for f in findings
-            if SEVERITY_RANK[f["severity"]] >= SEVERITY_RANK["medium"] or changed is None or f["line"] in changed]
-    if not keep:
+    return findings
+
+
+def run() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    tool_input = payload.get("tool_input") or {}
+    raw = tool_input.get("file_path") or (payload.get("tool_response") or {}).get("filePath")
+    if not raw or not isinstance(raw, str):
+        return 0
+    path = Path(raw)
+    if not path.is_file():
         return 0
 
-    keep.sort(key=lambda f: (-SEVERITY_RANK[f["severity"]], f["line"]))
-    blocking = sum(1 for f in keep if SEVERITY_RANK[f["severity"]] >= SEVERITY_RANK["medium"])
-    head = (f"vetgate: {path.name}: {blocking} security (medium+), {len(keep) - blocking} low"
-            f"{' on changed lines' if changed is not None else ''}. Fix medium+ before finishing.")
-    lines = [head]
-    for f in keep[:MAX_LINES]:
-        why = short(f.get("guard") or "", 70)
-        src = f" [{short(f['source'], 40)}]" if f.get("source") else ""
-        lines.append(f"  L{f['line']} {f['severity'][0].upper()} {f['rule']}{src} - {why}")
-    if len(keep) > MAX_LINES:
-        lines.append(f"  +{len(keep) - MAX_LINES} more: vetgate \"{path}\" --focus all --format text")
+    from . import languages
+    from .core import IGNORED_DIRS, SEVERITY_RANK
+    if languages.for_path(path) is None or any(part in IGNORED_DIRS for part in path.parts):
+        return 0  # unsupported language, build output, or intentionally-vulnerable fixtures
 
-    # Report first: the case log is best effort and must never suppress the gate's output.
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}}))
-    sys.stdout.flush()
+    from .config import discover, is_excluded
+    cfg = discover(path)
+    if is_excluded(path, cfg):
+        return 0
+    findings = scan(path, cfg)
+
+    from . import baseline, hookfmt, hookstate
+    block_sev = blocking_severity(cfg)
+    rank = SEVERITY_RANK[block_sev]
+    changed = changed_lines(path)
+    blocking = [f for f in findings if SEVERITY_RANK[f["severity"]] >= rank]
+    nonblocking = [f for f in findings if SEVERITY_RANK[f["severity"]] < rank]
+
+    root = baseline.find_root(path)
+    session = payload.get("session_id") if isinstance(payload.get("session_id"), str) else None
+    scope = hookstate.scope_id(session, root)
+    state = hookstate.load(scope, by_session=bool(session))
+    key = hookstate.file_key(path)
+    seen, prev_blocking = hookstate.file_entry(state, key)
+    # Fingerprint every non-blocking finding of the file before the changed-lines filter: the occurrence index of
+    # identical lines (two `catch (Exception)`) must not depend on which of them was edited.
+    fp_of = {id(f): fp for f, fp in zip(nonblocking, baseline.fingerprints(nonblocking, root))} if nonblocking else {}
+    low = [f for f in nonblocking if changed is None or f["line"] in changed]
+    new_low = [f for f in low if fp_of[id(f)] not in seen]
+
+    text, shown = hookfmt.render(path.name, display_path(path, payload.get("cwd")), blocking, new_low,
+                                 blocking_severity=block_sev, announce_pass=prev_blocking > 0 or bool(low))
+    if text:
+        # Report first: state and case log are best effort and must never suppress the gate's output.
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
+        sys.stdout.flush()
+    hookstate.save(scope, hookstate.update(state, key, [fp_of[id(f)] for f in shown], len(blocking)))
     try:
         from .feedback import log_findings
-        log_findings(keep)  # local only; VETGATE_NO_LOG=1 disables
+        log_findings(blocking + low)  # local only; VETGATE_NO_LOG=1 disables
     except Exception:  # noqa: BLE001
         pass
     return 0
 
 
 def main() -> int:
-    """Entry point for the `vetgate-hook` command. Never raises: a broken hook must not break the edit loop."""
+    """Entry point for the `vetgate-hook` command. Never raises and prints nothing on an internal error:
+    a broken hook must not break the edit loop. Set VETGATE_HOOK_DEBUG=1 to see the error on stderr."""
     try:
         return run()
     except Exception as e:  # noqa: BLE001
-        print(f"vetgate hook error: {e}", file=sys.stderr)
+        if os.environ.get("VETGATE_HOOK_DEBUG"):
+            print(f"vetgate hook error: {e!r}", file=sys.stderr)
         return 0
 
 

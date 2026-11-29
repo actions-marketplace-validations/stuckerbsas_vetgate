@@ -26,6 +26,14 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] EXCEPTION_DETAILS_IN_RESPONSE — stack traces returned to client
 - [ ] ENDPOINT_NO_AUTH (low) — state-changing endpoint without auth
 - [ ] PAID_API_UNBOUNDED — paid API call in loop/without limit
+- [ ] CLIENT_TRUSTED_PRICE — checkout / order handler sends a client price / amount / total to a payment provider
+  (high) or persists it (medium / low) without reloading it from the catalog
+- [ ] PAYMENT_WEBHOOK_UNVERIFIED — payment webhook marks an order paid with no signature check and no provider
+  fetch (high; medium when the fetch comes after the write)
+- [ ] COUPON_REUSE_RACE — coupon read, checked and updated in separate statements with no transaction / lock /
+  conditional update (medium; low for a multi-use coupon with no per-user check)
+  The three payment rules share one engine (`vetgate/payments.py`); a new pack only adds a units adapter.
+  See docs/rules/payments.md.
 
 ## Debug / quality / practices (low)
 - [ ] DEBUG_CONSOLE_OUTPUT — leftover debug prints
@@ -71,4 +79,4 @@ DOCKER_IMAGE_LATEST, DOCKER_ADD_REMOTE_URL. A new language pack does not reimple
 
 ## Status
 PHP still missing: REGEX_INJECTION, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
-DB (SQL schema): own rule set, not the code baseline (no taint); see docs/rules/db.md.
+DB (SQL schema): own rule set, not the code baseline (no taint), incl. DB_COUPON_NO_UNIQUE; see docs/rules/db.md.

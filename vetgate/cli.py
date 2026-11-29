@@ -179,7 +179,8 @@ def run(args) -> tuple[dict, int]:
         if lang is None:
             continue
         is_explicit = explicit if explicit is not None else f.resolve() in explicit_files
-        if not keep_file(f, is_explicit, args.include_tests, lang.is_test_file) or is_excluded(f, cfg):
+        if not keep_file(f, is_explicit, args.include_tests, lang.is_test_file, listed=explicit is False,
+                         base=targets[0] if targets and targets[0].is_dir() else None) or is_excluded(f, cfg):
             continue
         active = [x for x in focuses if x in lang.FOCUSES]
         for x in focuses:

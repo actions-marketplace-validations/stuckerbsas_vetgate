@@ -252,6 +252,9 @@ class TaintAnalyzer:
                     bag = node_text(obj.child_by_field_name("name"), src)
                     inner = node_text(obj.child_by_field_name("object"), src).replace(" ", "")
                     if bag in SYMFONY_BAGS and REQUEST_RECV_RE.match(inner):
+                        key = (string_value(args[0], src) or "") if args else ""
+                        if bag == "attributes" and key.startswith("_") and key not in {"_locale", "_format"}:
+                            return None  # `_route`, `_controller`, `_sylius`...: routing config, not the URL
                         return node_text(n, src)
         return None
 

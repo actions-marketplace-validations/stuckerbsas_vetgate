@@ -6,6 +6,7 @@ exact (ranges, floating `1.*`, `$(Var)`, git / file / workspace references) are 
 import json
 import os
 import re
+import shlex
 from urllib.parse import urlsplit
 
 try:
@@ -30,9 +31,11 @@ PY_DEV_RE = re.compile(r"(?i)dev|test|lint|doc|type|check|ci\b")
 PUBLIC_NPM_HOSTS = ("https://registry.npmjs.org/", "https://registry.yarnpkg.com/", "https://registry.npmmirror.com/")
 EXACT_RE = re.compile(r"^v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 PY_EXACT_RE = re.compile(r"(?i)^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[\w.]+)?$")
-# Composer dist / source / repository hosts that are public (the domain itself or a subdomain of it).
-# repo.packagist.com is Private Packagist: not public.
-PUBLIC_COMPOSER_DOMAINS = ("packagist.org", "github.com", "gitlab.com", "bitbucket.org")
+# Composer: only packagist.org is a public source (repo.packagist.com is Private Packagist). Without any custom
+# repository in composer.json, a lock entry with no packagist `notification-url` is still public when every dist /
+# source URL is on one of these hosts (where packagist.org packages are downloaded from).
+PACKAGIST_HOSTS = {"packagist.org", "repo.packagist.org"}
+COMPOSER_FALLBACK_HOSTS = {"github.com", "api.github.com", "codeload.github.com", "gitlab.com", "bitbucket.org"}
 COMPOSER_PLATFORM_RE = re.compile(r"^(?:php|php-64bit|hhvm|composer|composer-plugin-api|composer-runtime-api|ext-.+|lib-.+)$")
 
 
@@ -458,15 +461,82 @@ def _host(url: str) -> str | None:
         return None
 
 
-def public_composer_url(url: str) -> bool:
+def _repo_key(url: str) -> str | None:
+    """Comparable `host/path` of a repository / dist / source URL (lower case, no `.git`, no trailing slash; GitHub
+    API zipball / codeload URLs map to `github.com/<owner>/<repo>`); None for local paths."""
     host = _host(url)
-    return bool(host) and any(host == d or host.endswith("." + d) for d in PUBLIC_COMPOSER_DOMAINS)
+    if not host:
+        return None
+    u = url.strip()
+    m = re.match(r"^[\w.-]+@[\w.-]+:(?!//)(.*)$", u)
+    path = m.group(1) if m else (urlsplit(u).path or "")
+    parts = [s for s in path.lower().split("/") if s]
+    if host == "api.github.com" and len(parts) >= 3 and parts[0] == "repos":
+        host, parts = "github.com", parts[1:3]
+    elif host == "codeload.github.com" and len(parts) >= 2:
+        host, parts = "github.com", parts[:2]
+    if parts and parts[-1].endswith(".git"):
+        parts[-1] = parts[-1][:-4]
+    return "/".join([host] + parts)
 
 
-def _composer_entry_private(entry: dict) -> bool:
-    """A composer.lock package installed from a path, or whose dist / source URL is not on a public host."""
+@dataclass
+class ComposerRepos:
+    private: bool = False          # a non-packagist.org repository is declared, packagist.org is disabled, or unreadable
+    names: set = field(default_factory=set)   # package names provided by `path` / `package` repositories
+    urls: set = field(default_factory=set)    # _repo_key of every declared non-packagist.org repository
+
+
+def composer_repositories(data, base: Path) -> ComposerRepos:
+    """Repositories declared in composer.json. Only packagist.org is public: every other repository (vcs, git,
+    github, path, artifact, package, composer, hg, svn..., whatever its host) is private, as is
+    `"packagist.org": false` and any entry vetgate does not understand (fail closed)."""
+    out = ComposerRepos()
+    repos = data.get("repositories") if isinstance(data, dict) else None
+    items = list(repos.values()) if isinstance(repos, dict) else repos if isinstance(repos, list) else []
+    for r in items:
+        if not isinstance(r, dict):
+            out.private = True  # `false` (packagist.org disabled) or an entry of unknown shape
+            continue
+        if r.get("packagist.org") is False or r.get("packagist") is False:
+            out.private = True
+            continue
+        kind = str(r.get("type", "")).lower()
+        url = r.get("url") if isinstance(r.get("url"), str) else ""
+        if kind == "composer" and _host(url) in PACKAGIST_HOSTS:
+            continue  # packagist.org itself, declared explicitly
+        out.private = True
+        key = _repo_key(url) if url else None
+        if key:
+            out.urls.add(key)
+        if kind == "package":
+            pk = r.get("package")
+            for p in pk if isinstance(pk, list) else [pk]:
+                if isinstance(p, dict) and isinstance(p.get("name"), str):
+                    out.names.add(p["name"].lower())
+        if kind == "path" and url:
+            try:
+                for d in base.glob(url) if not Path(url).is_absolute() else [Path(url)]:
+                    cj = d / "composer.json"
+                    if cj.is_file():
+                        name = json.loads(_read(cj)).get("name")
+                        if isinstance(name, str):
+                            out.names.add(name.lower())
+            except (OSError, ValueError, AttributeError, NotImplementedError):
+                pass
+    return out
+
+
+def _composer_entry_private(entry: dict, repos: ComposerRepos) -> bool:
+    """Send a composer.lock package only when it comes from packagist.org: its `notification-url` is on
+    packagist.org, or (no custom repository declared at all) every dist / source URL is a GitHub / GitLab /
+    Bitbucket URL, as packagist.org packages are. Private whenever it is a `path` package, is named by a `path` /
+    `package` repository, or its dist / source URL matches a declared repository."""
     if str(entry.get("type", "")).lower() == "path":
         return True
+    if str(entry.get("name", "")).lower() in repos.names:
+        return True
+    urls = []
     for key in ("dist", "source"):
         ref = entry.get(key)
         if not isinstance(ref, dict):
@@ -474,43 +544,18 @@ def _composer_entry_private(entry: dict) -> bool:
         if str(ref.get("type", "")).lower() == "path":
             return True
         url = ref.get("url")
-        if isinstance(url, str) and url and not public_composer_url(url):
-            return True
-    return False
-
-
-def composer_repositories(data: dict, base: Path) -> tuple[bool, set[str]]:
-    """(a private repository is declared, package names provided by `path` repositories) from composer.json.
-    Private: packagist.org disabled, any `path` / `artifact` repository, or a vcs / git / composer repository on a
-    non-public host."""
-    repos = data.get("repositories") if isinstance(data, dict) else None
-    items = list(repos.values()) if isinstance(repos, dict) else repos if isinstance(repos, list) else []
-    private, path_names = False, set()
-    for r in items:
-        if r is False or (isinstance(r, dict) and r.get("packagist.org") is False) or \
-                (isinstance(r, dict) and r.get("packagist") is False):
-            private = True
-            continue
-        if not isinstance(r, dict):
-            continue
-        kind = str(r.get("type", "")).lower()
-        url = r.get("url") if isinstance(r.get("url"), str) else ""
-        if kind in {"path", "artifact"}:
-            private = True
-            if kind == "path" and url:
-                try:
-                    for d in base.glob(url) if not Path(url).is_absolute() else [Path(url)]:
-                        cj = d / "composer.json"
-                        if cj.is_file():
-                            name = json.loads(_read(cj)).get("name")
-                            if isinstance(name, str):
-                                path_names.add(name.lower())
-                except (OSError, ValueError, AttributeError, NotImplementedError):
-                    pass
-        elif kind in {"vcs", "git", "github", "gitlab", "bitbucket", "composer", "hg", "svn", "fossil", "perforce"}:
-            if url and not public_composer_url(url):
-                private = True
-    return private, path_names
+        if isinstance(url, str) and url:
+            urls.append(url)
+    for url in urls:
+        k = _repo_key(url)
+        if k is None or any(k == r or k.startswith(r + "/") for r in repos.urls):
+            return True  # local artifact / path, or served by a declared repository
+    notif = entry.get("notification-url")
+    if isinstance(notif, str) and _host(notif) in PACKAGIST_HOSTS:
+        return False
+    if repos.private:
+        return True
+    return not urls or not all(_host(u) in COMPOSER_FALLBACK_HOSTS for u in urls)
 
 
 def parse_composer_lock(path: Path) -> ParseResult:
@@ -518,17 +563,17 @@ def parse_composer_lock(path: Path) -> ParseResult:
     data = json.loads(text)
     lines = _Lines(text)
     pkgs, skipped, private = [], 0, set()
+    cj_path = path.parent / "composer.json"
     try:
-        cj = json.loads(_read(path.parent / "composer.json")) if (path.parent / "composer.json").is_file() else {}
+        repos = composer_repositories(json.loads(_read(cj_path)), path.parent) if cj_path.is_file() else ComposerRepos()
     except (OSError, ValueError):
-        cj = {}
-    _, path_names = composer_repositories(cj, path.parent)
+        repos = ComposerRepos(private=True)  # unreadable composer.json: custom repositories cannot be ruled out
     for section, dev in (("packages", False), ("packages-dev", True)):
         for entry in data.get(section) or []:
             if not isinstance(entry, dict) or not entry.get("name"):
                 continue
             name = entry["name"].lower()
-            if _composer_entry_private(entry) or name in path_names:
+            if _composer_entry_private(entry, repos):
                 private.add(("Packagist", name))
                 continue
             exact = _exact(entry.get("version", ""))
@@ -547,7 +592,8 @@ def parse_composer_json(path: Path) -> ParseResult:
     data = json.loads(text) if text.strip() else {}
     lines = _Lines(text)
     pkgs, skipped, unpinned, private = [], 0, [], set()
-    has_private, path_names = composer_repositories(data, path.parent)
+    repos = composer_repositories(data, path.parent)
+    has_private, path_names = repos.private, repos.names
     for section, dev in (("require", False), ("require-dev", True)):
         deps = data.get(section) if isinstance(data, dict) else None
         if not isinstance(deps, dict):
@@ -595,8 +641,62 @@ def _py_pin(spec: str) -> str | None:
 
 
 PUBLIC_PYPI_HOSTS = {"pypi.org", "files.pythonhosted.org", "pypi.python.org"}
-REQ_OPTION_RE = re.compile(r"^(--index-url|--extra-index-url|--find-links|--no-index|-i|-f)(?:\s*=\s*|\s+|(?<=-[if]))?(\S*)")
-REQ_INCLUDE_RE = re.compile(r"^(?:-r|--requirement|-c|--constraint)(?:\s*=\s*|\s+)?(\S+)")
+# Options pip accepts in a requirements file (pip's req_file SUPPORTED_OPTIONS + SUPPORTED_OPTIONS_REQ) -> (kind,
+# takes a value). pip parses them with optparse, so a long option may be any unambiguous prefix (`--ind`, `--no-i`,
+# `--ex`); exact names win. Unknown or ambiguous options fail closed (the file is treated as private).
+PIP_LONG_OPTIONS = {
+    "--index-url": ("index", True), "--pypi-url": ("index", True), "--extra-index-url": ("extra", True),
+    "--no-index": ("no-index", False), "--find-links": ("find-links", True),
+    "--constraint": ("include", True), "--requirement": ("include", True), "--editable": ("other", True),
+    "--no-binary": ("other", True), "--only-binary": ("other", True), "--prefer-binary": ("other", False),
+    "--require-hashes": ("other", False), "--no-require-hashes": ("other", False), "--pre": ("other", False),
+    "--all-releases": ("other", True), "--only-final": ("other", True), "--trusted-host": ("other", True),
+    "--use-feature": ("other", True), "--hash": ("other", True), "--config-settings": ("other", True),
+}
+PIP_SHORT_OPTIONS = {"-i": "--index-url", "-f": "--find-links", "-c": "--constraint", "-r": "--requirement",
+                     "-e": "--editable", "-C": "--config-settings"}
+
+
+def _pip_long(name: str) -> str | None:
+    """optparse long-option resolution: exact name, else the only option the name is a prefix of."""
+    if name in PIP_LONG_OPTIONS:
+        return name
+    hits = [o for o in PIP_LONG_OPTIONS if o.startswith(name)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _req_options(line: str) -> list[tuple[str | None, str | None, str]]:
+    """(canonical option or None when unknown / ambiguous, value, raw token) for the options of one logical line
+    (everything from the first token starting with `-`, as pip's break_args_options)."""
+    tokens = line.split(" ")
+    i = next((k for k, tok in enumerate(tokens) if tok.startswith("-")), None)
+    if i is None:
+        return []
+    try:
+        tokens = shlex.split(" ".join(tokens[i:]))
+    except ValueError:
+        return [(None, None, line)]
+    out, k = [], 0
+    while k < len(tokens):
+        tok = tokens[k]
+        k += 1
+        if not tok.startswith("-"):
+            continue  # stray positional: pip ignores / rejects it, it names no source
+        if tok.startswith("--"):
+            name, eq, val = tok.partition("=")
+            opt = _pip_long(name)
+            value = val if eq else None
+        else:
+            opt = PIP_SHORT_OPTIONS.get(tok[:2])
+            value = tok[2:] or None
+        if opt is None:
+            out.append((None, None, tok))
+            continue
+        if PIP_LONG_OPTIONS[opt][1] and value is None:
+            value = tokens[k] if k < len(tokens) else None
+            k += 1
+        out.append((opt, value, tok))
+    return out
 
 
 def _req_lines(path: Path) -> list[tuple[int, str]]:
@@ -610,9 +710,11 @@ def _req_lines(path: Path) -> list[tuple[int, str]]:
 
 def requirements_private_index(path: Path, _seen: set | None = None) -> str | None:
     """Why every package of a requirements file may come from a private index, or None.
-    `--index-url` / `-i` not on pypi.org, any non-PyPI `--extra-index-url` (pip may pick a package from either index,
-    so the names are possibly private), `--find-links` / `-f`, or `--no-index`. pip applies index options globally,
-    so one in a file included with -r / -c counts too."""
+    `--index-url` / `--pypi-url` / `-i` not on pypi.org, any non-PyPI `--extra-index-url` (pip may pick a package
+    from either index, so the names are possibly private), `--find-links` / `-f`, `--no-index`, a `-r` / `-c` URL
+    (its content is not read), or an unknown / ambiguous option (fail closed). Long options match by unambiguous
+    prefix as in pip (`--ind`, `--extra`, `--no-i`). pip applies index options globally, so one in a file included
+    with -r / -c counts too."""
     seen = _seen if _seen is not None else set()
     try:
         seen.add(path.resolve())
@@ -627,25 +729,27 @@ def requirements_private_index(path: Path, _seen: set | None = None) -> str | No
         except OSError:
             continue
     for _, line in _req_lines(path):
-        m = REQ_OPTION_RE.match(line)
-        if not m:
-            continue
-        opt, val = m.group(1), m.group(2)
-        if opt == "--no-index":
-            return "--no-index"
-        if opt in {"--find-links", "-f"}:
-            return "--find-links"
-        if _host(val) not in PUBLIC_PYPI_HOSTS:
-            return "--extra-index-url" if opt == "--extra-index-url" else "--index-url"
+        for opt, val, tok in _req_options(line):
+            if opt is None:
+                return f"unknown option {tok.split('=')[0][:40]}"
+            kind = PIP_LONG_OPTIONS[opt][0]
+            if kind == "no-index":
+                return "--no-index"
+            if kind == "find-links":
+                return "--find-links"
+            if kind == "include" and val and "://" in val:
+                return f"{opt} URL"
+            if kind in {"index", "extra"} and _host(val or "") not in PUBLIC_PYPI_HOSTS:
+                return "--extra-index-url" if kind == "extra" else "--index-url"
     return None
 
 
 def requirements_includes(path: Path) -> list[Path]:
     out = []
     for _, line in _req_lines(path):
-        m = REQ_INCLUDE_RE.match(line)
-        if m and "://" not in m.group(1):
-            out.append((path.parent / m.group(1)))
+        for opt, val, _tok in _req_options(line):
+            if opt in {"--requirement", "--constraint"} and val and "://" not in val:
+                out.append(path.parent / val)
     return out
 
 

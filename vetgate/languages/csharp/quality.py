@@ -2,32 +2,114 @@
 import re
 
 from ...thresholds import get as threshold
-from .common import has_descendant_type, iter_nodes, line_of, make_finding, node_text
+from .common import (HTTP_ATTR_NAMES, MAP_METHODS, call_arguments, enclosing, extract_attribute_names,
+                     has_descendant_type, invocation_name, iter_nodes, line_of, make_finding, node_text)
 
 MODULE = "csharp-quality"
 SEVERITY = "low"
 
 
+EVENT_ARGS_RE = re.compile(r"object\??\s+\w+\s*,\s*[\w.]*EventArgs\b")
+CONTROLLER_ATTRS = {"ApiController", "ApiControllerAttribute", "Controller", "ControllerAttribute"}
+
+
+def _map_groups(root, src: bytes) -> set[str]:
+    """Method groups passed to app.Map*(route, Handler) (minimal-API endpoints declared as methods)."""
+    out = set()
+    for n in iter_nodes(root):
+        if n.type == "invocation_expression" and invocation_name(n, src)[1] in MAP_METHODS:
+            for a in call_arguments(n)[1:]:
+                if a.type in {"identifier", "member_access_expression"}:
+                    out.add(node_text(a, src).split(".")[-1])
+    return out
+
+
+def _is_controller(cls, src: bytes) -> bool:
+    if cls is None:
+        return False
+    name = cls.child_by_field_name("name")
+    if name is not None and node_text(name, src).endswith("Controller"):
+        return True
+    if extract_attribute_names(cls, src) & CONTROLLER_ATTRS:
+        return True
+    bl = next((c for c in cls.children if c.type == "base_list"), None)
+    bases = [node_text(c, src).split("<")[0].strip() for c in bl.children if c.is_named] if bl is not None else []
+    return any(b.endswith(("Controller", "ControllerBase")) for b in bases)
+
+
+def _entry_point(n, src: bytes, mname: str, groups: set[str]) -> str | None:
+    """Why an async method is an entry point whose exceptions reach the framework (None: an ordinary method,
+    whose caller can still handle the exception)."""
+    attrs = extract_attribute_names(n, src)
+    mods = {node_text(c, src) for c in n.children if c.type == "modifier"}
+    params = n.child_by_field_name("parameters")
+    ptxt = node_text(params, src) if params is not None else ""
+    if attrs & HTTP_ATTR_NAMES:  # [Http*] actions and Azure Functions ([Function])
+        return "endpoint"
+    if mname in groups:
+        return "minimal-API handler"
+    if mname == "ExecuteAsync" and "override" in mods:
+        return "hosted service entry point"
+    if EVENT_ARGS_RE.search(ptxt):
+        return "event handler"
+    if n.type == "method_declaration" and "public" in mods and not mods & {"static", "override", "abstract"} \
+            and "NonAction" not in attrs and _is_controller(enclosing(n, {"class_declaration"}), src):
+        return "controller action"
+    return None
+
+
+def _handler_lambda(n, src: bytes) -> str | None:
+    """Async lambda passed to app.Map*(...) or subscribed to an event (x.Ev += async (s, e) => {...})."""
+    parent = n.parent
+    if parent is not None and parent.type == "argument":
+        inv = enclosing(parent, {"invocation_expression"})
+        if inv is not None and invocation_name(inv, src)[1] in MAP_METHODS:
+            return "minimal-API handler"
+    if parent is not None and parent.type == "assignment_expression":
+        left = parent.child_by_field_name("left")
+        if left is not None and "+=" in src[left.end_byte:n.start_byte].decode("utf-8", errors="ignore"):
+            return "event handler"
+    return None
+
+
+def _unguarded(body) -> bool:
+    return not has_descendant_type(body, "try_statement") and not has_descendant_type(body, "throw_statement")
+
+
+def _async_finding(n, what: str, kind: str) -> dict:
+    return make_finding(
+        "ASYNC_NO_TRY_CATCH", line_of(n),
+        source=f"async {kind} '{what}'",
+        guard="no local try/catch or explicit throw boundary",
+        sink="awaited I/O failure path",
+        reason=("Exceptions from awaited calls reach the framework unhandled; acceptable when a global "
+                "middleware / exception handler covers them, otherwise add a local error boundary."),
+    )
+
+
 def analyze(root, src: bytes, code: str, thresholds: dict | None = None, **_) -> list[dict]:
     max_lines = threshold(thresholds, "overlong_method_lines")
     out: list[dict] = []
+    groups = _map_groups(root, src) if "Map" in code else set()
     for n in iter_nodes(root):
         t = n.type
+        if t == "lambda_expression":
+            body = n.child_by_field_name("body")
+            head = src[n.start_byte:body.start_byte].decode("utf-8", errors="ignore") if body is not None else ""
+            if body is not None and body.type == "block" and re.search(r"\basync\b", head) and _unguarded(body):
+                kind = _handler_lambda(n, src)
+                if kind:
+                    out.append(_async_finding(n, "lambda", kind))
         if t in {"method_declaration", "local_function_statement"}:
             name_node = n.child_by_field_name("name")
             mname = node_text(name_node, src) if name_node is not None else "?"
             header = node_text(n, src).split("{", 1)[0]
             body = n.child_by_field_name("body")
-            if re.search(r"\basync\b", header) and body is not None and body.type == "block":
-                if not has_descendant_type(body, "try_statement") and not has_descendant_type(body, "throw_statement"):
-                    out.append(make_finding(
-                        "ASYNC_NO_TRY_CATCH", line_of(n),
-                        source=f"async method '{mname}'",
-                        guard="no local try/catch or explicit throw boundary",
-                        sink="awaited I/O failure path",
-                        reason=("Exceptions from awaited calls propagate unhandled; acceptable when a global "
-                                "middleware handles them, otherwise add a local error boundary."),
-                    ))
+            # entry points only: an ordinary async method's caller can still handle the exception
+            if re.search(r"\basync\b", header) and body is not None and body.type == "block" and _unguarded(body):
+                kind = _entry_point(n, src, mname, groups)
+                if kind:
+                    out.append(_async_finding(n, mname, kind))
             if body is not None:
                 n_lines = body.end_point[0] - body.start_point[0] + 1
                 if n_lines > max_lines:  # branch density is HIGH_COMPLEXITY (perf.py)

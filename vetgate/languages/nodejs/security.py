@@ -39,14 +39,18 @@ PLACEHOLDER_RE = re.compile(
     r"(?i)^(?:|\s+|<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|changeme|change_me|your[-_ ].*|xxx+|\*+|replace.*|todo|tbd|"
     r"secret|password|example.*|placeholder|dummy|sample|test|keyboard cat|default|none|null|undefined|"
     r"process\.env.*)$")
+# Page-object / test-selector maps: 'password' => '[data-test-password]', password: '#login-password'.
+CSS_SELECTOR_RE = re.compile(r"\[[\w\-:]+(?:[~|^$*]?=[\"']?[^\]\"']*[\"']?)?\]|[#.][a-z][a-z0-9]*(?:[-_][a-z0-9%]+)+")
 PROVIDER_PATTERNS = [
     ("Google API key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
     ("GitHub token", re.compile(r"gh[pousr]_[0-9A-Za-z]{36}")),
-    ("OpenAI/Anthropic-style key", re.compile(r"sk-(?:ant-|proj-)?[0-9A-Za-z\-_]{20,}")),
+    # Left boundary + a digit: `task-list-completion-slot`, `mask-recipient-tokens-...` are not keys.
+    ("OpenAI/Anthropic-style key", re.compile(r"(?<![0-9A-Za-z_\-])sk-(?:ant-|proj-)?(?=[0-9A-Za-z\-_]*[0-9])"
+                                              r"[0-9A-Za-z\-_]{20,}")),
     ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("Slack token", re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}")),
     ("Stripe secret key", re.compile(r"sk_live_[0-9A-Za-z]{16,}")),
-    ("PEM private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\s)*[A-Za-z0-9+/=]{40,}")),
+    ("PEM private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\[rn]|\s)*[A-Za-z0-9+/=]{40,}")),
 ]
 CONN_URI_RE = re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql)://"
                          r"[^:/\s@]+:(?P<pw>[^@\s]+)@")
@@ -576,6 +580,14 @@ def rule_jwt(node, ctx: Ctx, out):
                 out.append(_f("HARDCODED_SECRET", key, "high", source=f"jwt.{name} secret literal (value redacted)",
                               guard="signing key embedded in source", sink="JWT signing / verification",
                               reason="Anyone with the source can forge tokens for any user. Load the key from env / a secret store."))
+    elif name == "createHmac" and len(args) >= 2 and (not recv or recv.split(".")[-1] in ctx.crypto_ns | {"crypto"}):
+        key = unwrap(args[1])
+        if key is not None and key.type == "string" and _looks_secret(node_text(key, ctx.src)[1:-1]) and \
+                not _in_example(key, ctx):
+            out.append(_f("HARDCODED_SECRET", key, "high", source="crypto.createHmac key literal (value redacted)",
+                          guard="HMAC key embedded in source", sink="message authentication / signed tokens",
+                          reason="Anyone with the source can compute valid MACs (forged coupons, signed links, "
+                                 "session data). Load the key from env / a secret store and rotate it."))
 
 
 def rule_exception_leak(node, ctx: Ctx, out):
@@ -636,7 +648,8 @@ def rule_secrets(node, ctx: Ctx, out):
 
 
 def _looks_secret(val: str) -> bool:
-    if len(val) < 8 or PLACEHOLDER_RE.match(val) or re.search(r"\s", val) or len(set(val)) <= 4:
+    if len(val) < 8 or PLACEHOLDER_RE.match(val) or re.search(r"\s", val) or len(set(val)) <= 4 or \
+            CSS_SELECTOR_RE.fullmatch(val):
         return False
     if re.match(r"(?i)^(?:https?://|/|\.)", val) or re.search(r"(?i)placeholder|example|dummy|redacted|changeme", val):
         return False

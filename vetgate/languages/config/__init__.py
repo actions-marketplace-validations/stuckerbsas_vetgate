@@ -85,7 +85,7 @@ LOCAL_HOST_RE = re.compile(r"(?i)^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1|\(loc
 LOCAL_CONN_RE = re.compile(r"(?i)(?:server|host|data source|address|addr)\s*=\s*(?:tcp:)?(?P<h>[^;,]+)")
 
 SENSITIVE_KEY_RE = re.compile(
-    r"(?i)(?:passw(?:or)?d|passwd|pwd|secret|api[_.\-]?key|access[_.\-]?key|private[_.\-]?key|jwt[_.\-]?key|"
+    r"(?i)(?:passw(?:or)?d|passwd|passphrase|pwd|secret|api[_.\-]?key|access[_.\-]?key|private[_.\-]?key|jwt[_.\-]?key|"
     r"signing[_.\-]?key|encryption[_.\-]?key|master[_.\-]?key|account[_.\-]?key|auth[_.\-]?key|token|"
     r"credentials?$)")
 NOT_SECRET_KEY_RE = re.compile(
@@ -109,6 +109,9 @@ DEV_DEFAULTS = {"postgres", "postgresql", "admin", "root", "test", "testing", "g
                 "development", "local", "user", "pass", "rabbitmq", "minio", "minioadmin", "mongo", "mongodb",
                 "sa", "docker", "secret", "password", "default", "pass123", "password123", "admin123", "123456",
                 "12345678", "letmein", "qwerty", "devpassword", "localdev"}
+# A key-file path (JWT_SECRET_KEY=%kernel.project_dir%/config/jwt/private.pem) says where the secret lives; the
+# value itself is not a secret (a committed key file is reported by ENV_FILE_NOT_GITIGNORED instead).
+KEY_FILE_PATH_RE = re.compile(r"(?i)^(?:%[\w.\-]+%)?[\w.\-/\\:]*\.(?:pem|key|p12|pfx|crt|cer|der|jks|keystore)$")
 
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?(?P<key>[A-Za-z_][\w.\-]*)\s*=\s*(?P<val>.*)$")
 PROPS_LINE_RE = re.compile(r"^\s*(?P<key>[A-Za-z_][\w.\-\[\]]*)\s*[=:]\s*(?P<val>.*)$")
@@ -233,6 +236,7 @@ def _classify_pair(key: str, val: str, example: bool) -> tuple[str, str] | None:
         return None
     v = val.strip()
     if is_placeholder(v) or len(v) < 8 or re.match(r"(?i)^(?:[a-z][a-z0-9+.\-]*://|/|\./|~/|[a-z]:\\)", v) \
+            or KEY_FILE_PATH_RE.match(v) \
             or re.fullmatch(r"(?i)true|false|yes|no|on|off|\d+(?:\.\d+)?[smhd]?", v) or v.count(" ") >= 2:
         return None
     if PUBLIC_KEY_RE.search(key):

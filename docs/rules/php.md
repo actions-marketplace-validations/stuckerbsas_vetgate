@@ -1,6 +1,6 @@
 # PHP rules
 
-Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) only get the `{!! !!}` XSS check.
+Files: `.php`, `.phtml`. `vendor/` is skipped (and, below a scanned directory, `third_party/`, `thirdparty/`, `lib/packages/`). Blade templates (`.blade.php`) only get the `{!! !!}` XSS check.
 
 ## Taint model
 
@@ -53,6 +53,9 @@ Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) on
 | CERT_VALIDATION_DISABLED | high | `CURLOPT_SSL_VERIFYPEER/HOST` false/0, `'verify_peer' => false`, Guzzle `'verify' => false` | inside an `if` on a verify/ssl/option/debug switch |
 | LOG_SENSITIVE_DATA | medium | `error_log`, `syslog`, `Log::*`, `$logger->*` with password/token/secret variables | ids, counts |
 | EXCEPTION_DETAILS_IN_RESPONSE | medium | `getTraceAsString()/getTrace()` echoed, printed or returned in `response()->json` | logged only |
+| CLIENT_TRUSTED_PRICE | high / medium / low | checkout / order / payment controller sending `$request->input('amount')` / `$item['price']` to `\Stripe\PaymentIntent::create` / MercadoPago `unit_price` (high), or `Order::create(['total' => $request->total])` (medium with a product reference, else low) | `Product::findOrFail(...)` in the same method, comparison with a server price ([payments.md](payments.md)) |
+| PAYMENT_WEBHOOK_UNVERIFIED | high / medium | payment webhook / notification setting `$order->status = 'approved'` / `->update(['status' => 'paid'])` with no signature check and no provider fetch (medium: fetch after the write) | `\Stripe\Webhook::constructEvent`, `hash_hmac` + `hash_equals` on `x-signature`, `(new PaymentClient())->get($id)` first |
+| COUPON_REUSE_RACE | medium / low | `Coupon::where(...)->first()`, a `times_used` / `used` check, then `$coupon->times_used = ... + 1; $coupon->save()` with no transaction / `lockForUpdate` (medium); multi-use counter with no per-user check (low) | `->whereColumn('times_used', '<', 'max_uses')->increment(...)`, `DB::transaction`, `lockForUpdate()` |
 | PAID_API_UNBOUNDED | medium | paid API URL or OpenAI/Anthropic SDK chain inside a loop or `array_map` callback | file with rate limit / cache / cap |
 | NOSQL_INJ | high / medium | MongoDB files only: `find/findOne/updateOne/deleteMany/aggregate...` with a request array as the whole filter or tainted `$where` (high), or a request value as a filter field (medium) | `(string)` cast, constant filters |
 | JWT_VALIDATION_DISABLED | high | firebase/php-jwt `JWT::decode(..., ['none'])`, `new Key($k, 'none')` | a real algorithm |

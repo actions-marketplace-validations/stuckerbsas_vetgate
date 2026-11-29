@@ -270,6 +270,7 @@ def test_post_edit_hook_never_runs_deps(monkeypatch, tmp_path):
     repo = _copy(tmp_path, "npm-lock-v3")
     (repo / ".vetgate.toml").write_text('focus = ["deps", "security"]\n', encoding="utf-8")
     monkeypatch.setenv("VETGATE_NO_LOG", "1")
+    monkeypatch.setenv("VETGATE_HOME", str(tmp_path / "vghome"))  # hook session state stays out of ~/.vetgate
     log = []
     monkeypatch.setattr(osv, "http_json", fake_transport(DB, log))
     for f in (repo / "npm-lock-v3").iterdir():

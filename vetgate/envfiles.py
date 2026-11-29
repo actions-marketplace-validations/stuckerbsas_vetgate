@@ -20,6 +20,7 @@ ALWAYS_NAMES_RE = re.compile(r"(?i)^(?:local\.settings(?:\.[\w-]+)*\.json|secret
 KEY_FILE_RE = re.compile(r"(?i)^[\w.-]+\.(?:pem|key)$")
 PRIVATE_KEY_RE = re.compile(rb"-----BEGIN (?!FAKE)[A-Z ]*PRIVATE KEY-----")
 TEST_DIR_RE = re.compile(r"(?i)^(?:tests?|specs?|__tests__|testdata|test-data|e2e)$|\.(?:unit|integration|smoke)?tests?$")
+SYMLINK_STUB_RE = re.compile(r"(?:\.{1,2}/)+[\w./-]*\.env[\w.-]*")
 RANK = {"low": 1, "medium": 2, "high": 3}
 MAX_BYTES = 1_000_000
 
@@ -52,6 +53,8 @@ def secret_level(path: Path, kind: str) -> str | None:
             return "high" if data.strip() else None
         return "high" if PRIVATE_KEY_RE.search(data) else None  # a .pem / .key with only a certificate is public
     text = data.decode("utf-8-sig", errors="ignore")
+    if path.is_symlink() or SYMLINK_STUB_RE.fullmatch(text.strip()):
+        return None  # a link to another env file (checked on its own); git writes `../.env` when symlinks are off
     if not any(ln.strip() and not ln.lstrip().startswith(("#", "//")) for ln in text.splitlines()):
         return None  # empty file: nothing to leak
     from .languages.config import scan_text

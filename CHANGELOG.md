@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.9.0
+Payment and pricing rules (focus `security`, C#, Node.js / TypeScript, PHP; shared engine `vetgate/payments.py`,
+one units adapter per pack). See docs/rules/payments.md.
+- `CLIENT_TRUSTED_PRICE` (high / medium / low): a checkout / order / payment / cart / invoice handler sends a
+  monetary request field (`price`, `unit_price`, `amount`, `total`, `discount`, `fee`, `tax`...) to a payment
+  provider field (Stripe `amount` / `unit_amount`, MercadoPago `unit_price` / `transaction_amount`, PayPal `value`,
+  client `line_items` passed through: high) or persists it in an order (medium with a product reference, else low;
+  admin / donation / top-up / refund flows low). Silenced by a catalog lookup or a comparison with a server price
+  in the same function. Quantity-only input is fine.
+- `PAYMENT_WEBHOOK_UNVERIFIED` (high / medium): a payment webhook / notification / IPN handler marks an order paid
+  with no signature check (Stripe `constructEvent`, MercadoPago `x-signature` HMAC, PayPal verify-webhook-signature,
+  HMAC + constant-time compare) and no provider fetch of the payment (high); medium when the fetch comes after the
+  status write or the status is copied from the body.
+- `COUPON_REUSE_RACE` (medium / low): coupon read, usage checked, then updated in a separate statement with no
+  transaction, row lock, concurrency token, duplicate-key handling or conditional `UPDATE ... WHERE used = false`
+  (medium); multi-use coupon counter with no per-user check (low).
+- db pack: `DB_COUPON_NO_UNIQUE` (low): coupon / voucher / promo redemption table without `UNIQUE (coupon_id,
+  user_id)` / `UNIQUE (code)`. The schema model now records unique column sets (`Table.uniques`).
+- **Review follow-ups to 0.8.1 (deps privacy, worktree skipping).** requirements*.txt: pip option prefixes
+  (`--ind`, `--extra`, `--no-i`, `--pypi-url`) and options anywhere on a line are recognised; unknown / ambiguous
+  options and `-r` / `-c` URLs make the file private. Composer: only packagist.org is public; any other declared
+  repository (also on github.com) is private, and a lock entry is sent only with a packagist.org
+  `notification-url` (or a GitHub / GitLab / Bitbucket dist when no custom repository is declared) and no match
+  with a declared repository. Worktrees: only a directory whose own `.git` file points to an existing
+  `.git/worktrees/<name>` (or a bare repository's) is skipped (a folder holding worktrees is walked; each worktree is listed in
+  `skipped_dirs`); unnamed worktrees are skipped inside their own main repository.
+- **Calibration on 10 public repositories** (docs/calibration.md; security medium+ precision 45% -> 93%).
+  False positives fixed: `sk-` key pattern inside identifiers / CSS classes (Node, C#: left boundary + digit);
+  CSS / test selectors as secret values (PHP, Node); key-file paths (`%kernel.project_dir%/config/jwt/private.pem`,
+  `*.key`) in CONFIG_HARDCODED_SECRET; C# SSRF on SDK services (`new SessionService().GetAsync(id)`, unless the
+  argument is URL-named); serialize-only BinaryFormatter; SQL built from a same-file helper that returns only
+  literals; Symfony `_`-prefixed routing attributes as request input; PHP INSECURE_RANDOM judges `shuffle($x)` by
+  `$x` (a character pool still uses the function name) and ignores `$...Key = array_rand(...)`;
+  COUPON_REUSE_RACE on reward points (bare "redeem" no longer marks a coupon lookup) and per-customer limit checks
+  as a per-user guard; C# SELF_RECURSION on same-arity overloads and cast arguments; env symlink stubs
+  (`../.env`). Misses fixed: Node taint through `||` / `??` / `&&` (juice-shop login SQLi), allowlist ternary
+  (`[...].includes(x) ? x : d`) as a sanitizer, `crypto.createHmac` literal keys, PEM keys with `\r\n` escapes,
+  EF `FromSql(string)` and ADO.NET `new *Command(sql, ...)` / `new *DataAdapter(sql, ...)` as raw SQL sinks,
+  `passphrase` config keys.
+- **Calibration decisions applied** (docs/calibration.md, follow-up). `DB_RLS_MISSING` is medium only when the
+  schema already uses RLS somewhere (`ENABLE ROW LEVEL SECURITY`, `CREATE POLICY`, SQL Server security policy,
+  dynamic loops) and the migration does not document the decision; a schema with no RLS at all gets one low
+  finding per schema recommending RLS (first tenant table, count of the others). `DB_PLAINTEXT_SENSITIVE_COLUMN`:
+  a column named exactly `password` / `passwd` / `pwd` is low (framework hash column); card / SSN and
+  `*_plain` / `*_raw` passwords stay medium. C# `ASYNC_NO_TRY_CATCH` reports entry points only (controller
+  actions, `[Http*]` / `[Function]`, minimal-API lambdas and method groups, `override ExecuteAsync`, event
+  handlers). Vendored code is skipped below a scanned directory (`wwwroot/lib`, `wwwroot/lib_npm`,
+  `lib/packages`, `vendor` (exact case), `third_party`, `thirdparty`, `*.min.js`, `*.bundle.js`; also in `--diff` /
+  `--files-from` lists, never for an explicit file). On the 10 calibration repos: 12,723 -> 8,291 findings,
+  medium+ 165 -> 144.
+- **Post-edit hook output reworked for agents** (`vetgate/hookfmt.py`, `vetgate/hookstate.py`). Header
+  `vetgate <file>: FAIL nH nM. Resolve blocking issues now.` or `PASS. No blocking fixes required.` (never asks to
+  fix when nothing blocks; blocking = medium+, high+ with `min_severity = "high"`). Findings grouped per rule and
+  severity with every line (`H SQL_INJ x7 @ L40, L49, ...`) and one `cause:` / `fix:` line taken from the finding's
+  guard / reason (per-rule override map for reasons without an imperative fix). Low findings are shown once per
+  session (Claude Code `session_id`; per repo with a 12 h TTL otherwise), keyed by baseline fingerprints so line
+  shifts do not repeat them; state is a small hashed JSON per scope in `~/.vetgate/hook-state/` (`VETGATE_HOME`),
+  independent of `VETGATE_NO_LOG`. Rule ids, paths and line numbers are never cut (overflow: `+N`, `+N more
+  groups`); the `details:` command uses the path relative to the session cwd / repo. ~380 -> ~130 tokens on a
+  controller with 7 SQL injections and 31 lows (~90 on the next edit). Internal errors print nothing
+  (`VETGATE_HOOK_DEBUG=1` shows them on stderr).
+
 ## 0.8.1
 Security fixes from a review of 0.8.0.
 - **Hardened git calls** (`vetgate/gitsafe.py`, used by every git call: gitignore state, `--diff`, baseline / config

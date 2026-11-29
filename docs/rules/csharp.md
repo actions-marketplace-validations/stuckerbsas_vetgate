@@ -31,6 +31,9 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 | `LOG_SENSITIVE_DATA` | medium | passwords, tokens, API keys, client secrets, connection strings passed to `ILogger`/Serilog calls | masked/truncated values (`key[..8]`, `Mask(...)`, hashes), names like `TokenType`, `TokenExpiry` | log an id or a masked value |
 | `JWT_HTTPS_METADATA_DISABLED` | medium | `RequireHttpsMetadata = false` | inside `if (env.IsDevelopment())` | keep it on outside local dev |
 | `EXCEPTION_DETAILS_IN_RESPONSE` | medium / low | a `catch` (any variable name) returning the exception to the client: `ToString()`, `StackTrace`, the whole object, or locals copied from them (medium); only `.Message` (low). Covers `Ok/BadRequest/Problem/Json/StatusCode`, `Results.*`, `ObjectResult`, anonymous objects and endpoint `return`s | exception passed to your own helper, details only inside `if (env.IsDevelopment())`, helpers that are not endpoints | log server-side, return a generic error + correlation id |
+| `CLIENT_TRUSTED_PRICE` | high / medium / low | checkout / order / payment action sending a DTO price / amount / total to Stripe (`UnitAmount`, `Amount`), MercadoPago (`UnitPrice`, `TransactionAmount`) or PayPal (high), or persisting it in an order (`Total = dto.Total` + `SaveChanges`, medium with a product reference, else low; admin / donation flows low) | price reloaded from the DB (`Products.FindAsync`), compared with a server value, quantity-only input | send product ids, load prices on the server ([payments.md](payments.md)) |
+| `PAYMENT_WEBHOOK_UNVERIFIED` | high / medium | payment webhook / notification / IPN action setting `Status = "paid"` / `OrderStatus.Approved` / `IsPaid = true` with no signature check and no provider fetch (high), or writing before the fetch / from the body (medium) | `EventUtility.ConstructEvent`, `x-signature` HMAC, `PaymentClient.GetAsync` first | verify the signature, fetch the payment by id |
+| `COUPON_REUSE_RACE` | medium / low | coupon loaded, `IsUsed` / `UsedCount` checked, then `coupon.IsUsed = true` / `UsedCount++` + `SaveChanges` with no transaction / lock / concurrency token (medium); multi-use counter with no per-user check (low) | `UPDATE ... WHERE Id = @id AND IsUsed = 0`, `.Where(...).ExecuteUpdate`, `BeginTransaction`, `UPDLOCK`, `[ConcurrencyCheck]` / `RowVersion` | one conditional UPDATE and check the affected rows |
 | `CORS_PERMISSIVE` | high | `AllowCredentials()` with `AllowAnyOrigin()` or `SetIsOriginAllowed(_ => true)` | explicit `WithOrigins(...)`, any-origin without credentials | list trusted origins |
 
 ## Focus: debug (low)
@@ -45,7 +48,7 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 
 | Rule | Flags |
 |---|---|
-| `ASYNC_NO_TRY_CATCH` | async methods without a local try/catch or explicit throw |
+| `ASYNC_NO_TRY_CATCH` | async entry points without a local try/catch or explicit throw: controller actions (`[Http*]`, or public non-static methods of a class named / derived from `*Controller` or marked `[ApiController]`, not `[NonAction]` / overrides), Azure Functions (`[Function]`), minimal-API handlers (`app.Map*` block lambdas and method groups), `override ExecuteAsync` (hosted services) and event handlers (`(object sender, *EventArgs e)`, `x.Event += async (s, e) => { }`). Ordinary async methods are not reported: their caller can handle the exception |
 | `EMPTY_CATCH_BLOCK` | `catch { }` with no statement and no explaining comment |
 | `OVERLONG_METHOD` | body over `overlong_method_lines` (80) lines; line count only |
 | `OVERLONG_FILE` | file over `overlong_file_lines` (500) lines |
