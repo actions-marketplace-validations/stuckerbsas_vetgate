@@ -1,7 +1,8 @@
 # vetgate configuration: copy to .vetgate.toml in the repository root.
 # CLI flags always override these values. Unknown keys print a warning and are ignored.
 
-# Focuses to run when --focus is not given: security, debug, quality, practices, performance, all.
+# Focuses to run when --focus is not given: security, debug, quality, practices, performance, all,
+# deps (vulnerable dependencies via OSV.dev: the only network check, never part of "all", never run by the hooks).
 focus = ["security", "quality"]
 
 # Lowest severity reported (low, medium, high). Default: medium for security-only, low otherwise.
@@ -16,14 +17,24 @@ exclude = ["legacy/**", "scripts/*.js"]
 # Scan test projects/files too (same as --include-tests).
 include_tests = false
 
+# Defaults shown (single source of truth: vetgate/thresholds.py). All four structure rules are focus quality, low.
 [thresholds]
-overlong_method_lines = 80      # OVERLONG_METHOD: body lines
-overlong_method_branches = 15   # OVERLONG_METHOD: branch points
+overlong_method_lines = 80      # OVERLONG_METHOD: own body lines (line count only)
 overlong_file_lines = 500       # OVERLONG_FILE
-grab_bag_max = 15               # HELPER_GRAB_BAG: helpers per utils file/class
-max_nesting_depth = 4           # DEEP_NESTING (performance): nesting levels allowed
-max_cyclomatic_complexity = 15  # HIGH_COMPLEXITY (performance): complexity allowed
+max_nesting_depth = 4           # DEEP_NESTING: control-flow nesting levels allowed in a function
+max_cyclomatic_complexity = 15  # HIGH_COMPLEXITY: cyclomatic complexity allowed in a function
+grab_bag_max = 15               # HELPER_GRAB_BAG: helpers per utils file/class (repo-level, full scans)
 
 [severity]
 # Per-rule severity override: low (never blocks), medium or high.
 ENDPOINT_NO_AUTH = "medium"
+
+[deps]
+# Package names (globs, case-insensitive) never sent to OSV.dev and never reported as vulnerable.
+# npm scopes / registries in .npmrc and .yarnrc.yml that point to a private registry are skipped automatically.
+private_packages = ["@acme/*", "Acme.*", "acme/*"]
+# Advisories to hide (OSV, GHSA or CVE id; aliases match). With `until` the advisory is reported again after that date.
+ignore_advisories = [
+  "GHSA-xxxx-xxxx-xxxx",
+  { id = "CVE-2024-0000", until = "2026-12-31", reason = "code path not reachable" },
+]

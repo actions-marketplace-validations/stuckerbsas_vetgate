@@ -3,16 +3,13 @@
 DEBUG_CONSOLE_OUTPUT  var_dump / print_r / var_export (without return=true) / dd / dump / debug_zval_dump
 EMPTY_CATCH_BLOCK     catch (...) { } with no statement and no comment
 SELF_RECURSION        a function or method that calls itself
-OVERLONG_METHOD       own body over 80 lines or 15 branch points (nested closures excluded)
+OVERLONG_METHOD       own body over overlong_method_lines (default 80) lines; branch density is HIGH_COMPLEXITY
 """
 from ...core import make_finding
+from ...thresholds import get as threshold
 from .common import CALL_TYPES, FUNCTION_LIKE, call_args, call_name, enclosing, iter_nodes, line_of, node_text
 
 DEBUG_FUNCS = {"var_dump", "print_r", "var_export", "dd", "dump", "debug_zval_dump", "ddd", "debug_print_backtrace"}
-OVERLONG_LINES = 80
-OVERLONG_BRANCHES = 15
-BRANCH_TYPES = {"if_statement", "else_if_clause", "for_statement", "foreach_statement", "while_statement",
-                "do_statement", "case_statement", "catch_clause", "conditional_expression", "match_conditional_expression"}
 
 
 def _f(rule, node, module, **kw):
@@ -40,7 +37,8 @@ def _self_call(fn, src: bytes):
     return None
 
 
-def analyze(root, src: bytes, focuses: list[str]) -> list[dict]:
+def analyze(root, src: bytes, focuses: list[str], thresholds: dict | None = None) -> list[dict]:
+    max_lines = threshold(thresholds, "overlong_method_lines")
     out: list[dict] = []
     for n in iter_nodes(root):
         t = n.type
@@ -72,18 +70,10 @@ def analyze(root, src: bytes, focuses: list[str]) -> list[dict]:
             body = n.child_by_field_name("body")
             if body is not None:
                 lines = body.end_point[0] - body.start_point[0] + 1
-                branches = 0
-                stack = list(body.children)
-                while stack:
-                    c = stack.pop()
-                    if c.type in FUNCTION_LIKE:
-                        continue
-                    branches += c.type in BRANCH_TYPES or (c.type in {"&&", "||", "and", "or"})
-                    stack.extend(c.children)
-                if lines > OVERLONG_LINES or branches > OVERLONG_BRANCHES:
+                if lines > max_lines:
                     out.append(_f("OVERLONG_METHOD", n, "php-quality",
-                                  source=f"function of {lines} lines, {branches} branches",
-                                  guard=f"exceeds {OVERLONG_LINES} lines or {OVERLONG_BRANCHES} branch points",
+                                  source=f"function of {lines} lines",
+                                  guard=f"exceeds {max_lines} lines",
                                   sink="maintainability",
-                                  reason="Long, branchy functions are hard to review and test; extract steps."))
+                                  reason="Long functions are hard to review and test; extract steps."))
     return out

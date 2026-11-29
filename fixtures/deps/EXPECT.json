@@ -1,0 +1,41 @@
+{
+  "_comment": "Expected deps findings for fixtures/deps (offline: answers come from osv_mock.json). Format: path:line:severity. never_sent: names that must not reach OSV (root projects, workspaces, private registries).",
+  "DEPENDENCY_VULNERABLE": [
+    "composer-json-only/composer.json:5:high",
+    "composer-lock/composer.lock:5:high",
+    "composer-lock/composer.lock:15:medium",
+    "npm-lock-v1/package-lock.json:19:medium",
+    "npm-lock-v3/package-lock.json:15:medium",
+    "npm-lock-v3/package-lock.json:19:low",
+    "npm-lock-v3/package-lock.json:26:low",
+    "npm-manifest-only/package.json:4:high",
+    "nuget-central/App.Tests/App.Tests.csproj:5:medium",
+    "nuget-central/Directory.Packages.props:6:high",
+    "nuget-legacy/packages.config:3:low",
+    "pnpm-v9/pnpm-lock.yaml:12:high",
+    "pnpm-v9/pnpm-lock.yaml:15:high",
+    "python-poetry/poetry.lock:2:high",
+    "python-poetry/poetry.lock:9:low",
+    "python-pyproject/pyproject.toml:4:medium",
+    "python-pyproject/pyproject.toml:9:low",
+    "python-req/requirements.txt:4:high",
+    "python-req/requirements.txt:5:medium",
+    "yarn-berry/yarn.lock:5:high",
+    "yarn-v1/yarn.lock:5:low",
+    "yarn-v1/yarn.lock:9:medium"
+  ],
+  "DEPENDENCY_UNPINNED": [
+    "composer-json-only/composer.json:6:low",
+    "composer-json-only/composer.json:10:low",
+    "npm-manifest-only/package.json:6:low",
+    "npm-manifest-only/package.json:7:low",
+    "npm-manifest-only/package.json:11:low",
+    "nuget-central/Directory.Packages.props:7:low",
+    "nuget-central/App/App.csproj:9:low",
+    "nuget-central/App.Tests/App.Tests.csproj:8:low",
+    "python-req/requirements.txt:6:low",
+    "python-req/requirements.txt:7:low"
+  ],
+  "never_sent": ["fixture-app", "fixture-legacy", "internal-lib", "local-pkg", "private-thing", "my-workspace",
+                 "acme/internal", "private-lib", "uv-app", "poetry-app", "lib-only", "mylib", "lib"]
+}

@@ -13,12 +13,13 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
+from . import thresholds as _thresholds
+
 CONFIG_NAME = ".vetgate.toml"
 SEVERITIES = ("low", "medium", "high")
-FOCUSES = ("security", "debug", "quality", "practices", "performance", "all")
-THRESHOLDS = ("overlong_method_lines", "overlong_method_branches", "overlong_file_lines", "grab_bag_max",
-              "max_nesting_depth", "max_cyclomatic_complexity")
-TOP_KEYS = ("focus", "min_severity", "disable", "exclude", "include_tests", "thresholds", "severity")
+FOCUSES = ("security", "debug", "quality", "practices", "performance", "all", "deps")
+THRESHOLDS = tuple(_thresholds.DEFAULTS)  # defaults live in vetgate/thresholds.py
+TOP_KEYS = ("focus", "min_severity", "disable", "exclude", "include_tests", "thresholds", "severity", "deps")
 
 
 def _warn(msg: str) -> None:
@@ -78,7 +79,9 @@ def parse(data: dict, origin: str = CONFIG_NAME) -> dict:
         _warn("[thresholds] must be a table; ignored")
         th = {}
     for key, value in th.items():
-        if key not in THRESHOLDS:
+        if key in _thresholds.DEPRECATED:
+            _warn(f"threshold '{key}' is deprecated and ignored: {_thresholds.DEPRECATED[key]}")
+        elif key not in THRESHOLDS:
             _warn(f"unknown threshold '{key}'; ignored")
         elif isinstance(value, bool) or not isinstance(value, int) or value < 1:
             _warn(f"threshold '{key}' must be a positive integer; ignored")
@@ -93,6 +96,11 @@ def parse(data: dict, origin: str = CONFIG_NAME) -> dict:
             cfg.setdefault("severity", {})[rule] = value
         else:
             _warn(f"severity for '{rule}' must be one of {', '.join(SEVERITIES)}; ignored")
+    if "deps" in data:  # [deps] private_packages / ignore_advisories (vetgate/deps/settings.py)
+        from .deps.settings import parse as parse_deps
+        deps_cfg = parse_deps(data["deps"], _warn)
+        if deps_cfg:
+            cfg["deps"] = deps_cfg
     return cfg
 
 

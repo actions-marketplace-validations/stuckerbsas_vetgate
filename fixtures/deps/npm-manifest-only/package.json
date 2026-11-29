@@ -1,0 +1,14 @@
+{
+  "name": "no-lockfile-app",
+  "dependencies": {
+    "minimist": "1.2.5",
+    "left-pad": "^1.3.0",
+    "express": "*",
+    "react": ">=16",
+    "vue": ">=3 <4"
+  },
+  "devDependencies": {
+    "typescript": "latest",
+    "eslint": "~8.0.0"
+  }
+}

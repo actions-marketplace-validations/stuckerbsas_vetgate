@@ -1,0 +1,9 @@
+[project]
+name = "lib-only"
+dependencies = [
+    "urllib3==1.26.0",
+    "requests>=2",
+]
+
+[project.optional-dependencies]
+test = ["pytest==6.0.0"]

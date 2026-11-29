@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Polly" />
+    <!-- vetgate-ignore: DEPENDENCY_VULNERABLE (accepted risk, tracked in a ticket) -->
+    <PackageReference Include="System.Text.Encodings.Web" VersionOverride="4.5.0" />
+    <PackageReference Include="Dapper" Version="$(DapperVersion)" />
+    <PackageReference Include="MediatR" Version="[12.0,)" />
+  </ItemGroup>
+</Project>

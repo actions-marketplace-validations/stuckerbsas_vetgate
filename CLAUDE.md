@@ -22,12 +22,16 @@ the reasoning about business logic. Every finding explains itself with `source` 
    cases side by side), then the rule, then `run_fixtures.py` must be all green, including 0 medium+ findings
    on the real-codebase targets.
 4. **Isolation by language + focus.** Each language pack owns its parsing; focuses are `security`, `debug`,
-   `quality`, `practices` and `performance` (shared engine `vetgate/perf.py`).
+   `quality`, `practices` and `performance`. `vetgate/perf.py` is the shared walk for the structure metrics
+   (DEEP_NESTING, HIGH_COMPLEXITY: focus quality) and the loop rules (focus performance). Default thresholds
+   live only in `vetgate/thresholds.py`.
 5. **English only** in code, comments, CLI flags, fixtures and docs.
 6. **No ML in the default path.** The old GGNN experiment was removed (it was trained on synthetic
    JavaScript). The plan for a learned second layer is to train on real labeled cases from the case log.
 7. **Privacy.** Nothing is ever sent automatically. The case log is local, and `vetgate report` only
    prepares an issue for the user to review. Never store or export secrets, so snippets must fail closed.
+   The only network call is the opt-in `deps` focus (OSV.dev: ecosystem, name, version only); it is never part of
+   `all` and never runs in the hooks.
 
 ## Layout
 
@@ -36,11 +40,16 @@ vetgate/cli.py          CLI: targets, --focus, --lang, --diff, --files-from, for
 vetgate/core.py         finding schema (make_finding), severities, suppressions (vetgate-ignore), finalize, diff/file selection, text/compact/SARIF
 vetgate/hook.py         Claude Code PostToolUse hook (`vetgate-hook`): medium+ anywhere, low only on changed lines; silent when clean
 vetgate/baseline.py     baseline mode: hashed fingerprints (path, rule, whitespace-free line, occurrence), filter_new
+vetgate/thresholds.py   default thresholds (single source of truth for packs, repo.py, config.py and the docs)
 vetgate/config.py       .vetgate.toml loader (repo root; --config FILE / --no-config): focus, min_severity, disable, exclude, include_tests, [thresholds], [severity]; CLI flags win
 vetgate/repo.py         repo-level helper checks: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
+vetgate/deps/           manifests.py (NuGet/npm/Composer/PyPI parsers), osv.py (OSV client + cache), __init__.py
+                        (DEPENDENCY_VULNERABLE, focus deps, opt-in network; DEPENDENCY_UNPINNED, security, offline)
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
 hooks/post_edit_gate.py repo-checkout wrapper for the PostToolUse hook
-hooks/pre_commit.py     git pre-commit hook on staged files: blocks medium+, lists low (skip once: --no-verify)
+vetgate/pre_commit.py   `vetgate-pre-commit`: git pre-commit gate on staged files: blocks medium+, lists low
+                        (skip once: --no-verify); VETGATE_NO_NETWORK=1 forced. `.pre-commit-hooks.yaml` = framework hook
+hooks/pre_commit.py     backward-compatible wrapper for repos that call the raw path
 vetgate/feedback.py     local case log (~/.vetgate/findings.jsonl), resolve (fixed/suppressed), dataset export, issue report
 vetgate/languages/__init__.py   registry: LANGUAGE_PACKAGES, for_path() (extension + optional accepts())
 vetgate/languages/csharp/       common.py (parser, TaintAnalyzer, helpers), security.py, security_web.py, security_extra.py,
@@ -48,7 +57,11 @@ vetgate/languages/csharp/       common.py (parser, TaintAnalyzer, helpers), secu
                                 cost.py (PAID_API_UNBOUNDED, SELF_RECURSION), parity.py (CODE_INJECTION, NOSQL_INJ,
                                 SYNC_IO_IN_HANDLER)
 vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML + markup rules
-vetgate/languages/dotnetconfig/ appsettings*.json, web/app.config: HARDCODED_SECRET
+vetgate/languages/config/       language-agnostic config pack (MATCH_BY_NAME): appsettings*.json, *.config, .env*, compose,
+                                Dockerfile, application*.yml/.properties, config/*.json: CONFIG_HARDCODED_SECRET;
+                                docker.py: DOCKER_* rules
+vetgate/envfiles.py             ENV_FILE_NOT_GITIGNORED / ENV_GITIGNORE_GAP (security; CLI full scan, --diff = changed files)
+vetgate/gitignore.py            git_state(): git ls-files / check-ignore, fallback .gitignore parser
 vetgate/languages/nodejs/       common.py (parsers, TaintAnalyzer), security.py, cost.py (PAID_API_UNBOUNDED),
                                 practices.py (incl. SELF_RECURSION), extra.py (baseline parity rules)
 vetgate/languages/php/          .php/.phtml: common.py (parser, TaintAnalyzer), security.py (baseline + Blade {!! !!}),
@@ -57,7 +70,8 @@ vetgate/languages/html/         .html/.htm/.vue/.svelte -> vetgate/markup.py
 fixtures/<lang>/*_fixture.*     regression fixtures (FIXTURE-RULES header + EXPECT markers)
 tests/test_fixtures.py          fixtures, core, feedback/redaction
 tests/test_repo.py              repo-level helper rules
-tests/test_config.py            .vetgate.toml parsing, CLI precedence, exclude, thresholds
+tests/test_config.py            .vetgate.toml parsing, CLI precedence, exclude, thresholds (example toml == defaults)
+tests/test_pre_commit.py        pre-commit entry point, legacy wrapper, hook manifest
 docs/vetgate.example.toml       commented example config
 run_fixtures.py                 fixtures + false-positive targets (from --fp-target, $VETGATE_FP_TARGETS, vetgate.local.json)
 docs/rules/csharp.md, nodejs.md, php.md rule references
@@ -94,10 +108,11 @@ vetgate <repo> --write-baseline [FILE]   record current findings; later runs aut
 vetgate feedback [--export cases.jsonl]
 vetgate report FILE:LINE [--kind false-positive|missed-issue] [--open]
 python -m pytest -q   (or python -m unittest discover -s tests)
-python run_fixtures.py               needs vetgate.local.json (gitignored) with {"fp_targets": [...]}
+python run_fixtures.py               FP targets from --fp-target, $VETGATE_FP_TARGETS (os.pathsep list) or the
+                                     gitignored vetgate.local.json {"fp_targets": [...]}; none = FP step skipped
 ```
 
-On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python.exe`.
+Use a local virtualenv with `pip install -e .` (plus pytest).
 
 ## Release process
 
@@ -111,15 +126,16 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
 
 ## Calibration targets
 
-- A private 1,250-file .NET codebase (path in `vetgate.local.json`, never committed): 0 medium+.
+- A private ~2,800-file .NET codebase (path in `vetgate.local.json`, never committed): 0 medium+.
 - Public repos used for false-positive triage: dotnet/eShop, nopSolutions/nopCommerce, bitwarden/server,
   jellyfin/jellyfin. The remaining medium+ hits there were reviewed and are true positives (e.g. stack trace
   returned in a Bitwarden SSO endpoint, tokens logged in eShop webhooks).
 - Node: TryGhost/Ghost, payload, vercel/commerce (0 medium+), juice-shop (intentional vulns found), cal.com
   (remaining hits reviewed: Math.random API keys, rejectUnauthorized:false, logged tokens).
 - PHP: monicahq/monica (0 medium+), WordPress (5 reviewed medium+, see docs/rules/php.md), DVWA (vulns found).
-- Thresholds: OVERLONG_METHOD 80 lines / 15 branches (own body, nested functions and JSX components excluded),
-  OVERLONG_FILE 500 lines, DUPLICATE_HELPER >= 8 lines and 60 tokens, HELPER_GRAB_BAG > 15 functions.
+- Thresholds (`vetgate/thresholds.py`): OVERLONG_METHOD 80 lines (line count only; own body, nested functions and
+  JSX components excluded), DEEP_NESTING 4 levels, HIGH_COMPLEXITY 15, OVERLONG_FILE 500 lines,
+  DUPLICATE_HELPER >= 8 lines and 60 tokens, HELPER_GRAB_BAG > 15 functions.
 - Scans skip `.claude`, `.worktrees`, `worktrees` only below the scanned directory (agent copies of the repo).
 
 ## Current state (0.5.x)
@@ -133,8 +149,8 @@ On this machine use the ai-lab venv: `C:\Users\Feder\ai-lab\.venv\Scripts\python
   handlers, promises without catch, process.exit, new Buffer, async executors, ASYNC_NO_TRY_CATCH.
 - Markup (HTML/Vue/Svelte/JSX/TSX/Razor): IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI.
 - Repo-level: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB.
-- Hooks: PostToolUse (per edit) and git pre-commit (staged files; installed locally in Project Kryoss as a
-  line in `.git/hooks/pre-commit`, before the team's secret scan).
+- Hooks: PostToolUse (per edit) and git pre-commit (staged files; `vetgate-pre-commit`, the pre-commit framework
+  hook, or the legacy `hooks/pre_commit.py` path that existing repos call from `.git/hooks/pre-commit`).
 - Feedback loop: local case log, fixed/suppressed labels, dataset export, reviewed GitHub reports.
 
 ## Next steps

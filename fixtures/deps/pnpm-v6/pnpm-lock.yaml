@@ -1,0 +1,7 @@
+lockfileVersion: '6.0'
+
+packages:
+
+  /ws@8.13.0:
+    resolution: {integrity: sha512-fake}
+    dev: true

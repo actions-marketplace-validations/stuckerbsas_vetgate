@@ -1,0 +1,20 @@
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      '@babel/traverse':
+        specifier: ^7.22.0
+        version: 7.22.5
+
+packages:
+
+  '@babel/traverse@7.22.5':
+    resolution: {integrity: sha512-fake}
+
+  ws@8.13.0(bufferutil@4.0.8):
+    resolution: {integrity: sha512-fake}
+
+snapshots:
+
+  '@babel/traverse@7.22.5': {}

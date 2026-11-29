@@ -75,13 +75,22 @@ def log_findings(findings: list[dict]) -> None:
         pass
 
 
+def _is_config_file(path: Path) -> bool:
+    """Config / env / container files hold secrets by nature: never keep a snippet of them (fail closed)."""
+    try:
+        from .languages import config
+        return config.accepts(path) or path.name.lower().startswith(".env")
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _window(path: Path, line: int, rule: str, context: int = 6) -> str:
     """Code around the finding, kept locally so the case survives later edits of the file.
 
     Never stored for secret-related rules or config files, and every window is passed through redact()
     so credentials in surrounding lines do not end up in the log or an exported dataset.
     """
-    if rule in NO_SNIPPET_RULES or path.suffix.lower() in {".json", ".config"}:
+    if rule in NO_SNIPPET_RULES or path.suffix.lower() in NO_SNIPPET_SUFFIXES or _is_config_file(path):
         return ""
     try:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -104,7 +113,10 @@ def _window(path: Path, line: int, rule: str, context: int = 6) -> str:
     return "\n".join(kept)
 
 
-NO_SNIPPET_RULES = {"HARDCODED_SECRET", "LOG_SENSITIVE_DATA", "TEST_STUB_LEAK"}
+NO_SNIPPET_RULES = {"HARDCODED_SECRET", "LOG_SENSITIVE_DATA", "TEST_STUB_LEAK", "CONFIG_HARDCODED_SECRET",
+                    "ENV_FILE_NOT_GITIGNORED", "ENV_GITIGNORE_GAP"}
+NO_SNIPPET_SUFFIXES = {".json", ".config", ".env", ".yml", ".yaml", ".properties", ".local", ".pem", ".key",
+                       ".pfx", ".p12", ""}
 _REDACT_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{35}"),
     re.compile(r"gh[pousr]_[0-9A-Za-z]{36}"),

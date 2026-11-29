@@ -18,6 +18,12 @@ inputs:
     description: Comma list of focuses (security, debug, quality, practices, performance).
     required: false
     default: security
+  deps:
+    description: >
+      "true" adds the deps focus (vulnerable dependencies via OSV.dev; the only check that uses the network).
+      Only ecosystem, package name and version are sent.
+    required: false
+    default: "false"
   min-severity:
     description: Lowest severity to report (low, medium, high). Empty = vetgate default.
     required: false
@@ -76,12 +82,15 @@ runs:
       env:
         IN_PATH: ${{ inputs.path }}
         IN_FOCUS: ${{ inputs.focus }}
+        IN_DEPS: ${{ inputs.deps }}
         IN_MIN_SEV: ${{ inputs.min-severity }}
         IN_DIFF: ${{ inputs.diff }}
         IN_SARIF: ${{ inputs.sarif-file }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
-        args=(--focus "$IN_FOCUS" --format sarif --no-fail)
+        focus="$IN_FOCUS"
+        if [ "$IN_DEPS" = "true" ]; then focus="$focus,deps"; fi
+        args=(--focus "$focus" --format sarif --no-fail)
         [ -n "$IN_MIN_SEV" ] && args+=(--min-severity "$IN_MIN_SEV")
         ref="$IN_DIFF"
         if [ -z "$ref" ] && [ -n "$PR_BASE_SHA" ]; then

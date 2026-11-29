@@ -13,9 +13,9 @@ from pathlib import Path
 
 from .core import make_finding
 
-MIN_DUP_LINES = 8
-MIN_DUP_TOKENS = 60
-GRAB_BAG_MAX = 15
+from .thresholds import DEFAULTS, MIN_DUP_LINES, MIN_DUP_TOKENS  # noqa: F401
+
+GRAB_BAG_MAX = DEFAULTS["grab_bag_max"]
 HELPER_FILE_RE = re.compile(r"(?i)util(?:s|ities)?|helpers?|^(?:common|misc|tools)$")
 FN_TYPES = {
     "nodejs": {"function_declaration", "method_definition", "arrow_function", "function_expression"},

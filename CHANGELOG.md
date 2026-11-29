@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.8.0
+- Dependency checks for NuGet, npm, Composer and PyPI (csproj / Directory.Packages.props / packages.lock.json /
+  packages.config, package-lock v1-v3 / yarn.lock / pnpm-lock.yaml / package.json, composer.lock / composer.json,
+  requirements*.txt / pyproject.toml / poetry.lock / uv.lock). See docs/rules/deps.md.
+  - `DEPENDENCY_VULNERABLE` (new opt-in `deps` focus, `vetgate deps`, `--offline`): known advisories from OSV.dev,
+    severity from the GHSA label, dev-only one level lower, lowest fixed version, deduped across lockfiles.
+    The only network check: not in `security` or `all`, never in the post-edit or pre-commit hooks
+    (`VETGATE_NO_NETWORK=1` hard switch). Sends only ecosystem, name and version; 24 h cache; network errors
+    become notes, never failures.
+  - `[deps]` in `.vetgate.toml`: `private_packages` globs (never sent, never reported) and `ignore_advisories`
+    (ids or aliases, optional `until = "YYYY-MM-DD"` expiry). npm scopes on private registries in `.npmrc` /
+    `.yarnrc.yml` are skipped automatically.
+  - GitHub Action: opt-in `deps: "true"` input adds the deps focus.
+  - `DEPENDENCY_UNPINNED` (security, low, offline): `*` / `latest` / open `>=` versions without a lockfile,
+    requirements without `==`, NuGet floating versions.
+- New language-agnostic `config` pack (one engine for every stack): `CONFIG_HARDCODED_SECRET` in `appsettings*.json`,
+  `web.config`, `*.config`, `.env*`, `docker-compose*.yml`, `Dockerfile` ENV/ARG, `application*.yml/.properties`,
+  `local.settings.json`, `secrets.json` and `config/*.json|yml`. High for known token formats and private keys,
+  medium for literal passwords / secrets / tokens, low for localhost dev defaults, publishable client keys and
+  files git ignores. `.env.example` / `.sample` / `.template` report only known token formats.
+- Breaking: the `dotnetconfig` pack is gone (`--lang dotnetconfig` is an alias of `config`). Secrets in
+  appsettings / web.config are now `CONFIG_HARDCODED_SECRET` instead of `HARDCODED_SECRET`, medium instead of high
+  for plain literals, and a real secret in `*.Development.json` is no longer low (only localhost / dev defaults are).
+  Re-record baselines and update `--disable` / `vetgate-ignore` entries that named `HARDCODED_SECRET` for config files.
+- Docker / compose rules (security): `DOCKER_RUNS_AS_ROOT`, `DOCKER_CURL_PIPE_SH`, `DOCKER_PRIVILEGED`,
+  `DOCKER_DB_PORT_EXPOSED` (medium), `DOCKER_IMAGE_LATEST`, `DOCKER_ADD_REMOTE_URL` (low).
+- Env / secret files in git: `ENV_FILE_NOT_GITIGNORED` (`.env`, `.env.local`, `local.settings.json`, `*.pfx`,
+  `id_rsa`... not ignored or committed; high when they hold secrets) and `ENV_GITIGNORE_GAP` (low). Uses
+  `git ls-files` / `git check-ignore`, or parses `.gitignore` files outside a repo. Full scans check every file,
+  `--diff` and the pre-commit hook only the changed ones.
+- Packs can route by file name (`MATCH_BY_NAME`), for files without a useful extension (`.env.local`, `Dockerfile`).
+- Behaviour change: `DEEP_NESTING` and `HIGH_COMPLEXITY` moved from `--focus performance` to `--focus quality`
+  (C#, Node/TS, PHP; still low; module `<lang>-quality`). `performance` keeps `NESTED_LOOP_SAME_COLLECTION`,
+  `QUERY_IN_LOOP`, `LOOP_INVARIANT_WORK`, `LINEAR_LOOKUP_IN_LOOP`. Rule ids are unchanged, so baselines still match;
+  a quality-only run now reports these two rules (re-record a quality-only baseline if needed).
+- Behaviour change: `OVERLONG_METHOD` checks only the line count (`overlong_method_lines`, 80); branch density is
+  `HIGH_COMPLEXITY`'s job. Methods flagged only for branches no longer report `OVERLONG_METHOD` (their baseline
+  entries simply stop matching). `[thresholds] overlong_method_branches` is deprecated: warned and ignored.
+- Default thresholds live in one module, `vetgate/thresholds.py`, read by every pack, `repo.py` and `config.py`
+  (`overlong_method_lines` 80, `overlong_file_lines` 500, `max_nesting_depth` 4, `max_cyclomatic_complexity` 15,
+  `grab_bag_max` 15). Docs fixed (`csharp.md` said 120 lines / 25 branches). Fix: the PHP pack ignored
+  `[thresholds]` for `OVERLONG_METHOD` / `OVERLONG_FILE`.
+- PHP taint: a superglobal read (`$_GET['id']`) passed to a validator (`is_numeric`, `ctype_*`, `in_array`,
+  `preg_match`, `filter_var`...) is cleared only in the same function / method / closure (top-level code is its
+  own scope), after the validator in source order, inside the validator's block. Before, the file-wide set only
+  affected the NoSQL filter-field check; the other sinks still saw the read as tainted through `$_GET` itself.
+  Now guarded reads in the same scope are quiet for every sink, and validation elsewhere never hides a read.
+- Pre-commit: logic moved into the package (`vetgate/pre_commit.py`, console script `vetgate-pre-commit`), a
+  `.pre-commit-hooks.yaml` hook (`id: vetgate`) for the pre-commit framework; `hooks/pre_commit.py` stays as a
+  thin wrapper for existing repos. Still forces `VETGATE_NO_NETWORK=1`.
+- Docs: Node `HARDCODED_SECRET`, `CORS_PERMISSIVE`, `JWT_VALIDATION_DISABLED`, `CERT_VALIDATION_DISABLED` are
+  documented as high (the code already reported high, like C# and PHP; new parity test). README: SQL / DB
+  migrations, config and dependencies in the stack table, honest dependency list, valid Action YAML, pre-commit
+  framework snippet. Private codebase names removed from docs and comments.
+- `run_fixtures.py`: false-positive targets only from `--fp-target`, `$VETGATE_FP_TARGETS` or the gitignored
+  `vetgate.local.json`; prints a message when none is configured or a path is missing, and skips the step.
+
 ## 0.7.0
 - DB pack (`.sql`, PostgreSQL + T-SQL): RLS missing on tenant tables (medium, blocks), excessive grants,
   plaintext secret columns, missing primary key, FK without index, nullable key columns, repeated / list columns.

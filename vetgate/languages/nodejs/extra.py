@@ -7,6 +7,7 @@ quality:  ASYNC_NO_TRY_CATCH, OVERLONG_METHOD
 import re
 
 from ..csharp.debug import STUB_NAME_RE, STUB_VALUE_RE
+from ...thresholds import get as threshold
 from .common import (FUNCTION_LIKE, STRING_NODES, TaintAnalyzer, callee, call_args, iter_nodes, line_of,
                      literal_text, make_finding, node_text, object_props)
 
@@ -16,10 +17,6 @@ AUTH_HINT_RE = re.compile(r"(?i)auth|passport|session|jwt|guard|protect|requireU
                           r"verifyToken|clerk|nextauth|getServerSession|currentUser|apiKey|requireAdmin|permission")
 ASYNC_SAFE_RE = re.compile(r"express-async-errors|asyncHandler|catchAsync|wrapAsync|asyncWrap|"
                            r"fastify|@nestjs|hono|koa|next/server|express@5|\"express\":\s*\"\^?5")
-OVERLONG_LINES = 80
-OVERLONG_BRANCHES = 15
-BRANCH_TYPES = {"if_statement", "for_statement", "for_in_statement", "while_statement", "do_statement",
-                "switch_case", "catch_clause", "ternary_expression"}
 
 
 def _f(rule, node, sev, module, **kw):
@@ -78,9 +75,7 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
 
 
 def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | None = None) -> list[dict]:
-    th = thresholds or {}
-    max_lines = th.get("overlong_method_lines", OVERLONG_LINES)
-    max_branches = th.get("overlong_method_branches", OVERLONG_BRANCHES)
+    max_lines = threshold(thresholds, "overlong_method_lines")
     code = src.decode("utf-8", errors="ignore")
     out = []
     async_safe = bool(ASYNC_SAFE_RE.search(code))
@@ -105,7 +100,7 @@ def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | N
             continue
         # Own size only: nested functions (callbacks, components, module wrappers) are measured on their own.
         lines = n.end_point[0] - n.start_point[0] + 1
-        branches, jsx, stack = 0, False, list(body.children)
+        jsx, stack = False, list(body.children)
         while stack:
             c = stack.pop()
             if c.type in FUNCTION_LIKE or c.type in {"class_declaration", "class"}:
@@ -114,11 +109,10 @@ def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | N
             if c.type in {"jsx_element", "jsx_self_closing_element"}:
                 jsx = True
                 continue
-            branches += c.type in BRANCH_TYPES
             stack.extend(c.children)
-        if not jsx and (lines > max_lines or branches > max_branches):
-            out.append(_f("OVERLONG_METHOD", n, "low", "nodejs-quality", source=f"function of {lines} lines, {branches} branches",
-                          guard=f"exceeds {max_lines} lines or {max_branches} branch points",
+        if not jsx and lines > max_lines:  # branch density is HIGH_COMPLEXITY (perf.py)
+            out.append(_f("OVERLONG_METHOD", n, "low", "nodejs-quality", source=f"function of {lines} lines",
+                          guard=f"exceeds {max_lines} lines",
                           sink="maintainability", reason="Long functions hide bugs; split by responsibility."))
         # async Express handler with await and no try/catch: a rejection never reaches the error middleware (Express 4)
         p = n.parent

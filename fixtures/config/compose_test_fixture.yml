@@ -1,0 +1,25 @@
+# FIXTURE-RULES: CONFIG_HARDCODED_SECRET
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres  # EXPECT: CONFIG_HARDCODED_SECRET
+      POSTGRES_USER: app
+  api:
+    image: app/api:latest
+    environment:
+      - ConnectionStrings__Main=Server=sql.prod.internal;Database=app;User Id=app;Password=K9#vLq2!mZ7w;  # EXPECT: CONFIG_HARDCODED_SECRET
+      - JWT__SIGNINGKEY=4f8a2c9e1b7d3f6a0c5e  # EXPECT: CONFIG_HARDCODED_SECRET
+      - API_KEY=${API_KEY:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD}
+      - STORAGE=UseDevelopmentStorage=true
+  worker:
+    environment:
+      REDIS_PASSWORD: "Xt7#pR2qLm9v"  # EXPECT: CONFIG_HARDCODED_SECRET
+      SECRET_KEY_FILE: /run/secrets/key
+      ACCESS_TOKEN: ""
+    secrets:
+      - db_password
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt

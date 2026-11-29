@@ -16,7 +16,7 @@ SECRET_WEAK = {"secret", "token", "api_key", "apikey", "private_key", "client_se
 PROTECTED_TOKENS = {"hash", "hashed", "digest", "encrypted", "enc", "cipher", "ciphertext", "salt", "protected",
                     "sealed", "masked", "fingerprint", "last4", "hmac", "kv", "vault", "ref"}
 NON_SECRET_PREFIX = {"delta", "continuation", "page", "paging", "next", "sync", "skip", "cursor", "change", "resume",
-                     "csrf", "push", "device", "registration"}
+                     "csrf", "push", "device", "registration", "challenge"}
 PLAIN_SUFFIX = {"value", "plain", "plaintext", "raw", "clear", "text"}
 PROTECT_COMMENT = re.compile(r"(?i)hash|bcrypt|argon|scrypt|pbkdf|encrypt|cipher|dpapi|protected|key\s*vault|sha-?\d+")
 CREATED_RE = re.compile(r"^(?:created|inserted)(?:_?(?:at|on|date|utc|time))?$")
@@ -73,7 +73,9 @@ def _protected_elsewhere(model, table: str, col: str) -> bool:
     c = re.escape(col)
     pats = [rf"(?is)\b{c}\b[^;]{{0,40}}\bLIKE\s+'(?:ENC|enc|v\d|\$2[aby]?\$|\$argon)",
             rf"(?i)\b\w*{c}\w*_(?:envelope|encrypted|enc)\b",
-            rf"(?is)\bCOMMENT\s+ON\s+COLUMN\s+(?:\w+\.)*{c}\s+IS\s+'[^']*(?:encrypt|hash|cipher|envelope)"]
+            rf"(?is)\bCOMMENT\s+ON\s+COLUMN\s+(?:\w+\.)*{c}\s+IS\s+'[^']*(?:encrypt|hash|cipher|envelope)",
+            # COMMENT ON TABLE that documents the column: "owner_token = salted SHA-256 ..."
+            rf"(?is)\bCOMMENT\s+ON\s+TABLE\s+[^;]*?\b{c}\b\s*(?:=|is|:)[^;.]{{0,80}}(?:hash|sha-?\d|encrypt|hmac|bcrypt|argon)"]
     return any(re.search(p, text) for text in model.comments.values() if col in text for p in pats)
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 from vetgate import config
 from vetgate.cli import build_parser, run
 
-LONG_JS = "function big(a) {\n" + "".join(f"  if (a === {i}) return {i};\n" for i in range(20)) + "  return 0;\n}\nbig(1);\n"
+LONG_JS = "function big(a) {\n" + "".join(f"  a = a + {i};\n" for i in range(90)) + "  return a;\n}\nbig(1);\n"
 
 
 def _write(tmp_path: Path, toml: str) -> None:
@@ -31,11 +31,36 @@ def test_parse_warns_on_unknown_keys(capsys):
 
 
 def test_config_applies_focus_exclude_and_thresholds(tmp_path):
-    _write(tmp_path, 'focus = ["quality"]\nexclude = ["legacy/**"]\n[thresholds]\noverlong_method_branches = 50\n')
+    _write(tmp_path, 'focus = ["quality"]\nexclude = ["legacy/**"]\n[thresholds]\noverlong_method_lines = 200\n')
     rules, report = _rules(tmp_path)
     assert report["focus"] == ["quality"]
     assert not any(name == "old.js" for name, _, _ in rules)
     assert not any(rule == "OVERLONG_METHOD" for _, rule, _ in rules)
+
+
+def test_deprecated_branch_threshold_warns(capsys):
+    cfg = config.parse({"thresholds": {"overlong_method_branches": 15, "max_cyclomatic_complexity": 20}})
+    assert "deprecated" in capsys.readouterr().err
+    assert cfg == {"thresholds": {"max_cyclomatic_complexity": 20}}
+
+
+def test_php_pack_honours_thresholds():
+    from vetgate import languages
+    php = languages.get("php")
+    src = ("<?php\nfunction big($a) {\n" + "".join(f"    $a = $a + {i};\n" for i in range(30)) + "    return $a;\n}\n").encode()
+
+    def rules(th):
+        return {f["rule"] for f in php.analyze(Path("a.php"), src, ["quality"], {"thresholds": th})[0]}
+    assert not {"OVERLONG_METHOD", "OVERLONG_FILE"} & rules({})
+    assert {"OVERLONG_METHOD", "OVERLONG_FILE"} <= rules({"overlong_method_lines": 20, "overlong_file_lines": 20})
+
+
+def test_thresholds_single_source_of_truth():
+    from vetgate import thresholds
+    root = Path(__file__).resolve().parents[1]
+    example = config.load(root / "docs" / "vetgate.example.toml")
+    assert example["thresholds"] == thresholds.DEFAULTS
+    assert set(config.THRESHOLDS) == set(thresholds.DEFAULTS)
 
 
 def test_cli_flags_override_config(tmp_path):

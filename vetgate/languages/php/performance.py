@@ -28,6 +28,7 @@ LOOP_TYPES = {"for_statement", "foreach_statement", "while_statement", "do_state
 
 class PhpSpec(Spec):
     MODULE = "php-performance"
+    QUALITY_MODULE = "php-quality"
     FUNCS = FUNCTION_LIKE
     ANON_FUNCS = {"anonymous_function", "arrow_function", "anonymous_function_creation_expression"}
     UNIT_PARENTS = {"assignment_expression"}
@@ -165,5 +166,6 @@ class PhpSpec(Spec):
 SPEC = PhpSpec()
 
 
-def analyze(root, src: bytes, thresholds: dict | None = None) -> list[dict]:
-    return perf_analyze(SPEC, root, src, thresholds)
+def analyze(root, src: bytes, thresholds: dict | None = None, focuses=("quality", "performance")) -> list[dict]:
+    """DEEP_NESTING / HIGH_COMPLEXITY for "quality", the loop rules for "performance"."""
+    return perf_analyze(SPEC, root, src, thresholds, focuses)

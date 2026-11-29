@@ -46,9 +46,9 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         if "quality" in focuses:
             from ...core import overlong_file
             findings += overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines"))
-    if "performance" in focuses:
+    if {"quality", "performance"} & set(focuses):  # structure rules (quality) + loop rules (performance)
         from . import performance
-        findings += performance.analyze(root, source, options.get("thresholds"))
+        findings += performance.analyze(root, source, options.get("thresholds"), focuses)
     if path.suffix.lower() in {".jsx", ".tsx"}:
         from ...markup import analyze as markup_analyze
         findings += markup_analyze(source.decode("utf-8", errors="ignore"), focuses, NAME)

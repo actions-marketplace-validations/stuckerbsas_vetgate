@@ -47,7 +47,14 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 |---|---|
 | `ASYNC_NO_TRY_CATCH` | async methods without a local try/catch or explicit throw |
 | `EMPTY_CATCH_BLOCK` | `catch { }` with no statement and no explaining comment |
-| `OVERLONG_METHOD` | > 120 lines or > 25 branch points |
+| `OVERLONG_METHOD` | body over `overlong_method_lines` (80) lines; line count only |
+| `OVERLONG_FILE` | file over `overlong_file_lines` (500) lines |
+| `SELF_RECURSION` | a method that calls itself |
+| `DEEP_NESTING` | control flow nested deeper than `max_nesting_depth` (4) in one method ([performance.md](performance.md)) |
+| `HIGH_COMPLEXITY` | cyclomatic complexity above `max_cyclomatic_complexity` (15) in one method |
+
+Defaults: `vetgate/thresholds.py`, override in `.vetgate.toml` `[thresholds]`. The loop rules (`QUERY_IN_LOOP`,
+`LINEAR_LOOKUP_IN_LOOP`, ...) are `--focus performance`: [performance.md](performance.md).
 
 ## Focus: practices (low)
 
@@ -76,7 +83,7 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 
 | Rule | Sev | Flags | Does not flag |
 |---|---|---|---|
-| `HARDCODED_SECRET` | high / low | connection-string passwords, `AccountKey`/`SharedAccessKey`, provider tokens (GitHub, AWS, Stripe, Slack, OpenAI-style, Google), values of password/secret/api-key/signing-key settings | empty values, `<placeholders>`, `${ENV}`, `#{token}#`, Key Vault references; `*.Development.json` and local databases are low |
+| `CONFIG_HARDCODED_SECRET` | high / medium / low | moved to the language-agnostic config pack: see [config.md](config.md) | |
 
 ## Known limits
 

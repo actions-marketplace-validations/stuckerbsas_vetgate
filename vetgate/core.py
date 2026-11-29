@@ -11,6 +11,14 @@ IGNORED_DIRS = {"bin", "obj", ".git", "node_modules", "Migrations", "TestResults
 # Agent worktrees / scratch copies duplicate the repo. Skipped only below a directory being scanned
 # (relative path), never for a file named explicitly, staged, or edited by the agent.
 AGENT_COPY_DIRS = {".claude", ".worktrees", "worktrees"}
+# Scratch / build copies by name (`.fix-wt`, `wt-foo`, `bin_old2`): same treatment. `publish/` is skipped for
+# code (built from the source already scanned) but kept for config / env files: that folder is what reaches the server.
+AGENT_COPY_RE = re.compile(r"(?i)^(?:\.?[\w.-]*-wt|wt-[\w.-]+|bin_[\w.-]+)$")
+PUBLISH_DIRS = {"publish"}
+
+
+def is_copy_dir(part: str, config_file: bool = False) -> bool:
+    return part in AGENT_COPY_DIRS or bool(AGENT_COPY_RE.match(part)) or (not config_file and part in PUBLISH_DIRS)
 WHY_FIELDS = ("source", "guard", "sink", "reason")
 
 
@@ -57,12 +65,10 @@ def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
     return out
 
 
-OVERLONG_FILE_LINES = 500
-
-
 def overlong_file(source: bytes, language: str, limit: int | None = None) -> list[dict]:
-    """OVERLONG_FILE (quality, low): a source file over `limit` (default OVERLONG_FILE_LINES) lines."""
-    limit = limit or OVERLONG_FILE_LINES
+    """OVERLONG_FILE (quality, low): a source file over `limit` (default: thresholds.DEFAULTS) lines."""
+    from .thresholds import DEFAULTS
+    limit = limit or DEFAULTS["overlong_file_lines"]
     n = source.count(b"\n") + 1
     if n <= limit:
         return []
@@ -133,14 +139,19 @@ def _skip_dirs(f: Path) -> set:
     return skip - {"Migrations"} if f.suffix.lower() == ".sql" else skip
 
 
-def expand_targets(targets: list[Path], extensions: set[str]) -> list[Path]:
+def expand_targets(targets: list[Path], extensions: set[str], accept=None) -> list[Path]:
+    """Files below the targets with one of `extensions`, or for which `accept(path)` is true (name-based packs)."""
     files = []
     for t in targets:
         if t.is_file():
             files.append(t)
         elif t.is_dir():
-            files.extend(f for f in t.rglob("*") if f.suffix.lower() in extensions and
-                         not any(part in _skip_dirs(f) for part in f.relative_to(t).parts[:-1]))
+            for f in t.rglob("*"):
+                by_ext = f.suffix.lower() in extensions
+                by_name = not by_ext and bool(accept and accept(f))
+                parts = f.relative_to(t).parts[:-1]
+                if (by_ext or by_name) and not any(p in _skip_dirs(f) or is_copy_dir(p, by_name) for p in parts):
+                    files.append(f)
         else:
             raise FileNotFoundError(f"Target not found: {t}")
     return files

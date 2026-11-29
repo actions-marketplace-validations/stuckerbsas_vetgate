@@ -1,11 +1,14 @@
-"""Performance focus engine (report-only, low severity), shared by the C#, Node and PHP packs.
+"""Function-structure and loop engine (report-only, low severity), shared by the C#, Node and PHP packs.
 
 One tree walk per file tracks the enclosing function ("unit"), the control-flow nesting depth and the stack of
 loops (statement loops plus iteration callbacks such as forEach / ForEach / array_map). Each language supplies a
 `Spec` subclass with its node types and API knowledge. Rules (same id in every language):
 
-  DEEP_NESTING                 if/for/while/switch/try nesting deeper than max_nesting_depth (4) in a function
-  HIGH_COMPLEXITY              cyclomatic complexity above max_cyclomatic_complexity (15) in a function
+focus quality (structure metrics; thresholds in vetgate/thresholds.py):
+  DEEP_NESTING                 if/for/while/switch/try nesting deeper than max_nesting_depth in a function
+  HIGH_COMPLEXITY              cyclomatic complexity above max_cyclomatic_complexity in a function
+
+focus performance:
   NESTED_LOOP_SAME_COLLECTION  a loop inside a loop over the same collection (O(n^2))
   QUERY_IN_LOOP                DB / ORM / HTTP call inside a loop over a collection (N+1)
   LOOP_INVARIANT_WORK          work redone every iteration that can be hoisted (string += in C#, regex built
@@ -18,12 +21,12 @@ import re
 from dataclasses import dataclass, field
 
 from .core import make_finding
+from .thresholds import get as threshold
 
-MAX_NESTING = 4
-MAX_COMPLEXITY = 15
 LOGIC_OPS = {"&&", "||", "??", "and", "or"}
-RULES = ("DEEP_NESTING", "HIGH_COMPLEXITY", "NESTED_LOOP_SAME_COLLECTION", "QUERY_IN_LOOP",
-         "LOOP_INVARIANT_WORK", "LINEAR_LOOKUP_IN_LOOP")
+QUALITY_RULES = ("DEEP_NESTING", "HIGH_COMPLEXITY")
+PERFORMANCE_RULES = ("NESTED_LOOP_SAME_COLLECTION", "QUERY_IN_LOOP", "LOOP_INVARIANT_WORK", "LINEAR_LOOKUP_IN_LOOP")
+RULES = QUALITY_RULES + PERFORMANCE_RULES
 WS_RE = re.compile(r"\s+")
 BATCH_RE = re.compile(r"(?i)\.Chunk\(|array_chunk\(|\b\w*batch(?:es)?\b|\b\w*chunks?\b|\bpages?\b")  # batch loops already amortize the round-trip
 BLOCK_BODIES = {"block", "statement_block", "compound_statement"}
@@ -91,7 +94,8 @@ class Unit:
 
 
 class Spec:
-    MODULE = "?"
+    MODULE = "?"                      # performance findings
+    QUALITY_MODULE = "?"              # DEEP_NESTING / HIGH_COMPLEXITY findings
     FUNCS: set = set()
     ANON_FUNCS: set = set()
     UNIT_PARENTS: set = set()         # an anonymous function under one of these is its own unit
@@ -137,14 +141,21 @@ class Spec:
 def _finding(spec: Spec, rule: str, node, confidence: float, source: str, guard: str, sink: str, reason: str):
     f = make_finding(rule, node.start_point[0] + 1, severity="low", confidence=confidence,
                      source=source, guard=guard, sink=sink, reason=reason)
-    f["module"] = spec.MODULE
+    f["module"] = spec.QUALITY_MODULE if rule in QUALITY_RULES else spec.MODULE
     return f
 
 
-def analyze(spec: Spec, root, src: bytes, thresholds: dict | None = None) -> list[dict]:
-    th = thresholds or {}
-    max_depth = th.get("max_nesting_depth", MAX_NESTING)
-    max_cc = th.get("max_cyclomatic_complexity", MAX_COMPLEXITY)
+def analyze(spec: Spec, root, src: bytes, thresholds: dict | None = None,
+            focuses=("quality", "performance")) -> list[dict]:
+    """Structure rules when "quality" is in `focuses`, loop rules when "performance" is."""
+    max_depth = threshold(thresholds, "max_nesting_depth")
+    max_cc = threshold(thresholds, "max_cyclomatic_complexity")
+    out = _walk(spec, root, src, max_depth, max_cc)
+    keep = (set(QUALITY_RULES) if "quality" in focuses else set()) |         (set(PERFORMANCE_RULES) if "performance" in focuses else set())
+    return [f for f in out if f["rule"] in keep]
+
+
+def _walk(spec: Spec, root, src: bytes, max_depth: int, max_cc: int) -> list[dict]:
     ctx = spec.prepare(root, src)
     out: list[dict] = []
     units: list[Unit] = []

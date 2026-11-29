@@ -4,8 +4,10 @@ Layout: fixtures/<language>/*_fixture.<ext>. Each fixture declares the rules it 
 `FIXTURE-RULES: A, B` comment and marks every expected finding with `EXPECT: RULE` on the finding's line.
 For owned rules the reported (line, rule) set must match the markers exactly.
 
-False-positive targets (--fp-target, repeatable) are scanned with the default gate
-(focus security, min-severity medium) and must produce 0 findings.
+False-positive targets are real codebases scanned with the default gate (focus security, min-severity medium);
+they must produce 0 findings. Sources, combined: --fp-target (repeatable; replaces the others), $VETGATE_FP_TARGETS
+(os.pathsep-separated) and the untracked, gitignored vetgate.local.json ({"fp_targets": ["/path/to/codebase"]}).
+With none configured the step is skipped with a message.
 
 Exit code 0 = all green, 1 = any regression.
 """
@@ -27,10 +29,12 @@ LOCAL_CONFIG = HERE / "vetgate.local.json"  # gitignored: {"fp_targets": ["C:/pa
 
 
 def default_fp_targets() -> list[Path]:
-    targets = [Path(t) for t in os.environ.get("VETGATE_FP_TARGETS", "").split(os.pathsep) if t]
+    targets = [Path(t) for t in os.environ.get("VETGATE_FP_TARGETS", "").split(os.pathsep) if t.strip()]
     if LOCAL_CONFIG.exists():
         targets += [Path(t) for t in json.loads(LOCAL_CONFIG.read_text(encoding="utf-8")).get("fp_targets", [])]
-    return [t for t in targets if t.exists()]
+    return targets
+
+
 ALL_OPTIONS = {"include_dapper": True}
 
 
@@ -101,13 +105,26 @@ def main() -> int:
     for name in names:
         lang = languages.get(name)
         for fx in sorted((Path(args.fixtures) / name).glob("*_fixture.*")):
-            if fx.suffix.lower() in lang.EXTENSIONS:  # fixtures may not match accepts() name filters
+            if fx.suffix.lower() in lang.EXTENSIONS or getattr(lang, "MATCH_BY_NAME", False):
+                # fixtures may not match accepts() name filters
                 errors += check_fixture(fx, lang)
+    if not args.lang:  # manifests / lockfiles, offline mock OSV (never the network)
+        import tempfile
+        from vetgate.deps.testing import check_fixtures as check_deps
+        with tempfile.TemporaryDirectory() as cache:
+            errors += check_deps(Path(args.fixtures) / "deps", Path(cache))
 
     if not args.skip_fp:
         targets = [Path(t) for t in args.fp_target] if args.fp_target else default_fp_targets()
+        missing = [t for t in targets if not t.exists()]
+        targets = [t for t in targets if t.exists()]
+        for t in missing:
+            print(f"False-positive target not found, skipped: {t}")
         if targets:
             print("False-positive targets (security, min-severity medium):")
+        else:
+            print("False-positive step skipped: no existing target configured (--fp-target, $VETGATE_FP_TARGETS "
+                  "or vetgate.local.json with {\"fp_targets\": [...]}).")
         for t in targets:
             errors += check_fp_target(t)
 

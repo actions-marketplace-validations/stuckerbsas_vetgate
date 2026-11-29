@@ -1,0 +1,8 @@
+# Hook for the pre-commit framework (https://pre-commit.com). The hook lists the staged files itself.
+- id: vetgate
+  name: vetgate (security / quality gate on staged files)
+  description: Blocks the commit on medium+ findings and lists low ones. Offline only (never runs the deps focus).
+  entry: vetgate-pre-commit
+  language: python
+  pass_filenames: false
+  require_serial: true

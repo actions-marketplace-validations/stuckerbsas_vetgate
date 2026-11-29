@@ -87,6 +87,22 @@ def _key(p: Path):
     return str(p)  # one process = one scan; files are not expected to change mid-run
 
 
+CREATED_RE = re.compile(r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:[\w\[\]\"`]+\.)*[\w\[\]\"`]+)")
+
+
+def _created(texts) -> set:
+    from .parser import norm_name
+    return {norm_name(m.group(1)).split(".")[-1] for t in texts for m in CREATED_RE.finditer(t)}
+
+
+def _superseded(mine: list, others: list) -> bool:
+    """A legacy tree in another dialect (e.g. old T-SQL migrations next to their PostgreSQL port): most of its
+    tables are re-created in the other dialect, which has more tables. Findings there are duplicates of a schema
+    that is not applied any more, so the file is skipped."""
+    a, b = _created(mine), _created(others)
+    return len(a) >= 5 and len(a & b) >= 0.6 * len(a) and len(b) > len(a)
+
+
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
     if len(source) > MAX_BYTES:
         return [], False
@@ -120,9 +136,13 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
             known = [d for _, _, d in files if d]
             mine = max(set(known), key=known.count) if known else None
         group = [(p, t) for p, t, d in files if d == mine or d is None or p == me]
+        others = [t for p, t, d in files if d and d != mine and p != me]
         if len(_cache) > 64:
             _cache.clear()
-        by_file = group_by_file(evaluate(build(group, mine), focuses))
+        if mine and others and _superseded([t for _, t in group], others):
+            by_file = {}
+        else:
+            by_file = group_by_file(evaluate(build(group, mine), focuses))
         if on_disk:
             _cache[ckey] = by_file
     out = [dict(f) for f in by_file.get(me, [])]

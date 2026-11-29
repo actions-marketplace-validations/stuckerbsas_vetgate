@@ -1,0 +1,6 @@
+[project]
+name = "uv-app"
+dependencies = ["Jinja2>=3"]
+
+[dependency-groups]
+dev = ["pytest>=6"]

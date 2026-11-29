@@ -1,0 +1,16 @@
+// FIXTURE-RULES: CONFIG_HARDCODED_SECRET
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "Storage2": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=bXlTdXBlclNlY3JldEtleUZvclN0b3JhZ2U=;", // EXPECT: CONFIG_HARDCODED_SECRET
+    "SqlConnection": "Server=tcp:prod.database.windows.net;Database=app;User ID=app;Password=Vb4!kQ9zTm2x;", // EXPECT: CONFIG_HARDCODED_SECRET
+    "LocalSql": "Server=localhost;Database=app;User Id=sa;Password=LocalDev123!;", // EXPECT: CONFIG_HARDCODED_SECRET
+    "ServiceToken": "@Microsoft.KeyVault(SecretUri=https://kv.vault.azure.net/secrets/token)",
+    "ApiKey": "",
+    "SupabaseAnonKey": "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.c2lnbmF0dXJlLW5vdC1yZWFs", // EXPECT: CONFIG_HARDCODED_SECRET
+    "PrivateKey": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n-----END PRIVATE KEY-----", // EXPECT: CONFIG_HARDCODED_SECRET
+    "PemHeaderOnly": "-----BEGIN PRIVATE KEY-----",
+    "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated"
+  }
+}

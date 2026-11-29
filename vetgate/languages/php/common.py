@@ -9,6 +9,10 @@ Taint model (single file, per function / method / closure, plus the top-level sc
 - Killed by casts to int/float/bool, intval/floatval/htmlspecialchars/escapeshellarg/basename/json_encode...,
   functions named sanitize/escape/validate/clean/quote, and variables validated anywhere in the function with
   in_array/is_numeric/ctype_*/preg_match/filter_var/array_key_exists.
+- A superglobal read (`$_GET['id']`) passed to such a validator is cleared only in the same scope (function /
+  method / closure; top-level code is its own scope), only after the validator call in source order, and only
+  inside the block that holds the validator (an `if` condition covers its own branches and what follows the
+  `if`; a validator inside one branch does not cover a sibling branch or code after that branch).
 """
 import re
 
@@ -23,6 +27,7 @@ parser = ts.Parser(PHP)
 FUNCTION_LIKE = {"function_definition", "method_declaration", "anonymous_function", "arrow_function",
                  "anonymous_function_creation_expression"}
 SUPERGLOBALS = {"_GET", "_POST", "_REQUEST", "_COOKIE", "_FILES"}
+BLOCK_TYPES = {"compound_statement", "colon_block", "case_statement", "default_statement", "program"}
 SERVER_KEY_RE = re.compile(r"^(?:HTTP_\w+|QUERY_STRING|REQUEST_URI|PHP_SELF|PATH_INFO)$")
 REQUEST_RECV_RE = re.compile(r"(?i)^\$(?:this->)?request$|^\$req$|^request\(\)$|^\$this->request$")
 REQUEST_METHODS = {"input", "query", "get", "all", "post", "cookie", "header", "json", "string", "str", "only",
@@ -200,7 +205,7 @@ class TaintAnalyzer:
         self.root, self.src = root, src
         self._snap: dict[int, frozenset] = {}
         self._scope_of: dict[int, int] = {}
-        self._file_validated = self._validated_subscripts(root)
+        self._validated_reads = self._validated_subscripts(root)
         for sc in scopes(root):
             self._run(sc)
 
@@ -217,7 +222,7 @@ class TaintAnalyzer:
             bn = node_text(base, src)
             if bn[1:] in SUPERGLOBALS:
                 txt = node_text(n, src)
-                return None if txt.replace(" ", "") in self._file_validated else txt
+                return None if self._read_validated(n, txt) else txt
             if bn == "$_SERVER" and len(n.named_children) > 1:
                 key = string_value(n.named_children[1], src)
                 if key and SERVER_KEY_RE.match(key):
@@ -282,6 +287,8 @@ class TaintAnalyzer:
                         return r
             return None
         if t in {"subscript_expression", "member_access_expression", "nullsafe_member_access_expression"}:
+            if t == "subscript_expression" and n.named_children and                     node_text(n.named_children[0], src)[1:] in SUPERGLOBALS:
+                return None  # validated read (is_source returned None): do not fall back to the whole $_GET
             return self.tainted(n.named_children[0], env) if n.named_children else None
         if t in {"dynamic_variable_name", "complex_variable"} or t == "{":
             return None
@@ -326,15 +333,37 @@ class TaintAnalyzer:
         _, name = call_name(call, self.src)
         return name in VALIDATORS or bool(VALIDATOR_NAME_RE.match(name))
 
-    def _validated_subscripts(self, root) -> set[str]:
-        """Superglobal reads (e.g. $_GET['cb']) passed to a validator anywhere in the file."""
-        out = set()
+    @staticmethod
+    def _read_key(txt: str) -> str:
+        return re.sub(r"\s+", "", txt).replace('"', "'")
+
+    def _scope_id(self, n) -> int:
+        sc = enclosing(n, FUNCTION_LIKE - {"arrow_function"})
+        return sc.id if sc is not None else self.root.id
+
+    def _validated_subscripts(self, root) -> dict[tuple[int, str], list[tuple[int, int, int]]]:
+        """(scope id, normalized read such as $_GET['cb']) -> [(validator end byte, block start, block end)]."""
+        out: dict[tuple[int, str], list[tuple[int, int, int]]] = {}
         for n in iter_nodes(root):
             if n.type in CALL_TYPES and self._is_validator(n):
                 for a in call_args(n)[:2]:
                     if a.type == "subscript_expression":
-                        out.add(node_text(a, self.src).replace(" ", ""))
+                        block = n.parent
+                        while block is not None and block.type not in BLOCK_TYPES and \
+                                block.type not in FUNCTION_LIKE - {"arrow_function"}:
+                            block = block.parent
+                        if block is None:
+                            block = root
+                        elif block.type in FUNCTION_LIKE:
+                            block = block.child_by_field_name("body") or block
+                        key = (self._scope_id(n), self._read_key(node_text(a, self.src)))
+                        out.setdefault(key, []).append((n.end_byte, block.start_byte, block.end_byte))
         return out
+
+    def _read_validated(self, n, txt: str) -> bool:
+        """True when this superglobal read follows a validator call on the same read, in the same scope and block."""
+        hits = self._validated_reads.get((self._scope_id(n), self._read_key(txt)))
+        return bool(hits) and any(end <= n.start_byte and bs <= n.start_byte < be for end, bs, be in hits)
 
     def _validated(self, sc) -> set[str]:
         out = set()

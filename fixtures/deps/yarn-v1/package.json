@@ -1,0 +1,1 @@
+{ "name": "yarn-app", "dependencies": { "semver": "^7.0.0" }, "devDependencies": { "nanoid": "^3.0.0" } }

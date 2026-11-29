@@ -27,13 +27,16 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     root = cs_parser.parse(source).root_node
     findings: list[dict] = []
     for focus in focuses:
-        if focus not in FOCUSES:
+        if focus not in FOCUSES or focus == "performance":
             continue
         findings.extend(_focus_module(focus).analyze(
             root, source, code,
             include_dapper=bool(options.get("include_dapper", False)),
             thresholds=options.get("thresholds"),
         ))
+    if {"quality", "performance"} & set(focuses):  # one walk: structure rules (quality) + loop rules (performance)
+        findings.extend(_focus_module("performance").analyze(root, source, code, thresholds=options.get("thresholds"),
+                                                             focuses=focuses))
     concat_lines = {f["line"] for f in findings if f["rule"] == "STRING_CONCAT_IN_LOOP"}
     if concat_lines:  # string += is already reported by practices: STRING_CONCAT_IN_LOOP
         findings = [f for f in findings if not (f["rule"] == "LOOP_INVARIANT_WORK" and f["line"] in concat_lines)]

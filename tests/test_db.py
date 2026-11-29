@@ -48,6 +48,29 @@ class DbTests(unittest.TestCase):
             self.assertNotIn("DB_FK_NO_INDEX", rules)
             self.assertEqual(sev(f, "DB_RLS_MISSING"), {"medium"})  # tenant table without RLS blocks
 
+    def test_superseded_legacy_dialect_tree_is_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "legacy").mkdir()
+            (d / "postgres").mkdir()
+            names = [f"t{i}" for i in range(6)]
+            (d / "legacy" / "001_old.sql").write_text("".join(
+                f"CREATE TABLE dbo.{n} (id INT, organization_id UNIQUEIDENTIFIER NULL, n NVARCHAR(10))\nGO\n"
+                for n in names), encoding="utf-8")
+            (d / "postgres" / "001_port.sql").write_text("".join(
+                f"CREATE TABLE {n} (id uuid PRIMARY KEY, organization_id uuid NOT NULL, n text);\n"
+                for n in names + ["extra"]), encoding="utf-8")
+            files = [d / "legacy" / "001_old.sql", d / "postgres" / "001_port.sql"]
+            self.assertEqual(scan(files[0], db_files=files), [])  # ported to PostgreSQL: not applied any more
+            self.assertIn("DB_RLS_MISSING", {f["rule"] for f in scan(files[1], db_files=files)})
+
+    def test_table_comment_documents_hashed_column(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.sql"
+            p.write_text("CREATE TABLE owners (id uuid PRIMARY KEY, owner_token text NOT NULL, challenge_token text);\n"
+                         "COMMENT ON TABLE owners IS 'owner_token = salted SHA-256 of the UPN';\n", encoding="utf-8")
+            self.assertNotIn("DB_PLAINTEXT_SENSITIVE_COLUMN", {f["rule"] for f in scan(p)})
+
     def test_suppression_with_sql_comment(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "s.sql"

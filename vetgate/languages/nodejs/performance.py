@@ -37,6 +37,7 @@ LOOP_TYPES = {"for_statement", "for_in_statement", "while_statement", "do_statem
 
 class NodeSpec(Spec):
     MODULE = "nodejs-performance"
+    QUALITY_MODULE = "nodejs-quality"
     FUNCS = FUNCTION_LIKE
     ANON_FUNCS = {"arrow_function", "function_expression", "function"}
     UNIT_PARENTS = {"variable_declarator", "pair", "public_field_definition", "field_definition",
@@ -170,5 +171,6 @@ class NodeSpec(Spec):
 SPEC = NodeSpec()
 
 
-def analyze(root, src: bytes, thresholds: dict | None = None) -> list[dict]:
-    return perf_analyze(SPEC, root, src, thresholds)
+def analyze(root, src: bytes, thresholds: dict | None = None, focuses=("quality", "performance")) -> list[dict]:
+    """DEEP_NESTING / HIGH_COMPLEXITY for "quality", the loop rules for "performance"."""
+    return perf_analyze(SPEC, root, src, thresholds, focuses)

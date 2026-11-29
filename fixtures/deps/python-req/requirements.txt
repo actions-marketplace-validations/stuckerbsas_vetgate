@@ -1,0 +1,12 @@
+# app dependencies
+-r requirements-base.txt
+--index-url https://pypi.org/simple
+Django==3.2.0 ; python_version >= "3.8"
+jinja2[i18n]==3.0.0  # pinned
+requests>=2.0
+flask
+urllib3==1.26.0 \
+    --hash=sha256:fake
+git+https://github.com/example/lib.git#egg=lib
+mylib @ https://example.com/mylib-1.0.tar.gz
+-e ./local

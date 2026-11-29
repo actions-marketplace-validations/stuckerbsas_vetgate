@@ -61,7 +61,7 @@ def run() -> int:
     cfg = discover(path)
     if is_excluded(path, cfg):
         return 0
-    focus = cfg.get("focus") or ["all"]
+    focus = [x for x in (cfg.get("focus") or ["all"]) if x != "deps"]  # deps (network) never runs in hooks
     active = list(lang.FOCUSES) if "all" in focus else [x for x in lang.FOCUSES if x in focus]
     source = path.read_bytes()
     findings, _ = lang.analyze(path, source, active, {"thresholds": cfg.get("thresholds", {})})

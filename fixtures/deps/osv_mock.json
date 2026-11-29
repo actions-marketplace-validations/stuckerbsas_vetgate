@@ -1,0 +1,940 @@
+{
+ "queries": {
+  "NuGet|newtonsoft.json|12.0.1": [
+   "GHSA-5crp-9r3c-p9vr"
+  ],
+  "NuGet|moq|4.10.0": [
+   "GHSA-fake-moq0-0001"
+  ],
+  "NuGet|system.text.encodings.web|4.5.0": [
+   "GHSA-fake-enc0-0001"
+  ],
+  "NuGet|antlr|3.4.1.9004": [
+   "GHSA-fake-ntsf-0001"
+  ],
+  "npm|lodash|4.17.15": [
+   "GHSA-29mw-wpgm-hmr9"
+  ],
+  "npm|minimist|1.2.5": [
+   "GHSA-fake-mnst-0001"
+  ],
+  "npm|axios|0.21.1": [
+   "GHSA-fake-axio-0001"
+  ],
+  "npm|ms|2.0.0": [
+   "GHSA-fake-ms00-0001"
+  ],
+  "npm|debug|2.6.9": [
+   "GHSA-fake-wdrn-0001"
+  ],
+  "npm|chalk|4.1.0": [
+   "GHSA-fake-chlk-0001"
+  ],
+  "npm|semver|7.3.8": [
+   "GHSA-fake-semv-0001"
+  ],
+  "npm|nanoid|3.1.20": [
+   "GHSA-fake-yrnb-0001"
+  ],
+  "npm|@babel/traverse|7.22.5": [
+   "GHSA-fake-pnpm-0001"
+  ],
+  "npm|ws|8.13.0": [
+   "GHSA-fake-pnp6-0001"
+  ],
+  "npm|evil-pkg|1.0.0": [
+   "MAL-2024-0001"
+  ],
+  "Packagist|guzzlehttp/guzzle|7.4.0": [
+   "GHSA-25mq-v84q-4j7r"
+  ],
+  "Packagist|guzzlehttp/psr7|1.8.0": [
+   "GHSA-fake-psr7-0001"
+  ],
+  "Packagist|phpunit/phpunit|8.5.0": [
+   "GHSA-fake-phpu-0001"
+  ],
+  "PyPI|django|3.2.0": [
+   "GHSA-fake-djng-0001"
+  ],
+  "PyPI|pytest|6.0.0": [
+   "GHSA-fake-pyts-0001"
+  ],
+  "PyPI|jinja2|3.0.0": [
+   "GHSA-fake-jnja-0001"
+  ],
+  "PyPI|black|22.1.0": [
+   "GHSA-fake-blck-0001"
+  ],
+  "PyPI|urllib3|1.26.0": [
+   "GHSA-fake-urll-0001"
+  ],
+  "PyPI|pyyaml|5.3": [
+   "GHSA-fake-pyym-0001"
+  ]
+ },
+ "vulns": {
+  "GHSA-29mw-wpgm-hmr9": {
+   "id": "GHSA-29mw-wpgm-hmr9",
+   "summary": "Regular Expression Denial of Service (ReDoS) in lodash",
+   "aliases": [
+    "CVE-2020-28500"
+   ],
+   "modified": "2025-09-29T21:12:31.102523Z",
+   "published": "2022-01-06T20:30:46Z",
+   "database_specific": {
+    "severity": "MODERATE"
+   },
+   "affected": [
+    {
+     "package": {
+      "name": "lodash",
+      "ecosystem": "npm",
+      "purl": "pkg:npm/lodash"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "4.0.0"
+        },
+        {
+         "fixed": "4.17.21"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "lodash-es",
+      "ecosystem": "npm",
+      "purl": "pkg:npm/lodash-es"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "4.0.0"
+        },
+        {
+         "fixed": "4.17.21"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "lodash.trimend",
+      "ecosystem": "npm",
+      "purl": "pkg:npm/lodash.trimend"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "4.0.0"
+        },
+        {
+         "last_affected": "4.5.1"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "lodash.trim",
+      "ecosystem": "npm",
+      "purl": "pkg:npm/lodash.trim"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "4.0.0"
+        },
+        {
+         "last_affected": "4.5.1"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "lodash-rails",
+      "ecosystem": "RubyGems",
+      "purl": "pkg:gem/lodash-rails"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.0.0"
+        },
+        {
+         "fixed": "4.17.21"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+    }
+   ]
+  },
+  "GHSA-5crp-9r3c-p9vr": {
+   "id": "GHSA-5crp-9r3c-p9vr",
+   "summary": "Improper Handling of Exceptional Conditions in Newtonsoft.Json",
+   "aliases": [
+    "CVE-2024-21907"
+   ],
+   "modified": "2026-07-08T06:53:11.583483075Z",
+   "published": "2022-06-22T15:08:47Z",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "name": "Newtonsoft.Json",
+      "ecosystem": "NuGet",
+      "purl": "pkg:nuget/Newtonsoft.Json"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "13.0.1"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+    }
+   ]
+  },
+  "GHSA-25mq-v84q-4j7r": {
+   "id": "GHSA-25mq-v84q-4j7r",
+   "summary": "CURLOPT_HTTPAUTH option not cleared on change of origin",
+   "aliases": [
+    "CVE-2022-31090"
+   ],
+   "modified": "2024-02-16T08:21:48.242166Z",
+   "published": "2022-06-21T16:57:10Z",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "name": "guzzlehttp/guzzle",
+      "ecosystem": "Packagist",
+      "purl": "pkg:composer/guzzlehttp/guzzle"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "6.5.8"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "guzzlehttp/guzzle",
+      "ecosystem": "Packagist",
+      "purl": "pkg:composer/guzzlehttp/guzzle"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "7.0.0"
+        },
+        {
+         "fixed": "7.4.5"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N"
+    }
+   ]
+  },
+  "GHSA-fake-moq0-0001": {
+   "id": "GHSA-fake-moq0-0001",
+   "summary": "Fixture advisory for Moq",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "NuGet",
+      "name": "Moq"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "4.18.0"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "HIGH"
+   }
+  },
+  "GHSA-fake-enc0-0001": {
+   "id": "GHSA-fake-enc0-0001",
+   "summary": "Fixture advisory (suppressed)",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "NuGet",
+      "name": "System.Text.Encodings.Web"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "4.5.1"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "CRITICAL"
+   }
+  },
+  "GHSA-fake-ntsf-0001": {
+   "id": "GHSA-fake-ntsf-0001",
+   "summary": "Fixture advisory for Antlr",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "NuGet",
+      "name": "Antlr"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "3.5.1"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "LOW"
+   }
+  },
+  "GHSA-fake-mnst-0001": {
+   "id": "GHSA-fake-mnst-0001",
+   "summary": "Prototype pollution in minimist",
+   "aliases": [
+    "CVE-2021-44906"
+   ],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "minimist"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.2.6"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "CRITICAL"
+   }
+  },
+  "GHSA-fake-axio-0001": {
+   "id": "GHSA-fake-axio-0001",
+   "summary": "Advisory without a severity label",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "axios"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "0.21.2"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "GHSA-fake-ms00-0001": {
+   "id": "GHSA-fake-ms00-0001",
+   "summary": "No fix published",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "ms"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "2.0.0"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "LOW"
+   }
+  },
+  "GHSA-fake-wdrn-0001": {
+   "id": "GHSA-fake-wdrn-0001",
+   "summary": "Withdrawn advisory",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "debug"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "9.9.9"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "withdrawn": "2024-01-01T00:00:00Z"
+  },
+  "GHSA-fake-chlk-0001": {
+   "id": "GHSA-fake-chlk-0001",
+   "summary": "Fixture advisory for chalk",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "chalk"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "5.0.0"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-semv-0001": {
+   "id": "GHSA-fake-semv-0001",
+   "summary": "ReDoS in semver",
+   "aliases": [
+    "CVE-2022-25883"
+   ],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "semver"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "7.0.0"
+        },
+        {
+         "fixed": "7.5.2"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-yrnb-0001": {
+   "id": "GHSA-fake-yrnb-0001",
+   "summary": "Fixture advisory for nanoid",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "nanoid"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "3.1.31"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-pnpm-0001": {
+   "id": "GHSA-fake-pnpm-0001",
+   "summary": "Arbitrary code execution in @babel/traverse",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "@babel/traverse"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "7.23.2"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "CRITICAL"
+   }
+  },
+  "GHSA-fake-pnp6-0001": {
+   "id": "GHSA-fake-pnp6-0001",
+   "summary": "DoS in ws",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "ws"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "8.0.0"
+        },
+        {
+         "fixed": "8.17.1"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "HIGH"
+   }
+  },
+  "GHSA-fake-mono-0001": {
+   "id": "GHSA-fake-mono-0001",
+   "summary": "unused",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "Packagist",
+      "name": "monolog/monolog"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.9.9"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-psr7-0001": {
+   "id": "GHSA-fake-psr7-0001",
+   "summary": "Header injection in psr7",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "Packagist",
+      "name": "guzzlehttp/psr7"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.8.4"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "HIGH"
+   }
+  },
+  "GHSA-fake-phpu-0001": {
+   "id": "GHSA-fake-phpu-0001",
+   "summary": "Fixture advisory for phpunit",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "Packagist",
+      "name": "phpunit/phpunit"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "8.5.52"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "CRITICAL"
+   }
+  },
+  "GHSA-fake-djng-0001": {
+   "id": "GHSA-fake-djng-0001",
+   "summary": "SQL injection in Django",
+   "aliases": [
+    "CVE-2024-27351"
+   ],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "django"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "3.2.0"
+        },
+        {
+         "fixed": "3.2.25"
+        },
+        {
+         "introduced": "4.0.0"
+        },
+        {
+         "fixed": "4.2.11"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "HIGH"
+   }
+  },
+  "GHSA-fake-pyts-0001": {
+   "id": "GHSA-fake-pyts-0001",
+   "summary": "Fixture advisory for pytest",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "pytest"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "7.2.0"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-jnja-0001": {
+   "id": "GHSA-fake-jnja-0001",
+   "summary": "XSS in Jinja2",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "jinja2"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "3.1.4"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-blck-0001": {
+   "id": "GHSA-fake-blck-0001",
+   "summary": "ReDoS in black",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "black"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "24.3.0"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "LOW"
+   }
+  },
+  "GHSA-fake-urll-0001": {
+   "id": "GHSA-fake-urll-0001",
+   "summary": "Header leak in urllib3",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "urllib3"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.26.18"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "MODERATE"
+   }
+  },
+  "GHSA-fake-pyym-0001": {
+   "id": "GHSA-fake-pyym-0001",
+   "summary": "Arbitrary code execution in PyYAML",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "pyyaml"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "5.4"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "database_specific": {
+    "severity": "CRITICAL"
+   }
+  },
+  "MAL-2024-0001": {
+   "id": "MAL-2024-0001",
+   "summary": "Malicious code in evil-pkg",
+   "aliases": [],
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "evil-pkg"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

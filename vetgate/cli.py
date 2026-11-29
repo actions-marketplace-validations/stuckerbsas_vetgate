@@ -30,7 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vetgate", description="Local multi-language security & quality gate.")
     p.add_argument("targets", nargs="*", default=["."], help="Files or directories (default: current directory).")
     p.add_argument("--focus", type=_csv, default=None,
-                   help="Comma list of: security, debug, quality, practices, performance, all (default: security).")
+                   help="Comma list of: security, debug, quality, practices, performance, all (default: security); "
+                        "deps (vulnerable dependencies via OSV.dev, network, never part of 'all').")
+    p.add_argument("--offline", action="store_true", help="[deps] No network: use only the local OSV cache.")
     p.add_argument("--lang", type=_csv, default=["auto"],
                    help=f"Comma list of language packs or 'auto' (available: {', '.join(languages.LANGUAGE_PACKAGES)}).")
     p.add_argument("--min-severity", choices=["low", "medium", "high"], default=None,
@@ -96,15 +98,44 @@ def load_config(args) -> dict:
     return cfg
 
 
+def _env_checks(args, cfg, targets, candidates, full_scan: bool, results: list[dict], min_sev: str) -> None:
+    from . import envfiles
+    from .config import apply_severity, is_excluded
+    if full_scan:
+        files, gitignores = envfiles.walk(targets, args.include_tests)
+    else:
+        files = [f for f in candidates if f.is_file() and envfiles.candidate_kind(f)]
+        gitignores = []
+    files = [f for f in files if not is_excluded(f, cfg)]
+    gitignores = [g for g in gitignores if not is_excluded(g, cfg)]
+    by_file = {r["file"]: r for r in results}
+    for fpath, fd in envfiles.analyze(files, gitignores):
+        apply_severity([fd], cfg)
+        p = Path(fpath)
+        try:
+            src = p.read_bytes() if p.stat().st_size <= envfiles.MAX_BYTES and p.suffix.lower() not in {".pfx", ".p12"} else None
+        except OSError:
+            src = None
+        kept = finalize(p, [fd], min_sev, src, set(args.disable))
+        if not kept:
+            continue
+        if fpath not in by_file:
+            by_file[fpath] = {"file": fpath, "language": "config", "syntax_errors": False, "findings": []}
+            results.append(by_file[fpath])
+        by_file[fpath]["findings"].extend(kept)
+
+
 def run(args) -> tuple[dict, int]:
     from .config import apply_severity, is_excluded
     cfg = load_config(args)
     focuses = list(ALL_FOCUSES) if "all" in args.focus else args.focus
-    bad = [f for f in focuses if f not in ALL_FOCUSES]
+    if "all" in args.focus and "deps" in args.focus:  # deps (network) only when named explicitly
+        focuses.append("deps")
+    bad = [f for f in focuses if f not in (*ALL_FOCUSES, "deps")]
     if bad:
         raise ValueError(f"unknown focus: {', '.join(bad)}")
     langs = languages.all_languages() if "auto" in args.lang else [languages.get(n) for n in args.lang]
-    min_sev = args.min_severity or ("medium" if focuses == ["security"] else "low")
+    min_sev = args.min_severity or ("medium" if set(focuses) <= {"security", "deps"} else "low")
     options = {"include_dapper": args.include_dapper, "thresholds": cfg.get("thresholds", {})}
     ext_map = {ext: lang for lang in langs for ext in lang.EXTENSIONS}
 
@@ -115,7 +146,11 @@ def run(args) -> tuple[dict, int]:
         candidates = files_from_list(args.files_from, base) if args.files_from else files_from_diff(targets[0], args.diff)
         explicit = False
     else:
-        candidates = expand_targets(targets, set(ext_map))
+        by_name = [lang for lang in langs if getattr(lang, "MATCH_BY_NAME", False)]
+        by_ext = {e for lang in langs if not getattr(lang, "MATCH_BY_NAME", False) for e in lang.EXTENSIONS}
+        candidates = expand_targets(targets, by_ext,
+                                    (lambda f: any(lang.accepts(f) for lang in by_name)) if by_name else None) \
+            if focuses != ["deps"] else []  # deps-only: manifests are discovered by vetgate/deps
         explicit_files = {t.resolve() for t in targets if t.is_file()}
         explicit = None  # decided per file below
 
@@ -124,7 +159,7 @@ def run(args) -> tuple[dict, int]:
         options["db_files"] = [f for f in candidates if f.suffix.lower() == ".sql" and not is_excluded(f, cfg)
                                and (args.include_tests or not dbp.is_test_file(f))]
     results, skipped, repo_files = [], {}, []
-    for f in sorted(set(candidates)):
+    for f in (sorted(set(candidates)) if focuses != ["deps"] else []):  # deps-only: no code analysis
         lang = languages.for_path(f, langs)
         if lang is None:
             continue
@@ -133,7 +168,7 @@ def run(args) -> tuple[dict, int]:
             continue
         active = [x for x in focuses if x in lang.FOCUSES]
         for x in focuses:
-            if x not in lang.FOCUSES:
+            if x not in lang.FOCUSES and x != "deps":
                 skipped.setdefault(lang.NAME, set()).add(x)
         source = f.read_bytes()
         findings, syntax_errors = lang.analyze(f, source, active, options)
@@ -154,6 +189,16 @@ def run(args) -> tuple[dict, int]:
             if kept and fpath in by_file:
                 by_file[fpath]["findings"].extend(kept)
 
+    # Env / secret file presence (security): every file on a full scan, only the listed files on --diff/--files-from.
+    if "security" in focuses and ("auto" in args.lang or "config" in args.lang):
+        _env_checks(args, cfg, targets, candidates, explicit is None, results, min_sev)
+
+    deps_info = {}
+    # Manifests: DEPENDENCY_UNPINNED (security, offline); DEPENDENCY_VULNERABLE only with the opt-in deps focus.
+    if "deps" in focuses or ("security" in focuses and "auto" in args.lang):
+        from .deps import run_cli
+        deps_info = run_cli(args, cfg, targets, candidates, explicit is None, results, min_sev)
+
     base_info = apply_baseline(args, results)
     total = sum(len(r["findings"]) for r in results)
     report = {
@@ -166,6 +211,7 @@ def run(args) -> tuple[dict, int]:
         "unsupported_focus": {k: sorted(v) for k, v in skipped.items()},
         "results": [r for r in results if r["findings"]],
         **base_info,
+        **deps_info,
     }
     return report, (0 if args.no_fail or total == 0 or "baseline_written" in base_info else 1)
 
@@ -175,12 +221,17 @@ def main(argv=None) -> int:
     if argv and argv[0] in {"report", "feedback"}:
         from . import feedback
         return feedback.main_report(argv[1:]) if argv[0] == "report" else feedback.main_feedback(argv[1:])
+    if argv and argv[0] == "deps":  # `vetgate deps [targets] [--offline]` == `vetgate [targets] --focus deps`
+        argv = [*argv[1:], "--focus", "deps"] if "--focus" not in argv else argv[1:]
     args = build_parser().parse_args(argv)
     try:
         report, code = run(args)
     except (FileNotFoundError, RuntimeError, ValueError, ModuleNotFoundError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
+    if args.format in ("text", "compact", "sarif"):  # json carries them in "notes"
+        for note in report.get("notes", []):
+            print(f"-- {note}", file=sys.stderr)
     if args.format == "text":
         print(render_text(report["results"]))
         print(f"-- {report['scanned_files']} file(s), {report['total_findings']} finding(s), "

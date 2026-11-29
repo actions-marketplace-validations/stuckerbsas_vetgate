@@ -1,0 +1,30 @@
+# FIXTURE-RULES: DOCKER_PRIVILEGED, DOCKER_DB_PORT_EXPOSED, DOCKER_IMAGE_LATEST
+services:
+  db:
+    image: postgres:16.4
+    ports:
+      - "5432:5432"  # EXPECT: DOCKER_DB_PORT_EXPOSED
+      - "127.0.0.1:5433:5432"
+  cache:
+    image: redis  # EXPECT: DOCKER_IMAGE_LATEST
+    ports:
+      - 6379:6379  # EXPECT: DOCKER_DB_PORT_EXPOSED
+  mssql:
+    image: mcr.microsoft.com/mssql/server:latest  # EXPECT: DOCKER_IMAGE_LATEST
+    ports: ["0.0.0.0:1433:1433", "127.0.0.1:1434:1433"]  # EXPECT: DOCKER_DB_PORT_EXPOSED
+  mongo:
+    image: mongo:7@sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d
+    expose:
+      - "27017"
+  agent:
+    image: localhost:5000/agent:1.2.3
+    privileged: true  # EXPECT: DOCKER_PRIVILEGED
+  api:
+    build: ./api
+    image: myapp/api
+    privileged: false
+    ports:
+      - "8080:8080"
+      - "3306"
+networks:
+  default: {}

@@ -1,0 +1,19 @@
+{
+    "_readme": ["This file locks the dependencies of your project to a known state"],
+    "packages": [
+        {
+            "name": "guzzlehttp/guzzle",
+            "version": "7.4.0"
+        },
+        {
+            "name": "acme/internal",
+            "version": "dev-master"
+        }
+    ],
+    "packages-dev": [
+        {
+            "name": "phpunit/phpunit",
+            "version": "8.5.0"
+        }
+    ]
+}

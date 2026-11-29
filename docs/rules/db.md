@@ -52,3 +52,10 @@ Focuses: `security`, `practices`, `quality` (no `debug`).
   (unique partial indexes instead).
 - Remaining design limits: no view/function analysis, no column-level RLS, tenant isolation done in the app is
   not visible here (hence low without RLS in the schema).
+
+## Legacy trees in another dialect
+When a folder of one dialect (e.g. old T-SQL migrations) has most of its tables re-created in the other dialect
+(its PostgreSQL port), and the other has more tables, that tree is treated as superseded and not reported:
+its findings would duplicate a schema that is no longer applied. Table comments that document a column
+(`COMMENT ON TABLE t IS 'owner_token = salted SHA-256 ...'`) count as protection; `challenge_token` (public DNS
+TXT value) is not a secret.

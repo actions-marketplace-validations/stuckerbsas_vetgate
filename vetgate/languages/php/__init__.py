@@ -37,16 +37,16 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings += cost.analyze(root, source)
     if set(focuses) & {"debug", "quality", "practices"}:
         from . import practices
-        findings += practices.analyze(root, source, focuses)
+        findings += practices.analyze(root, source, focuses, options.get("thresholds"))
         if "debug" in focuses:
             from .extra import analyze_debug
             findings += analyze_debug(root, source)
         if "quality" in focuses:
             from ...core import overlong_file
-            findings += overlong_file(source, NAME)
-    if "performance" in focuses:
+            findings += overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines"))
+    if {"quality", "performance"} & set(focuses):  # structure rules (quality) + loop rules (performance)
         from . import performance
-        findings += performance.analyze(root, source, options.get("thresholds"))
+        findings += performance.analyze(root, source, options.get("thresholds"), focuses)
     for f in findings:
         f.setdefault("language", NAME)
     return findings, root.has_error

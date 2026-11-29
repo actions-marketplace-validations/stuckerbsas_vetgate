@@ -1,4 +1,5 @@
 // FIXTURE-RULES: DEEP_NESTING, HIGH_COMPLEXITY, NESTED_LOOP_SAME_COLLECTION, QUERY_IN_LOOP, LOOP_INVARIANT_WORK, LINEAR_LOOKUP_IN_LOOP
+// DEEP_NESTING / HIGH_COMPLEXITY are focus quality; the four loop rules are focus performance.
 import axios from "axios";
 import { PrismaClient } from "@prisma/client";
 

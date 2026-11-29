@@ -1,0 +1,22 @@
+[[package]]
+name = "pyyaml"
+version = "5.3"
+description = "YAML parser"
+optional = false
+groups = ["main"]
+
+[[package]]
+name = "black"
+version = "22.1.0"
+description = "formatter"
+optional = false
+groups = ["dev"]
+
+[[package]]
+name = "private-lib"
+version = "1.0.0"
+groups = ["main"]
+
+[package.source]
+type = "legacy"
+url = "https://pypi.corp.example/simple"

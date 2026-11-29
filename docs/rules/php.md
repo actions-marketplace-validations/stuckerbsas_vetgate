@@ -13,7 +13,15 @@ Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) on
 - **Killed by:** `(int)`/`(float)`/`(bool)` casts, `intval`, `htmlspecialchars`, `escapeshellarg`, `basename`,
   `json_encode`, `str_replace('..', ...)`, functions named `sanitize*/escape*/validate*/clean*/quote*`, and
   variables passed to `in_array`/`is_numeric`/`ctype_*`/`preg_match`/`filter_var`/`check*`/`valid*` in the same
-  function. A superglobal read passed to a validator anywhere in the file is treated as validated.
+  function (function-wide for variables).
+- **Validated superglobal reads:** `$_GET['id']` passed to one of those validators clears later reads of the same
+  key (quote style ignored) only (1) in the same scope (function / method / closure; top-level script code is its
+  own scope), (2) after the validator call in source order, and (3) inside the block that holds the validator.
+  So a guard clause `if (!is_numeric($_GET['id'])) exit;` covers the rest of the function, and
+  `if (preg_match(..., $_GET['f'])) { ... }` covers its branches; a validator in function A never covers
+  function B, and a validator inside one branch does not cover a sibling branch or code after that branch.
+  Not a dominance check: an `if` condition also covers its `else`, so `if (is_numeric($_GET['id'])) {} else { use }`
+  is not flagged (fixture: `fixtures/php/validation_scope_test_fixture.php`).
 - **Leading mode** (SSRF, OPEN_REDIRECT): only when request data controls the start of the URL. `$_SERVER`
   values (Host, Referer) do not count there.
 - Scope: one function / method / closure, plus the top-level script. No cross-file or cross-function taint.
@@ -49,8 +57,10 @@ Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) on
 `DEBUG_CONSOLE_OUTPUT` (`var_dump`, `print_r`/`var_export` without `true`, `dd`, `dump`), `EMPTY_CATCH_BLOCK`,
 `SECURITY_BYPASS_TODO` (TODO/FIXME/HACK/XXX comments about auth, validation, csrf, tls, tokens...), `TEST_STUB_LEAK`
 (credential-named variables, array keys, properties or constants set to placeholders like `changeme`, `dummy`, `test`),
-`SELF_RECURSION`, `OVERLONG_METHOD` (80 lines / 15 branch points), `OVERLONG_FILE` (500 lines). The repo-level
-helper checks (`DUPLICATE_HELPER`, `HELPER_GRAB_BAG`, `UNUSED_HELPER`, `REINVENTED_STDLIB`) also cover PHP.
+`SELF_RECURSION`, `OVERLONG_METHOD` (`overlong_method_lines`, 80 lines; line count only), `OVERLONG_FILE`
+(500 lines), `DEEP_NESTING` (`max_nesting_depth`, 4) and `HIGH_COMPLEXITY` (`max_cyclomatic_complexity`, 15);
+defaults in `vetgate/thresholds.py`. The repo-level helper checks (`DUPLICATE_HELPER`, `HELPER_GRAB_BAG`,
+`UNUSED_HELPER`, `REINVENTED_STDLIB`) also cover PHP. Loop rules: [performance.md](performance.md).
 
 Not implemented yet for PHP: REGEX_INJECTION.
 

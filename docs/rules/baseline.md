@@ -36,11 +36,13 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] FIRE_AND_FORGET — unawaited async call
 - [ ] SYNC_IO_IN_HANDLER — blocking IO inside request handler
 - [ ] SELF_RECURSION — unbounded self recursion
-- [ ] OVERLONG_METHOD — method over size limit
+- [ ] OVERLONG_METHOD — function body over `overlong_method_lines` (80) lines (line count only)
+- [ ] DEEP_NESTING — control flow nested deeper than `max_nesting_depth` (4) levels in a function (quality)
+- [ ] HIGH_COMPLEXITY — cyclomatic complexity over `max_cyclomatic_complexity` (15) in a function (quality)
+
+Default thresholds: `vetgate/thresholds.py` (one module for every pack; docs must quote the same values).
 
 ## Performance (low, `--focus performance`)
-- [ ] DEEP_NESTING — control flow nested deeper than 4 levels in a function
-- [ ] HIGH_COMPLEXITY — cyclomatic complexity over 15 in a function
 - [ ] NESTED_LOOP_SAME_COLLECTION — loop inside a loop over the same collection (O(n^2))
 - [ ] QUERY_IN_LOOP — DB / ORM / HTTP call per loop item (N+1)
 - [ ] LOOP_INVARIANT_WORK — per-iteration work that can be hoisted (regex build, count() in condition, C# string +=)
@@ -51,12 +53,20 @@ See docs/rules/performance.md (C#, Node and PHP done).
 - [ ] SCRIPT_NO_SRI, IMG_NO_ALT, CLICK_NO_KEYBOARD
 
 ## Repo-level (all languages, automatic)
-DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
+DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB (quality, full scans)
+ENV_FILE_NOT_GITIGNORED (high with secrets / medium), ENV_GITIGNORE_GAP (low) (security, full scans; `--diff` and
+pre-commit check only the changed files)
+DEPENDENCY_UNPINNED (low, security, offline) and DEPENDENCY_VULNERABLE (opt-in `deps` focus, OSV.dev, never in
+hooks or `all`) on manifests / lockfiles of NuGet, npm, Composer and PyPI; see docs/rules/deps.md
+
+## Config / env / container files (language-agnostic `config` pack)
+CONFIG_HARDCODED_SECRET, DOCKER_RUNS_AS_ROOT, DOCKER_CURL_PIPE_SH, DOCKER_PRIVILEGED, DOCKER_DB_PORT_EXPOSED,
+DOCKER_IMAGE_LATEST, DOCKER_ADD_REMOTE_URL. A new language pack does not reimplement these; see docs/rules/config.md.
 
 ## Done checklist for a new pack
 - [ ] Every rule above implemented or listed as a gap in `docs/rules/<lang>.md`
 - [ ] Fixtures with positive and negative cases (`FIXTURE-RULES` / `EXPECT`)
-- [ ] `pytest` and `run_fixtures.py` green, KryossApi 0 medium+
+- [ ] `pytest` and `run_fixtures.py` green, 0 medium+ on the configured false-positive targets
 - [ ] Calibrated on 1 clean real project (0 medium+) and 1 vulnerable one
 
 ## Status

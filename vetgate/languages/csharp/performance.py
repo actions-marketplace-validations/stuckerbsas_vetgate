@@ -51,6 +51,7 @@ def root_name(n, src: bytes) -> str:
 
 class CSharpSpec(Spec):
     MODULE = "csharp-performance"
+    QUALITY_MODULE = "csharp-quality"
     FUNCS = FUNCTION_LIKE
     ANON_FUNCS = {"lambda_expression", "anonymous_method_expression"}
     UNIT_PARENTS = {"variable_declarator"}
@@ -210,5 +211,7 @@ class CSharpSpec(Spec):
 SPEC = CSharpSpec()
 
 
-def analyze(root, src: bytes, code: str = "", thresholds: dict | None = None, **_) -> list[dict]:
-    return perf_analyze(SPEC, root, src, thresholds)
+def analyze(root, src: bytes, code: str = "", thresholds: dict | None = None,
+            focuses=("quality", "performance"), **_) -> list[dict]:
+    """DEEP_NESTING / HIGH_COMPLEXITY for "quality", the loop rules for "performance"."""
+    return perf_analyze(SPEC, root, src, thresholds, focuses)
