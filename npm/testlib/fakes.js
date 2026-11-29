@@ -85,11 +85,19 @@ function fakePythonPackage(version) {
   return root;
 }
 
+// A temp directory marked as a project root, so a stray marker in an ancestor (e.g. a *.sln left in the
+// system temp dir) does not widen the launcher's untrusted root to every other temp directory.
+function mkProject(prefix = 'vetgate-repo-') {
+  const dir = mkTemp(prefix);
+  touch(path.join(dir, 'package.json'), '{}\n', 0o644);
+  return dir;
+}
+
 function runWrapper(command, args, { env, input, cwd } = {}) {
   return spawnSync(process.execPath, [path.join(BIN_DIR, `${command}.js`), ...args], {
     env,
     input: input === undefined ? '' : input,
-    cwd: cwd || mkTemp('vetgate-cwd-'),
+    cwd: cwd || mkProject('vetgate-cwd-'),
     timeout: 60000,
   });
 }
@@ -99,6 +107,7 @@ module.exports = {
   BIN_DIR,
   IS_WIN,
   mkTemp,
+  mkProject,
   cleanup,
   touch,
   sandboxEnv,

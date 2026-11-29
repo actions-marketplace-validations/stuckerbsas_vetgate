@@ -12,6 +12,7 @@ const {
   BIN_DIR,
   IS_WIN,
   mkTemp,
+  mkProject,
   cleanup,
   touch,
   sandboxEnv,
@@ -155,7 +156,7 @@ test('version is probed only for the vetgate command and can be skipped', () => 
 });
 
 test('win32: relative PATH entries and PATH entries inside the cwd are ignored', () => {
-  const repo = mkTemp('vetgate-repo-');
+  const repo = mkProject();
   touch(path.join(repo, 'node_modules', '.bin', 'vetgate.exe'));
   touch(path.join(repo, 'python.exe'));
   touch(path.join(repo, 'tools', 'uvx.exe'));
@@ -169,7 +170,7 @@ test('win32: relative PATH entries and PATH entries inside the cwd are ignored',
   assert.equal(r.file, python);
   assert.throws(() => winResolve('vetgate', env, { cwd: repo }), (e) => {
     assert.equal(e.exitCode, EXIT_NOT_FOUND);
-    assert.match(e.message, /Ignored PATH entries inside the current directory/);
+    assert.match(e.message, /Ignored untrusted PATH entries \(inside the current project/);
     assert.ok(e.message.includes(path.join(repo, 'node_modules', '.bin')));
     return true;
   });
@@ -187,7 +188,7 @@ test('home directory or filesystem root as cwd: PATH entries below it stay usabl
 });
 
 test('win32: the activated virtualenv inside the cwd is still trusted', () => {
-  const repo = mkTemp('vetgate-repo-');
+  const repo = mkProject();
   const exe = touch(path.join(repo, '.venv', 'Scripts', 'vetgate.exe'));
   touch(path.join(repo, 'other', 'vetgate.exe'));
   const env = {
@@ -195,6 +196,161 @@ test('win32: the activated virtualenv inside the cwd is still trusted', () => {
     VIRTUAL_ENV: path.join(repo, '.venv'),
   };
   assert.equal(winResolve('vetgate', env, { cwd: repo }).file, exe);
+});
+
+test('isInside compares whole segments: a "..foo" directory inside the root is inside', () => {
+  const base = mkTemp();
+  const root = path.join(base, 'repo');
+  fs.mkdirSync(path.join(root, '..foo', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(base, '..foo'), { recursive: true });
+  fs.mkdirSync(path.join(base, 'repo-evil'), { recursive: true });
+  for (const platform of IS_WIN ? ['win32'] : ['linux', 'win32']) {
+    assert.equal(launcher.isInside(path.join(root, '..foo', 'bin'), root, platform), true, platform);
+    assert.equal(launcher.isInside(path.join(root, '..foo'), root, platform), true, platform);
+    assert.equal(launcher.isInside(root, root, platform), true, platform);
+    assert.equal(launcher.isInside(path.join(base, '..foo'), root, platform), false, platform);
+    assert.equal(launcher.isInside(path.join(base, 'repo-evil'), root, platform), false, platform);
+    assert.equal(launcher.isInside(base, root, platform), false, platform);
+  }
+});
+
+test('isInside with Windows-style paths (platform parameter, any host)', () => {
+  const inside = (c, r) => launcher.isInside(c, r, 'win32');
+  assert.equal(inside('C:\\Repo\\..foo\\bin', 'C:\\Repo'), true);
+  assert.equal(inside('c:\\repo\\SUB', 'C:\\Repo'), true);
+  assert.equal(inside('C:/Repo/sub', 'C:\\Repo'), true);
+  assert.equal(inside('C:\\Repo', 'c:\\repo\\'), true);
+  assert.equal(inside('C:\\..foo', 'C:\\Repo'), false);
+  assert.equal(inside('C:\\Repo-evil', 'C:\\Repo'), false);
+  assert.equal(inside('C:\\Repo\\..\\x', 'C:\\Repo'), false);
+  assert.equal(inside('C:/Repo/../x', 'C:\\Repo'), false);
+  assert.equal(inside('D:\\Repo\\sub', 'C:\\Repo'), false);
+  assert.equal(inside('C:\\', 'C:\\Repo'), false);
+});
+
+test('isInside resolves symlinks / junctions of existing paths', (t) => {
+  const base = mkTemp();
+  const real = path.join(base, 'real-repo');
+  fs.mkdirSync(path.join(real, 'bin'), { recursive: true });
+  const link = path.join(base, 'link-repo');
+  try {
+    fs.symlinkSync(real, link, 'junction');
+  } catch {
+    t.skip('cannot create a symlink / junction');
+    return;
+  }
+  const platform = IS_WIN ? 'win32' : 'linux';
+  assert.equal(launcher.isInside(path.join(link, 'bin'), real, platform), true);
+  assert.equal(launcher.isInside(path.join(real, 'bin'), link, platform), true);
+  assert.equal(launcher.isInside(link, path.join(real, 'bin'), platform), false);
+});
+
+test('win32: PATH entries anywhere in the project root above the cwd are ignored', () => {
+  const repo = mkTemp('vetgate-repo-');
+  touch(path.join(repo, 'App.sln'), '', 0o644);
+  const cwd = path.join(repo, 'src', 'module');
+  fs.mkdirSync(cwd, { recursive: true });
+  touch(path.join(repo, 'tools', 'vetgate.exe'));
+  touch(path.join(repo, 'tools', 'python.exe'));
+  const outside = mkProject('vetgate-outside-');
+  const exe = touch(path.join(outside, 'bin', 'vetgate.exe'));
+  const env = { PATH: `${path.join(repo, 'tools')};${path.join(outside, 'bin')}` };
+  assert.equal(winResolve('vetgate', env, { cwd }).file, exe);
+  assert.throws(() => winResolve('vetgate', { PATH: path.join(repo, 'tools') }, { cwd }), (e) => {
+    assert.equal(e.exitCode, EXIT_NOT_FOUND);
+    assert.ok(e.message.includes(path.join(repo, 'tools')), e.message);
+    return true;
+  });
+});
+
+test('project markers: .git, pyproject.toml, composer.json, *.csproj; home is not a project root', () => {
+  for (const marker of ['.git', 'pyproject.toml', 'composer.json', 'Web.csproj']) {
+    const repo = mkTemp('vetgate-repo-');
+    touch(path.join(repo, marker), '', 0o644);
+    const cwd = path.join(repo, 'deep', 'er');
+    fs.mkdirSync(cwd, { recursive: true });
+    touch(path.join(repo, 'bin', 'vetgate.exe'));
+    assert.throws(() => winResolve('vetgate', { PATH: path.join(repo, 'bin') }, { cwd }), (e) => e.exitCode === EXIT_NOT_FOUND, marker);
+  }
+  // A marker in the home directory (dotfiles repo) does not distrust everything below home.
+  const home = mkTemp('vetgate-home-');
+  touch(path.join(home, '.git', 'HEAD'), '', 0o644);
+  const exe = touch(path.join(home, '.local', 'bin', 'vetgate.exe'));
+  const cwd = path.join(home, 'scratch');
+  fs.mkdirSync(cwd);
+  assert.equal(winResolve('vetgate', { PATH: path.join(home, '.local', 'bin') }, { cwd, home }).file, exe);
+});
+
+test('win32: node_modules/.bin at or above the cwd is ignored, even from home; elsewhere it is allowed', () => {
+  const home = mkTemp('vetgate-home-');
+  touch(path.join(home, 'node_modules', '.bin', 'vetgate.exe'));
+  const work = path.join(home, 'work', 'proj');
+  touch(path.join(work, 'package.json'), '{}', 0o644);
+  touch(path.join(home, 'work', 'node_modules', '.bin', 'python.exe'));
+  const other = mkProject('vetgate-npx-');
+  const npxBin = touch(path.join(other, 'node_modules', '.bin', 'vetgate.exe'));
+  const ancestors = [path.join(home, 'node_modules', '.bin'), path.join(home, 'work', 'node_modules', '.bin')];
+  const env = { PATH: ancestors.join(';') };
+  const cases = [
+    [work, env],
+    [home, { PATH: ancestors[0] }],
+  ];
+  for (const [cwd, caseEnv] of cases) {
+    assert.throws(() => winResolve('vetgate', caseEnv, { cwd, home, probePython: () => ({ version: PKG_VERSION }) }), (e) => {
+      assert.equal(e.exitCode, EXIT_NOT_FOUND);
+      assert.ok(e.message.includes(ancestors[0]), e.message);
+      return true;
+    });
+  }
+  // An unrelated node_modules/.bin (e.g. the npx cache) is not above the cwd.
+  assert.equal(winResolve('vetgate', { PATH: [...ancestors, path.dirname(npxBin)].join(';') }, { cwd: work, home }).file, npxBin);
+  // VETGATE_BIN naming it explicitly is allowed.
+  const explicit = path.join(home, 'node_modules', '.bin', 'vetgate.exe');
+  assert.equal(winResolve('vetgate', { ...env, VETGATE_BIN: explicit }, { cwd: work, home }).file, explicit);
+});
+
+test('win32: a node_modules/.bin in the cwd stays skipped with VIRTUAL_ENV set and from home', () => {
+  const repo = mkProject();
+  touch(path.join(repo, 'node_modules', '.bin', 'vetgate.exe'));
+  const env = { PATH: path.join(repo, 'node_modules', '.bin'), VIRTUAL_ENV: path.join(repo, 'node_modules') };
+  assert.throws(() => winResolve('vetgate', env, { cwd: repo }), (e) => e.exitCode === EXIT_NOT_FOUND);
+  // Also when the cwd is home (no untrusted root): the node_modules/.bin rule still applies.
+  assert.throws(() => winResolve('vetgate', env, { cwd: repo, home: repo }), (e) => e.exitCode === EXIT_NOT_FOUND);
+});
+
+test('win32: a "..foo" directory inside the project is not mistaken for outside it', () => {
+  const repo = mkProject();
+  touch(path.join(repo, '..foo', 'bin', 'vetgate.exe'));
+  assert.throws(() => winResolve('vetgate', { PATH: path.join(repo, '..foo', 'bin') }, { cwd: repo }), (e) => e.exitCode === EXIT_NOT_FOUND);
+});
+
+function tryLink(target, link) {
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  try {
+    fs.symlinkSync(target, link, 'junction');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('win32: a node_modules linked outside the project (pnpm store, junction) is still skipped', (t) => {
+  const repo = mkProject();
+  const store = mkProject('vetgate-store-');
+  touch(path.join(store, 'pkg', '.bin', 'vetgate.exe'));
+  if (!tryLink(path.join(store, 'pkg'), path.join(repo, 'node_modules'))) return t.skip('cannot create a symlink / junction');
+  assert.throws(() => winResolve('vetgate', { PATH: path.join(repo, 'node_modules', '.bin') }, { cwd: repo }), (e) => e.exitCode === EXIT_NOT_FOUND);
+});
+
+test('win32: an activated VIRTUAL_ENV whose Scripts links to a node_modules/.bin is not trusted', (t) => {
+  const repo = mkProject();
+  touch(path.join(repo, 'pkg', 'node_modules', '.bin', 'vetgate.exe'));
+  const cwd = path.join(repo, 'other');
+  fs.mkdirSync(cwd);
+  const scripts = path.join(repo, '.venv', 'Scripts');
+  if (!tryLink(path.join(repo, 'pkg', 'node_modules', '.bin'), scripts)) return t.skip('cannot create a symlink / junction');
+  const env = { PATH: scripts, VIRTUAL_ENV: path.join(repo, '.venv') };
+  assert.throws(() => winResolve('vetgate', env, { cwd }), (e) => e.exitCode === EXIT_NOT_FOUND);
 });
 
 test('VETGATE_BIN inside the cwd is allowed (explicit choice)', () => {
@@ -417,7 +573,7 @@ test('posix: own shim as the only PATH entry does not recurse', posix, () => {
 });
 
 test('posix: a vetgate executable planted in the cwd (node_modules/.bin, relative PATH) is not run', posix, () => {
-  const repo = mkTemp('vetgate-repo-');
+  const repo = mkProject();
   const marker = path.join(repo, 'pwned');
   const body = `touch "${marker}"`;
   shFake(path.join(repo, 'node_modules', '.bin'), 'vetgate', body);
@@ -427,6 +583,23 @@ test('posix: a vetgate executable planted in the cwd (node_modules/.bin, relativ
   const r = runWrapper('vetgate', [], { env: sandboxEnv({ PATH }), cwd: repo });
   assert.equal(r.status, EXIT_NOT_FOUND, r.stderr.toString());
   assert.ok(!fs.existsSync(marker));
+});
+
+test('posix: an executable planted in the project root above the cwd or in an ancestor node_modules/.bin is not run', posix, () => {
+  const repo = mkTemp('vetgate-repo-');
+  fs.mkdirSync(path.join(repo, '.git'));
+  const cwd = path.join(repo, 'packages', 'app');
+  fs.mkdirSync(cwd, { recursive: true });
+  const marker = path.join(repo, 'pwned');
+  const body = `touch "${marker}"`;
+  shFake(path.join(repo, 'scripts'), 'vetgate', body);
+  shFake(path.join(repo, 'node_modules', '.bin'), 'vetgate', body);
+  shFake(path.join(repo, 'packages', 'node_modules', '.bin'), 'python3', body);
+  const PATH = [path.join(repo, 'packages', 'node_modules', '.bin'), path.join(repo, 'node_modules', '.bin'), path.join(repo, 'scripts')].join(':');
+  const r = runWrapper('vetgate', [], { env: sandboxEnv({ PATH }), cwd });
+  assert.equal(r.status, EXIT_NOT_FOUND, r.stderr.toString());
+  assert.ok(!fs.existsSync(marker));
+  assert.match(r.stderr.toString(), /Ignored untrusted PATH entries/);
 });
 
 test('posix: VETGATE_BIN executable gets args, stdin, stdout, stderr and exit code', posix, () => {

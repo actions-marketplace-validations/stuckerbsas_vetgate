@@ -2,15 +2,22 @@
 
 Format (one header, one group per rule + severity, cause/fix one line each, new lows summarised):
 
-    vetgate OrdersController.cs: FAIL 7H 0M. Resolve blocking issues now.
-      H SQL_INJ x7 @ L40, L49, L59, L71, L79, L138, L174
-        cause: request data concatenated / interpolated into SQL text
-        fix: pass values as parameters (@p / SqlParameter / FromSqlInterpolated); whitelist column/table names
+    vetgate CheckoutController.cs: FAIL 4H 3M. Resolve blocking issues now.
+      H/M CLIENT_TRUSTED_PRICE x4 (3H @ L21, L37, L163; 1M @ L75)
+        cause: price not reloaded from the product / catalog in the DB and not compared against it
+        fix: send only product ids and quantities, and load the unit price from the DB / catalog (or a provider Price id) on the server
+      H PAYMENT_WEBHOOK_UNVERIFIED x1 @ L104
+        cause: no signature check and no provider fetch
+        fix: verify the provider signature, then fetch the payment from the provider API by id and trust only its status and amount
       low (new, non-blocking): ENDPOINT_NO_AUTH x9 @ L37, L45 +7; ASYNC_NO_TRY_CATCH x12 @ L37 +11
-      details: vetgate src/OrdersController.cs --focus all --format text
+      details: vetgate src/CheckoutController.cs --focus all --format text
 
-Identifiers (rule ids, paths, line numbers) are never cut: overflow drops whole groups / line numbers and says how
-many (`+N`, `+N more groups`). Free text (cause / fix) is shortened only at a word boundary.
+The high and medium groups of one rule are shown as one `H/M` group (with the per-severity lines) only when their
+cause and fix are identical; otherwise they stay separate. Identifiers (rule ids, paths, line numbers) are never
+cut: overflow drops whole groups / line numbers and says how many (`+N`, `+N more groups`). `fix:` is never
+shortened: a derived text that is too long or contains `...` falls back to the next source (RULE_FIX). `cause:` is
+replaced by RULE_CAUSE_SHORT when it does not fit, else shortened only to a complete leading clause (before `: ` /
+`; ` or a final parenthetical).
 """
 from __future__ import annotations
 
@@ -27,15 +34,22 @@ MAX_LOW_LINES = 3
 CAUSE_CHARS = 100
 FIX_CHARS = 130
 
-# Remediation text when the finding's own metadata does not give a clean one-liner. Precedence in fix_of():
-# the finding's own short `fix` field > RULE_FIX_OVERRIDE for (rule, language) > the imperative part of `reason`
-# > RULE_FIX (fallback for reasons that only describe the impact; checked by the fixture sweep in tests/test_hook.py).
+# Cause: RULE_CAUSE (always, for single-variant rules) > `guard` / first sentence of `reason` when it fits
+# > RULE_CAUSE_SHORT (only when the derived cause does not fit) > the derived cause cut to a complete clause.
 RULE_CAUSE = {
     "SQL_INJ": "request data concatenated / interpolated into SQL text",
 }
+RULE_CAUSE_SHORT = {
+    "COUPON_REUSE_RACE": "coupon checked, then marked used separately: no transaction, row lock or conditional UPDATE",
+}
+# Fix: the first candidate that fits FIX_CHARS and has no `...`, in order: the finding's own `fix` field
+# > RULE_FIX_OVERRIDE for (rule, language) > the imperative part of `reason` > RULE_FIX (fallback for reasons that
+# only describe the impact, or whose remediation is too long / elided; checked by the fixture sweep in
+# tests/test_hook.py). If none qualifies the first non-empty one is shown whole, never cut.
 RULE_FIX_OVERRIDE = {
     ("SQL_INJ", "csharp"): "pass values as parameters (@p / SqlParameter / FromSqlInterpolated); "
                            "whitelist column/table names",
+    ("SQL_INJ", "nodejs"): "pass values as parameters, or use the driver's tagged template (sql`` / Prisma $queryRaw``)",
 }
 RULE_FIX = {
     "CERT_VALIDATION_DISABLED": "keep certificate validation on; trust a specific CA or pin the expected certificate",
@@ -51,14 +65,24 @@ RULE_FIX = {
     "ASYNC_PROMISE_EXECUTOR": "make the executor non-async; await inside an async function that returns the promise",
     "CMD_INJ": "use a fixed executable with an argument list (ArgumentList / args array); allowlist request values",
     "CODE_INJECTION": "never evaluate request data as code; map the input to a fixed set of functions",
+    "CORS_PERMISSIVE": "list the trusted origins explicitly (WithOrigins / origin allow-list) instead of any origin",
     "COUNT_INSTEAD_OF_ANY": "use Any() instead of comparing Count() with 0",
-    "DB_NO_PRIMARY_KEY": "add a PRIMARY KEY (inline, table constraint or ALTER TABLE ... ADD PRIMARY KEY)",
+    "COUPON_REUSE_RACE": "mark the coupon used in one conditional UPDATE (WHERE id = ? AND used = false) and check "
+                         "the affected rows, or lock the row",
+    "DB_NO_PRIMARY_KEY": "add a PRIMARY KEY (inline, as a table constraint, or with ALTER TABLE ADD PRIMARY KEY)",
     "DB_RLS_MISSING": "ENABLE ROW LEVEL SECURITY on the table and CREATE POLICY filtering by tenant",
     "DEV_EXCEPTION_PAGE_UNGUARDED": "wrap it in if (env.IsDevelopment())",
+    "DOCKER_ADD_REMOTE_URL": "use ADD --checksum=sha256:<digest>, or RUN curl and verify the file's checksum",
     "INSECURE_COOKIE": "set Secure, HttpOnly and SameSite on the cookie",
     "INSECURE_DESERIALIZATION": "never let the payload name the types: safe serializer / no type info, or a strict type allowlist",
+    "LOG_INTERPOLATION": "use a message template with named placeholders: _log.LogInformation(\"Order {Id}\", id)",
+    "PAYMENT_WEBHOOK_UNVERIFIED": "verify the provider signature, then fetch the payment from the provider API by id "
+                                  "and trust only its status and amount",
     "PROTOTYPE_POLLUTION": "drop __proto__ / constructor / prototype keys before merging, or merge into Object.create(null)",
+    "SCRIPT_NO_SRI": "add integrity=\"sha384-<hash>\" crossorigin=\"anonymous\", or self-host the script",
     "SECURITY_BYPASS_TODO": "implement the pending check (or remove the marker if nothing is skipped)",
+    "SQL_INJ": "pass request values as bound parameters; never build SQL text from them",
+    "THREAD_SLEEP_IN_ASYNC": "use await Task.Delay(delay, ct) instead of Thread.Sleep",
     "WEAK_CRYPTO": "use SHA-256+ / HMAC-SHA256 / AES-GCM; PBKDF2 / Argon2 / bcrypt for passwords",
 }
 
@@ -75,6 +99,7 @@ _ABBREV = {"e.g.", "i.e.", "etc.", "vs.", "cf."}
 _BOUNDARY_RE = re.compile(r"(?<=\S)[.!?]\s+(?=[A-Z\[(`'\"])")
 _OTHERWISE_RE = re.compile(r"(?:^|[,;]\s*)otherwise\s+", re.I)
 _TAG_RE = re.compile(r"^\[[^\]]{1,20}\]\s*")  # "[PostgreSQL] ..." dialect prefix
+_CLAUSE_END_RE = re.compile(r": |; ")
 
 
 @dataclass
@@ -83,21 +108,35 @@ class Group:
     severity: str
     lines: list[int]
     findings: list[dict] = field(default_factory=list)
+    parts: list["Group"] = field(default_factory=list)  # per-severity groups of a merged H/M group
 
     @property
     def count(self) -> int:
-        return len(self.lines)
+        return sum(p.count for p in self.parts) if self.parts else len(self.lines)
 
 
-def clip(text: str, limit: int) -> str:
-    """Collapse whitespace; shorten at a word boundary only (never inside an identifier)."""
-    text = " ".join((text or "").split())
-    if len(text) <= limit:
+def squash(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def fits(text: str, limit: int) -> bool:
+    """A complete one-liner: non-empty, within `limit`, and no `...` (elided code reads as a truncated line)."""
+    return bool(text) and len(text) <= limit and "..." not in text
+
+
+def shorten_clause(text: str, limit: int) -> str:
+    """Longest leading complete clause that fits: cut before `: ` / `; `, or drop a final parenthetical that closes
+    the text. Never adds `...`; returns the text unchanged when no such clause fits (it is shown whole)."""
+    text = squash(text)
+    if fits(text, limit):
         return text
-    cut = text.rfind(" ", 0, limit - 3)
-    if cut <= 0:
-        return text  # one huge token: keep it whole rather than cut an identifier
-    return text[:cut].rstrip(" ,;:") + "..."
+    cands = [text[:m.start()] for m in _CLAUSE_END_RE.finditer(text)]
+    if text.endswith(")") and " (" in text:
+        head = text[:text.rfind(" (")]
+        if head.count("(") == head.count(")"):
+            cands.append(head)
+    cands = [c.rstrip(" ,") for c in cands if fits(c.rstrip(" ,"), limit) and len(c.split()) >= 3]
+    return max(cands, key=len) if cands else text
 
 
 def _is_imperative(clause: str) -> bool:
@@ -159,11 +198,21 @@ def _most_common(values: list[str]) -> str:
     return Counter(vals).most_common(1)[0][0] if vals else ""
 
 
-def cause_of(group: Group) -> str:
+def raw_cause(group: Group) -> str:
+    """The full, unshortened cause (also the H/M merge key)."""
     if group.rule in RULE_CAUSE:
         return RULE_CAUSE[group.rule]
-    return _most_common([f.get("guard") or "" for f in group.findings]) \
-        or _first_sentence(_most_common([f.get("reason") or "" for f in group.findings]))
+    return squash(_most_common([f.get("guard") or "" for f in group.findings])
+                  or _first_sentence(_most_common([f.get("reason") or "" for f in group.findings])))
+
+
+def cause_of(group: Group) -> str:
+    raw = raw_cause(group)
+    if fits(raw, CAUSE_CHARS):
+        return raw
+    if group.rule in RULE_CAUSE_SHORT:
+        return RULE_CAUSE_SHORT[group.rule]
+    return shorten_clause(raw, CAUSE_CHARS)
 
 
 def language_of(finding: dict) -> str:
@@ -172,13 +221,15 @@ def language_of(finding: dict) -> str:
 
 
 def fix_of(group: Group) -> str:
-    own = _most_common([f.get("fix") or "" for f in group.findings])
-    if own:
-        return own
     lang = _most_common([language_of(f) for f in group.findings])
-    if (group.rule, lang) in RULE_FIX_OVERRIDE:
-        return RULE_FIX_OVERRIDE[(group.rule, lang)]
-    return derive_fix(_most_common([f.get("reason") or "" for f in group.findings])) or RULE_FIX.get(group.rule, "")
+    cands = [_most_common([squash(f.get("fix") or "") for f in group.findings]),
+             RULE_FIX_OVERRIDE.get((group.rule, lang), ""),
+             squash(derive_fix(_most_common([f.get("reason") or "" for f in group.findings]))),
+             RULE_FIX.get(group.rule, "")]
+    for c in cands:
+        if fits(c, FIX_CHARS):
+            return c
+    return next((c for c in cands if c), "")
 
 
 def group_findings(findings: list[dict]) -> list[Group]:
@@ -194,9 +245,40 @@ def group_findings(findings: list[dict]) -> list[Group]:
     return sorted(groups.values(), key=lambda g: (-SEVERITY_RANK[g.severity], -g.count, g.lines[0], g.rule))
 
 
+def merge_high_medium(groups: list[Group]) -> list[Group]:
+    """Fold the medium group of a rule into its high group when both have the same full cause and the same fix."""
+    high = {g.rule: g for g in groups if g.severity == "high"}
+    out: list[Group] = []
+    merged: dict[str, Group] = {}
+    for g in groups:
+        h = high.get(g.rule)
+        if g.severity == "medium" and h is not None \
+                and (raw_cause(h), fix_of(h)) == (raw_cause(g), fix_of(g)):
+            merged[g.rule] = Group(g.rule, "high", sorted(set(h.lines + g.lines)), h.findings + g.findings, [h, g])
+    for g in groups:
+        if g.rule in merged:
+            if g.severity == "high":
+                out.append(merged[g.rule])
+            continue
+        out.append(g)
+    return sorted(out, key=lambda g: (-SEVERITY_RANK[g.severity], -g.count, g.lines[0], g.rule))
+
+
 def fmt_lines(lines: list[int], limit: int) -> str:
     shown = ", ".join(f"L{n}" for n in lines[:limit])
     return shown + (f" +{len(lines) - limit}" if len(lines) > limit else "")
+
+
+def group_head(g: Group) -> str:
+    if not g.parts:
+        return f"{g.severity[0].upper()} {g.rule} x{g.count} @ {fmt_lines(g.lines, MAX_BLOCKING_LINES)}"
+    budget, segs = MAX_BLOCKING_LINES, []
+    for p in g.parts:
+        limit = max(1, budget)
+        segs.append(f"{p.count}{p.severity[0].upper()} @ {fmt_lines(p.lines, limit)}")
+        budget -= min(limit, p.count)
+    sev = "/".join(p.severity[0].upper() for p in g.parts)
+    return f"{sev} {g.rule} x{g.count} ({'; '.join(segs)})"
 
 
 def details_command(rel_path: str) -> str:
@@ -221,10 +303,11 @@ def render(name: str, rel_path: str, blocking: list[dict], new_low: list[dict], 
     else:
         out = [f"vetgate {name}: PASS. No blocking fixes required."]
 
-    bgroups = group_findings(blocking)
+    bgroups = merge_high_medium(group_findings(blocking))
     for g in bgroups[:MAX_BLOCKING_GROUPS]:
-        out.append(f"  {g.severity[0].upper()} {g.rule} x{g.count} @ {fmt_lines(g.lines, MAX_BLOCKING_LINES)}")
-        cause, fix = clip(cause_of(g), CAUSE_CHARS), clip(fix_of(g), FIX_CHARS)
+        out.append(f"  {group_head(g)}")
+        rep = g.parts[0] if g.parts else g  # merged: the parts' (identical, compared) cause and fix
+        cause, fix = cause_of(rep), fix_of(rep)
         if cause:
             out.append(f"    cause: {cause}")
         if fix:

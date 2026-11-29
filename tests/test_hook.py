@@ -129,17 +129,75 @@ def test_no_truncation_of_identifiers_and_overflow_counts():
         assert f"{long_rule}_{i} x1 @ L{100 + i}" in text
     assert "+3 more groups" in text
     assert f'details: vetgate "{path}" --focus all --format text' in text
-    assert "..." in text and all(len(ln) < 160 for ln in text.splitlines() if "cause:" in ln or "fix:" in ln)
+    assert "..." not in text  # free text is never cut either: shown whole when no complete shorter form exists
+    assert f"fix: use {'word ' * 79}word" in text
     many = [f("SQL_INJ", n) for n in range(1, 40)]
     text, _ = hookfmt.render("a.cs", "a.cs", many, [])
     assert "L15 +24" in text and "L16" not in text
 
 
-def test_clip_cuts_only_at_word_boundaries():
-    text = "use ProcessStartInfo.ArgumentList.Add(value) per argument with a fixed executable"
-    out = hookfmt.clip(text, 40)
-    assert out.endswith("...") and text.startswith(out[:-3]) and text[len(out) - 3] == " "
-    assert hookfmt.clip("A" * 300, 50) == "A" * 300  # one giant identifier is kept whole
+def test_cause_shortens_only_to_a_complete_clause():
+    s = hookfmt.shorten_clause
+    long = "no signature check and no provider fetch: no Stripe constructEvent / MercadoPago x-signature HMAC / " \
+           "PayPal verify-webhook-signature"
+    assert s(long, 100) == "no signature check and no provider fetch"
+    assert s("no row-level security policy (ALTER TABLE ... ENABLE ROW LEVEL SECURITY + CREATE POLICY)", 60) == \
+        "no row-level security policy"
+    assert s("short enough", 100) == "short enough"
+    assert s("A" * 300, 50) == "A" * 300  # no clause boundary: kept whole, never cut
+
+
+def test_fix_falls_back_instead_of_eliding():
+    elided = f("COUPON_REUSE_RACE", 3, "medium", reason="Race. Use one atomic UPDATE ... WHERE id = ? AND used = false.")
+    assert hookfmt.fix_of(hookfmt.Group("COUPON_REUSE_RACE", "medium", [3], [elided])) == \
+        hookfmt.RULE_FIX["COUPON_REUSE_RACE"]
+    too_long = f("PAYMENT_WEBHOOK_UNVERIFIED", 3, reason="Forged. Verify " + "the signature carefully " * 8 + ".")
+    assert hookfmt.fix_of(hookfmt.Group("PAYMENT_WEBHOOK_UNVERIFIED", "high", [3], [too_long])) == \
+        hookfmt.RULE_FIX["PAYMENT_WEBHOOK_UNVERIFIED"]
+
+
+PRICE_REASON = "The client controls the price. Send only product ids and quantities, and load the unit price on the server."
+
+
+def test_merges_high_and_medium_with_same_cause_and_fix():
+    guard = "price not reloaded from the catalog"
+    blocking = [f("CLIENT_TRUSTED_PRICE", n, guard=guard, reason=PRICE_REASON) for n in (163, 21, 37)]
+    blocking += [f("CLIENT_TRUSTED_PRICE", 75, "medium", guard=guard, reason=PRICE_REASON)]
+    blocking += [f("COUPON_REUSE_RACE", 139, "medium", guard="no transaction",
+                   reason="Race. Use one conditional UPDATE and check the affected rows.")]
+    text, _ = hookfmt.render("CheckoutController.cs", "src/CheckoutController.cs", blocking, [])
+    lines = text.splitlines()
+    assert lines[0] == "vetgate CheckoutController.cs: FAIL 3H 2M. Resolve blocking issues now."
+    assert lines[1] == "  H/M CLIENT_TRUSTED_PRICE x4 (3H @ L21, L37, L163; 1M @ L75)"
+    assert lines[2] == f"    cause: {guard}"
+    assert lines[3] == "    fix: send only product ids and quantities, and load the unit price on the server"
+    assert lines[4] == "  M COUPON_REUSE_RACE x1 @ L139"
+    assert text.count("cause:") == 2 and text.count("CLIENT_TRUSTED_PRICE") == 1
+
+
+def test_keeps_high_and_medium_apart_when_cause_or_fix_differ():
+    reason = "Forged notifications mark orders paid. Verify the provider signature, then fetch the payment by id."
+    blocking = [f("PAYMENT_WEBHOOK_UNVERIFIED", 104, guard="no signature check and no provider fetch", reason=reason),
+                f("PAYMENT_WEBHOOK_UNVERIFIED", 113, "medium", guard="status written before the provider fetch",
+                  reason=reason)]
+    text, _ = hookfmt.render("a.cs", "a.cs", blocking, [])
+    assert "  H PAYMENT_WEBHOOK_UNVERIFIED x1 @ L104\n    cause: no signature check and no provider fetch" in text
+    assert "  M PAYMENT_WEBHOOK_UNVERIFIED x1 @ L113\n    cause: status written before the provider fetch" in text
+    assert "H/M" not in text
+    same_cause = [f("CLIENT_TRUSTED_PRICE", 1, guard="g", reason=PRICE_REASON),
+                  f("CLIENT_TRUSTED_PRICE", 2, "medium", guard="g", reason="Bad. Compare with the catalog price.")]
+    text, _ = hookfmt.render("a.cs", "a.cs", same_cause, [])
+    assert "  H CLIENT_TRUSTED_PRICE x1 @ L1" in text and "  M CLIENT_TRUSTED_PRICE x1 @ L2" in text
+    # min_severity = "high": mediums are not blocking, nothing to merge
+    text, _ = hookfmt.render("a.cs", "a.cs", same_cause[:1], same_cause[1:], blocking_severity="high")
+    assert "H/M" not in text and "low (new, non-blocking): M CLIENT_TRUSTED_PRICE x1 @ L2" in text
+
+
+def test_merged_group_line_budget_is_shared():
+    blocking = [f("SQL_INJ", n) for n in range(1, 21)] + [f("SQL_INJ", n, "medium") for n in (50, 51)]
+    text, _ = hookfmt.render("a.cs", "a.cs", blocking, [])
+    assert text.startswith("vetgate a.cs: FAIL 20H 2M.")
+    assert "  H/M SQL_INJ x22 (20H @ L1, " in text and "L15 +5; 2M @ L50 +1)" in text
 
 
 def test_derive_fix_from_reason_shapes():
@@ -167,10 +225,22 @@ def test_every_fixture_rule_gets_a_cause_and_fix():
         for x in finalize(p, raw, "low", src):
             groups.setdefault(x["rule"], []).append(x)
     assert groups
-    missing = sorted({(x["rule"], x["reason"][:60]) for fs in groups.values() for x in fs
-                      if not hookfmt.fix_of(hookfmt.Group(x["rule"], x["severity"], [1], [x]))
-                      or not hookfmt.cause_of(hookfmt.Group(x["rule"], x["severity"], [1], [x]))})
-    assert not missing, f"add an imperative sentence to the reason or a RULE_FIX entry: {missing}"
+    missing, bad_fix, bad_cause = set(), set(), set()
+    for x in (x for fs in groups.values() for x in fs):
+        g = hookfmt.Group(x["rule"], x["severity"], [1], [x])
+        fix, cause = hookfmt.fix_of(g), hookfmt.cause_of(g)
+        if not fix or not cause:
+            missing.add((x["rule"], x["reason"][:60]))
+        # the rendered fix line is the whole remediation: never elided, never over the budget
+        if "..." in fix or len(fix) > hookfmt.FIX_CHARS:
+            bad_fix.add((x["rule"], fix))
+        if cause.endswith("...") or len(cause) > hookfmt.CAUSE_CHARS:
+            bad_cause.add((x["rule"], cause))
+        text, _ = hookfmt.render("x", "x", [dict(x, severity="high")], [])
+        assert f"    fix: {fix}" in text and all("..." not in ln for ln in text.splitlines() if "fix:" in ln)
+    assert not missing, f"add an imperative sentence to the reason or a RULE_FIX entry: {sorted(missing)}"
+    assert not bad_fix, f"add a complete RULE_FIX / RULE_FIX_OVERRIDE entry: {sorted(bad_fix)}"
+    assert not bad_cause, f"add a RULE_CAUSE_SHORT entry: {sorted(bad_cause)}"
 
 
 def test_fix_follows_the_language_of_the_finding():
@@ -207,6 +277,21 @@ def test_hook_fail_then_session_dedup_of_lows(home, project, monkeypatch, capsys
 
     other = run_hook(monkeypatch, capsys, src, project, session="s-2")
     assert "ASYNC_NO_TRY_CATCH x3" in other  # a new session starts fresh
+
+
+def test_hook_payments_fixture_merges_h_m_and_dedups_lows(home, project, monkeypatch, capsys):
+    src = project / "src" / "CheckoutController.cs"
+    src.write_bytes((ROOT / "fixtures" / "csharp" / "payments_test_fixture.cs").read_bytes())
+    first = run_hook(monkeypatch, capsys, src, project)
+    lines = first.splitlines()
+    assert lines[0] == "vetgate CheckoutController.cs: FAIL 4H 3M. Resolve blocking issues now."
+    assert lines[1] == "  H/M CLIENT_TRUSTED_PRICE x4 (3H @ L21, L37, L163; 1M @ L75)"
+    assert "  H PAYMENT_WEBHOOK_UNVERIFIED x1 @ L104" in lines and "  M PAYMENT_WEBHOOK_UNVERIFIED x1 @ L113" in lines
+    assert "  M COUPON_REUSE_RACE x1 @ L139" in lines
+    assert first.count("CLIENT_TRUSTED_PRICE") == 1 and "low (new, non-blocking): " in first
+    assert not any("..." in ln for ln in lines if ln.lstrip().startswith(("fix:", "cause:")))
+    second = run_hook(monkeypatch, capsys, src, project)
+    assert second.splitlines()[:2] == lines[:2] and "low (new" not in second  # lows already shown
 
 
 def test_hook_pass_and_repo_fallback_without_session(home, project, monkeypatch, capsys):

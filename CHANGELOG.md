@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+- Hook output: the high and medium groups of one rule are merged into one `H/M RULE xN (aH @ ...; bM @ ...)` group when their cause and fix are identical (kept apart otherwise, e.g. `PAYMENT_WEBHOOK_UNVERIFIED`). `fix:` is never elided or cut: a too-long or `...` remediation falls back to a complete per-rule `RULE_FIX` text; `cause:` is shortened only to a complete leading clause (or a per-rule `RULE_CAUSE_SHORT`). The fixture sweep test checks every rule.
+- npm launcher: PATH entries are now rejected inside the whole enclosing project (nearest `.git` / `package.json` / `pyproject.toml` / `composer.json` / `*.sln` / `*.csproj` above the cwd, not past home), and any `node_modules/.bin` at or above the cwd is always skipped (also for `VIRTUAL_ENV`; `VETGATE_BIN` still wins). Path containment compares whole segments after realpath (a `..foo` directory is no longer misread; Windows: both separators, case-insensitive).
+
 ## 0.9.1
 - C# SQL_INJ: `FromSql(...)` is judged per call (interpolated string = parameterized) instead of by a file-wide `FormattableString` text match; the literal-helper exemption only applies to a bare helper call.
 - **npm launcher (`npm/`, not published yet).** `npx vetgate` / `npm i -g vetgate` run the Python engine; no

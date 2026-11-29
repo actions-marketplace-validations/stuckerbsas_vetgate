@@ -84,38 +84,138 @@ function isOwnShim(file) {
   }
 }
 
-function normPath(p, platform) {
-  const real = realpathOrSelf(p);
-  return platform === 'win32' ? real.toLowerCase() : real;
+function pathFor(platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
 }
 
+function realpathHost(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return fs.realpathSync(p);
+  }
+}
+
+// Canonical form of an absolute path: symlinks / junctions (and 8.3 names on Windows) resolved for the longest
+// existing ancestor, the missing tail appended; a path the host cannot resolve falls back to path.resolve.
+function canonical(p, platform) {
+  const P = pathFor(platform);
+  if (!path.isAbsolute(p)) return P.resolve(p);
+  const rest = [];
+  let cur = path.resolve(p);
+  for (;;) {
+    try {
+      return path.join(realpathHost(cur), ...rest);
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      rest.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function pathKey(p, platform) {
+  const c = canonical(p, platform);
+  return platform === 'win32' ? c.toLowerCase() : c;
+}
+
+// Whole-segment containment: `<root>/..foo` is inside, `<root>/../x` and another drive are not.
+// On win32 both separators count and the comparison is case-insensitive.
 function isInside(child, root, platform) {
-  const rel = path.relative(normPath(root, platform), normPath(child, platform));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const P = pathFor(platform);
+  const rel = P.relative(pathKey(root, platform), pathKey(child, platform));
+  if (rel === '') return true;
+  const up = platform === 'win32' ? /^\.\.(?:[\\/]|$)/ : /^\.\.(?:\/|$)/;
+  return !up.test(rel) && !P.isAbsolute(rel);
 }
 
-// The current directory is usually the repo being scanned and is untrusted, except the home
-// directory and a filesystem root (a fresh terminal; nothing is scanned "from" there by default).
-function cwdIsUntrusted(cwd, platform) {
-  const real = normPath(cwd, platform);
-  return real !== normPath(os.homedir(), platform) && path.dirname(real) !== real;
+function isFsRoot(p, platform) {
+  const P = pathFor(platform);
+  return P.dirname(p) === p;
 }
 
-// PATH directories that may hold executables. Relative entries are always skipped; entries inside an
-// untrusted cwd (e.g. a planted node_modules/.bin) are skipped too, except the bin / Scripts directory
-// of the activated virtualenv (VIRTUAL_ENV).
+const PROJECT_MARKERS = ['.git', 'package.json', 'pyproject.toml', 'composer.json'];
+
+function hasProjectMarker(dir) {
+  if (PROJECT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) return true;
+  try {
+    return fs.readdirSync(dir).some((n) => /\.(sln|csproj)$/i.test(n));
+  } catch {
+    return false;
+  }
+}
+
+// The untrusted root: the nearest enclosing project directory of the cwd (marker files above), else the cwd
+// itself. The home directory and a filesystem root are never a project root (a dotfiles ~/.git would otherwise
+// distrust ~/.local/bin) and stop the walk; a cwd that is home or a root has no untrusted root at all.
+function untrustedRoot(ctx) {
+  if (ctx.untrustedRoot !== undefined) return ctx.untrustedRoot;
+  const { platform } = ctx;
+  const P = pathFor(platform);
+  const cwd = canonical(ctx.cwd, platform);
+  const homeKey = pathKey(ctx.home, platform);
+  const atStop = (d) => isFsRoot(d, platform) || pathKey(d, platform) === homeKey;
+  let root = null;
+  if (!atStop(cwd)) {
+    root = cwd;
+    for (let d = cwd; !atStop(d); d = P.dirname(d)) {
+      if (hasProjectMarker(d)) {
+        root = d;
+        break;
+      }
+    }
+  }
+  ctx.untrustedRoot = root;
+  return root;
+}
+
+// Owners X of `<X>/node_modules/.bin` for both the literal and the canonical form of `dir`, so a linked
+// node_modules (pnpm store, junction) or a link pointing at a node_modules/.bin is still recognised.
+function nodeModulesBinOwners(dir, platform) {
+  const P = pathFor(platform);
+  const eq = (a, b) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const literal = path.isAbsolute(dir) ? path.resolve(dir) : P.resolve(dir);
+  const owners = [];
+  for (const form of [literal, canonical(dir, platform)]) {
+    if (eq(P.basename(form), '.bin') && eq(P.basename(P.dirname(form)), 'node_modules')) {
+      owners.push(P.dirname(P.dirname(form)));
+    }
+  }
+  return owners;
+}
+
+function isNodeModulesBin(dir, platform) {
+  return nodeModulesBinOwners(dir, platform).length > 0;
+}
+
+// `<X>/node_modules/.bin` where X is the cwd or one of its ancestors (npm run / npx add every one of them to
+// PATH). Checked up to the filesystem root, also when the cwd is home or a root.
+function isAncestorNodeModulesBin(dir, ctx) {
+  return nodeModulesBinOwners(dir, ctx.platform).some((owner) => isInside(ctx.cwd, owner, ctx.platform));
+}
+
+// PATH directories that may hold executables. Skipped: relative entries, any node_modules/.bin at or above the
+// cwd, and entries inside the untrusted root (the enclosing project, see untrustedRoot). The bin / Scripts
+// directory of the activated virtualenv (VIRTUAL_ENV) stays trusted unless it is a node_modules/.bin.
+// VETGATE_BIN (checked before PATH) is the way to use an executable from a skipped directory.
 function trustedPathDirs(ctx) {
-  const { env, platform, cwd } = ctx;
+  const { env, platform } = ctx;
+  const P = pathFor(platform);
   const pathValue = getEnv(env, 'PATH', platform) || '';
   const delimiter = platform === 'win32' ? ';' : ':';
   const venv = getEnv(env, 'VIRTUAL_ENV', platform);
-  const venvBin = venv && path.isAbsolute(venv) ? path.join(venv, platform === 'win32' ? 'Scripts' : 'bin') : null;
+  // Joined with the host path module when the host can resolve it, so it compares equal to the PATH entry.
+  const venvJoin = venv && path.isAbsolute(venv) ? path : P;
+  const venvBin = venv && P.isAbsolute(venv) ? venvJoin.join(venv, platform === 'win32' ? 'Scripts' : 'bin') : null;
+  const root = untrustedRoot(ctx);
   const dirs = [];
   for (const raw of pathValue.split(delimiter)) {
     const dir = raw.replace(/^"(.*)"$/, '$1');
-    if (!dir || !path.isAbsolute(dir)) continue;
-    const isVenvBin = venvBin !== null && normPath(dir, platform) === normPath(venvBin, platform);
-    if (!isVenvBin && cwdIsUntrusted(cwd, platform) && isInside(dir, cwd, platform)) {
+    if (!dir || !P.isAbsolute(dir)) continue;
+    const isVenvBin =
+      venvBin !== null && pathKey(dir, platform) === pathKey(venvBin, platform) && !isNodeModulesBin(dir, platform);
+    if (isAncestorNodeModulesBin(dir, ctx) || (!isVenvBin && root !== null && isInside(dir, root, platform))) {
       ctx.skipped.push(dir);
       continue;
     }
@@ -282,7 +382,7 @@ function resolve(command, options = {}) {
   const platform = options.platform || process.platform;
   const probePython = options.probePython || defaultProbePython;
   const probeVersion = options.probeVersion || defaultProbeVersion;
-  const ctx = { env, platform, cwd: options.cwd || process.cwd(), skipped: [] };
+  const ctx = { env, platform, cwd: options.cwd || process.cwd(), home: options.home || os.homedir(), skipped: [] };
   const spec = COMMANDS[command];
   if (!spec) throw new LauncherError(`vetgate (npm): unknown command ${command}`, EXIT_NOT_FOUND);
 
@@ -322,7 +422,7 @@ function resolve(command, options = {}) {
     if (uvx) return { file: uvx, args: ['--from', pin, command], source: 'uvx', version: null };
   }
 
-  throw new LauncherError(notFoundMessage(command, [...new Set(ctx.skipped)]), EXIT_NOT_FOUND);
+  throw new LauncherError(notFoundMessage(command, [...new Set(ctx.skipped)], ctx.untrustedRoot), EXIT_NOT_FOUND);
 
   function versionOf(cmd, file) {
     // Only `vetgate` answers --version; the hook reads stdin and must not be probed.
@@ -331,10 +431,13 @@ function resolve(command, options = {}) {
   }
 }
 
-function notFoundMessage(command, skippedDirs = []) {
+function notFoundMessage(command, skippedDirs = [], root = null) {
   const skipped = skippedDirs.length
     ? [
-        'Ignored PATH entries inside the current directory (untrusted repo): ' + skippedDirs.join(', '),
+        'Ignored untrusted PATH entries (inside the current project' +
+          (root ? ` ${root}` : '') +
+          ', or a node_modules/.bin at or above the current directory): ' +
+          skippedDirs.join(', '),
         'Run from another directory or set VETGATE_BIN to use one of them.',
       ]
     : [];
@@ -442,4 +545,5 @@ module.exports = {
   parseVersion,
   exitCodeForSignal,
   notFoundMessage,
+  isInside,
 };

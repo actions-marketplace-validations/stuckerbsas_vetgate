@@ -1,7 +1,8 @@
 """Claude Code PostToolUse hook (`vetgate-hook`): run the gate on the file just edited and feed findings back to the agent.
 
 Output (vetgate/hookfmt.py): `vetgate <file>: FAIL nH nM. Resolve blocking issues now.` with one group per rule +
-severity (exact lines, one `cause:` and one `fix:` line), or `vetgate <file>: PASS. No blocking fixes required.`
+severity (exact lines, one `cause:` and one complete, never-elided `fix:` line; the H and M groups of one rule
+are shown as one `H/M RULE xN (aH @ ...; bM @ ...)` group when their cause and fix are identical), or `vetgate <file>: PASS. No blocking fixes required.`
   - blocking findings (medium+, or high+ when .vetgate.toml sets min_severity = "high") anywhere in the file,
     always shown, never deduplicated;
   - low (non-blocking) findings only on lines changed vs git HEAD (all lines if untracked / no git), and only the

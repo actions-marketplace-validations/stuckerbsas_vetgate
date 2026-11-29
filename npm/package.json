@@ -1,6 +1,6 @@
 {
   "name": "vetgate",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "npm launcher for vetgate, the local security and quality gate for LLM-written code (runs the Python engine from PyPI).",
   "keywords": ["security", "sast", "llm", "code-review", "claude-code", "pre-commit"],
   "homepage": "https://github.com/stuckerbsas/vetgate",

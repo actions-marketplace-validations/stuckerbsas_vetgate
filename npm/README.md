@@ -31,11 +31,22 @@ Checked in this order on every run (no install scripts):
 
 Nothing found: exit 127 with install instructions. Not executable: exit 126.
 
-The current directory is treated as untrusted (it is usually the repo being scanned): relative `PATH` entries and
-`PATH` entries inside it are skipped (except the activated `VIRTUAL_ENV`), and `python` runs with
+The project you run from is treated as untrusted (it is usually the repo being scanned). The untrusted root is
+the nearest directory at or above the current directory that contains `.git`, `package.json`, `pyproject.toml`,
+`composer.json` or a `*.sln` / `*.csproj` (the walk stops before the home directory and a filesystem root;
+without a marker it is the current directory). Skipped `PATH` entries: relative ones, those inside the untrusted
+root, and any `node_modules/.bin` at or above the current directory (also when running from home). The activated
+`VIRTUAL_ENV`'s `bin` / `Scripts` stays usable unless it is a `node_modules/.bin`. `python` runs with
 `PYTHONSAFEPATH=1` plus a bootstrap that drops the current directory from `sys.path`, so a planted `vetgate/` or
-`json.py` is never imported. A dev checkout is therefore not picked up when you run from the repo root; run from
-another directory or set `VETGATE_BIN`. The home directory and a filesystem root are not treated as untrusted.
+`json.py` is never imported.
+
+Trade-off: an engine installed inside the project (a tools dir, a non-activated `.venv`, a local
+`node_modules/.bin`) is not picked up from any directory of that project, and a stray marker file in a parent
+directory widens the untrusted root to that parent. The nearest marker wins: from a sub-package with its own `package.json`, the
+outer repo's directories outside that sub-package are not treated as untrusted. Run from another directory, activate the venv, or set
+`VETGATE_BIN` (an explicit path is always used, even inside the project or a `node_modules/.bin`). Markers in the
+home directory itself (a dotfiles repo) are ignored.
+
 If the engine version differs from this package's version, one warning line goes to stderr
 (`VETGATE_NPM_SKIP_VERSION_CHECK=1` hides it; it also skips the extra `vetgate --version` call).
 
