@@ -6,6 +6,7 @@ exact (ranges, floating `1.*`, `$(Var)`, git / file / workspace references) are 
 import json
 import os
 import re
+from urllib.parse import urlsplit
 
 try:
     import tomllib
@@ -29,6 +30,9 @@ PY_DEV_RE = re.compile(r"(?i)dev|test|lint|doc|type|check|ci\b")
 PUBLIC_NPM_HOSTS = ("https://registry.npmjs.org/", "https://registry.yarnpkg.com/", "https://registry.npmmirror.com/")
 EXACT_RE = re.compile(r"^v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 PY_EXACT_RE = re.compile(r"(?i)^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[\w.]+)?$")
+# Composer dist / source / repository hosts that are public (the domain itself or a subdomain of it).
+# repo.packagist.com is Private Packagist: not public.
+PUBLIC_COMPOSER_DOMAINS = ("packagist.org", "github.com", "gitlab.com", "bitbucket.org")
 COMPOSER_PLATFORM_RE = re.compile(r"^(?:php|php-64bit|hhvm|composer|composer-plugin-api|composer-runtime-api|ext-.+|lib-.+)$")
 
 
@@ -49,6 +53,7 @@ class ParseResult:
     skipped: int = 0            # entries without an exact version (ranges, floating, git, private...)
     error: str | None = None
     unpinned: list = field(default_factory=list)   # Unpinned records (DEPENDENCY_UNPINNED, offline)
+    private: set = field(default_factory=set)      # (ecosystem, name) from a private source: never sent, anywhere
 
 
 @dataclass
@@ -259,19 +264,22 @@ def parse_package_lock(path: Path) -> ParseResult:
     text = _read(path)
     data = json.loads(text)
     lines = _Lines(text)
-    pkgs, skipped = [], 0
+    pkgs, skipped, private = [], 0, set()
     if isinstance(data.get("packages"), dict):  # lockfile v2 / v3
         for key, entry in data["packages"].items():
             if not key or not isinstance(entry, dict) or "node_modules/" not in key:
                 continue  # root project and workspace folders are never sent
             name = entry.get("name") or key.rsplit("node_modules/", 1)[1]
             exact = _exact(entry.get("version", ""))
-            if entry.get("link") or not exact or not _public_npm(entry):
+            if not _public_npm(entry):
+                private.add(("npm", name))
+                continue
+            if entry.get("link") or not exact:
                 skipped += 1
                 continue
             pkgs.append(Package("npm", name, exact, path, lines.key(key) or 1,
                                 bool(entry.get("dev")), lockfile=True))  # devOptional can ship: prod
-        return ParseResult(pkgs, skipped)
+        return ParseResult(pkgs, skipped, private=private)
 
     def walk(deps: dict):  # lockfile v1: nested "dependencies"
         nonlocal skipped
@@ -279,14 +287,16 @@ def parse_package_lock(path: Path) -> ParseResult:
             if not isinstance(entry, dict):
                 continue
             exact = _exact(entry.get("version", ""))
-            if not exact or not _public_npm(entry):
+            if not _public_npm(entry):
+                private.add(("npm", name))
+            elif not exact:
                 skipped += 1
             else:
                 pkgs.append(Package("npm", name, exact, path, lines.key(name, near=f'"{exact}"') or 1,
                                     bool(entry.get("dev")), lockfile=True))
             walk(entry.get("dependencies"))
     walk(data.get("dependencies"))
-    return ParseResult(pkgs, skipped)
+    return ParseResult(pkgs, skipped, private=private)
 
 
 def _split_spec(spec: str) -> tuple[str, str]:
@@ -300,7 +310,7 @@ def parse_yarn_lock(path: Path) -> ParseResult:
     """yarn v1 (`version "1.2.3"`) and berry (`version: 1.2.3`) lockfiles; one package per entry header line."""
     text = _read(path)
     _, dev = _npm_direct(path.parent)
-    pkgs, skipped = [], 0
+    pkgs, skipped, private_names = [], 0, set()
     blocks, cur = [], None
     for i, raw in enumerate(text.splitlines(), start=1):
         if not raw.strip() or raw.lstrip().startswith("#"):
@@ -322,23 +332,51 @@ def parse_yarn_lock(path: Path) -> ParseResult:
         exact = _exact(b.get("version", ""))
         private = resolved.startswith("http") and not resolved.startswith(PUBLIC_NPM_HOSTS)
         local = b["range"].startswith(("workspace:", "link:", "file:", "portal:", "patch:", "git", "github:"))             or b.get("version", "").startswith("0.0.0-use.local")
-        if not exact or private or local:
+        if private:
+            private_names.add(("npm", b["name"]))
+            continue
+        if not exact or local:
             skipped += 1
             continue
         pkgs.append(Package("npm", b["name"], exact, path, b["line"], b["name"] in dev, lockfile=True))
-    return ParseResult(pkgs, skipped)
+    return ParseResult(pkgs, skipped, private=private_names)
 
 
 PNPM_KEY_RE = re.compile(r"^  ['\"]?/?((?:@[^/@'\"]+/)?[^/@'\"(]+)[@/]([^:'\"(]+)(?:\([^:]*\))?['\"]?:\s*$")
 
 
+PNPM_TARBALL_RE = re.compile(r"tarball:\s*['\"]?([^,}\s'\"]+)")
+PNPM_LOCAL_RE = re.compile(r"(?:^|[{,\s])(?:type:\s*['\"]?(?:git|directory)\b|directory:|commit:)")
+
+
+def _pnpm_private(resolution: str) -> bool:
+    """A pnpm `resolution` (inline `{...}` or the joined block lines) that is not the public npm registry:
+    a tarball on another host, or a git / directory / commit resolution."""
+    m = PNPM_TARBALL_RE.search(resolution)
+    if m and not m.group(1).startswith(PUBLIC_NPM_HOSTS):
+        return True
+    return bool(PNPM_LOCAL_RE.search(resolution))
+
+
 def parse_pnpm_lock(path: Path) -> ParseResult:
     text = _read(path)
     prod, dev = _npm_direct(path.parent)
-    pkgs, skipped = [], 0
+    pkgs, skipped, private = [], 0, set()
     section = None
-    cur = None
+    cur, res_indent, res_text = None, None, ""
+
+    def close_resolution():
+        nonlocal cur, res_indent, res_text
+        if cur is not None and res_indent is not None and _pnpm_private(res_text):
+            pkgs.remove(cur)
+            private.add(("npm", cur.name))
+            cur = None
+        res_indent, res_text = None, ""
+
     for i, raw in enumerate(text.splitlines(), start=1):
+        indent = len(raw) - len(raw.lstrip(" "))
+        if res_indent is not None and raw.strip() and indent <= res_indent:
+            close_resolution()
         if raw and not raw.startswith((" ", "#")):
             section = raw.split(":")[0].strip()
             cur = None
@@ -355,17 +393,21 @@ def parse_pnpm_lock(path: Path) -> ParseResult:
             cur = Package("npm", m.group(1), exact, path, i, m.group(1) in dev, lockfile=True)
             pkgs.append(cur)
             continue
-        if cur is not None:
-            s = raw.strip()
-            if s == "dev: true":
-                cur.dev = True
-            elif s == "dev: false":
-                cur.dev = False
-            elif s.startswith("tarball:") and not s.split(None, 1)[-1].strip("'\"").startswith(PUBLIC_NPM_HOSTS):
-                pkgs.remove(cur)
-                cur = None
-                skipped += 1
-    return ParseResult(pkgs, skipped)
+        if cur is None:
+            continue
+        s = raw.strip()
+        if res_indent is not None:
+            res_text += " " + s
+        elif s.startswith("resolution:"):
+            res_indent, res_text = indent, s[len("resolution:"):]
+            if res_text.strip().startswith("{"):
+                close_resolution()  # inline mapping: complete on this line
+        elif s == "dev: true":
+            cur.dev = True
+        elif s == "dev: false":
+            cur.dev = False
+    close_resolution()
+    return ParseResult(pkgs, skipped, private=private)
 
 
 def parse_package_json(path: Path) -> ParseResult:
@@ -402,29 +444,110 @@ def npm_open(spec: str) -> bool:
 
 # ------------------------------------------------------------------ Composer
 
+def _host(url: str) -> str | None:
+    """Host of an https/http/ssh URL or an scp-style `git@host:org/repo.git`; None for local paths."""
+    u = (url or "").strip()
+    m = re.match(r"^[\w.-]+@([\w.-]+):(?!//)", u)
+    if m:
+        return m.group(1).lower()
+    if "://" not in u:
+        return None
+    try:
+        return (urlsplit(u).hostname or "").lower() or None
+    except ValueError:
+        return None
+
+
+def public_composer_url(url: str) -> bool:
+    host = _host(url)
+    return bool(host) and any(host == d or host.endswith("." + d) for d in PUBLIC_COMPOSER_DOMAINS)
+
+
+def _composer_entry_private(entry: dict) -> bool:
+    """A composer.lock package installed from a path, or whose dist / source URL is not on a public host."""
+    if str(entry.get("type", "")).lower() == "path":
+        return True
+    for key in ("dist", "source"):
+        ref = entry.get(key)
+        if not isinstance(ref, dict):
+            continue
+        if str(ref.get("type", "")).lower() == "path":
+            return True
+        url = ref.get("url")
+        if isinstance(url, str) and url and not public_composer_url(url):
+            return True
+    return False
+
+
+def composer_repositories(data: dict, base: Path) -> tuple[bool, set[str]]:
+    """(a private repository is declared, package names provided by `path` repositories) from composer.json.
+    Private: packagist.org disabled, any `path` / `artifact` repository, or a vcs / git / composer repository on a
+    non-public host."""
+    repos = data.get("repositories") if isinstance(data, dict) else None
+    items = list(repos.values()) if isinstance(repos, dict) else repos if isinstance(repos, list) else []
+    private, path_names = False, set()
+    for r in items:
+        if r is False or (isinstance(r, dict) and r.get("packagist.org") is False) or \
+                (isinstance(r, dict) and r.get("packagist") is False):
+            private = True
+            continue
+        if not isinstance(r, dict):
+            continue
+        kind = str(r.get("type", "")).lower()
+        url = r.get("url") if isinstance(r.get("url"), str) else ""
+        if kind in {"path", "artifact"}:
+            private = True
+            if kind == "path" and url:
+                try:
+                    for d in base.glob(url) if not Path(url).is_absolute() else [Path(url)]:
+                        cj = d / "composer.json"
+                        if cj.is_file():
+                            name = json.loads(_read(cj)).get("name")
+                            if isinstance(name, str):
+                                path_names.add(name.lower())
+                except (OSError, ValueError, AttributeError, NotImplementedError):
+                    pass
+        elif kind in {"vcs", "git", "github", "gitlab", "bitbucket", "composer", "hg", "svn", "fossil", "perforce"}:
+            if url and not public_composer_url(url):
+                private = True
+    return private, path_names
+
+
 def parse_composer_lock(path: Path) -> ParseResult:
     text = _read(path)
     data = json.loads(text)
     lines = _Lines(text)
-    pkgs, skipped = [], 0
+    pkgs, skipped, private = [], 0, set()
+    try:
+        cj = json.loads(_read(path.parent / "composer.json")) if (path.parent / "composer.json").is_file() else {}
+    except (OSError, ValueError):
+        cj = {}
+    _, path_names = composer_repositories(cj, path.parent)
     for section, dev in (("packages", False), ("packages-dev", True)):
         for entry in data.get(section) or []:
             if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            name = entry["name"].lower()
+            if _composer_entry_private(entry) or name in path_names:
+                private.add(("Packagist", name))
                 continue
             exact = _exact(entry.get("version", ""))
             if not exact:
                 skipped += 1  # dev-master, branches
                 continue
             ln = lines.find(re.compile(r'"name"\s*:\s*"' + re.escape(entry["name"]) + '"'))
-            pkgs.append(Package("Packagist", entry["name"].lower(), _norm(exact), path, ln or 1, dev, lockfile=True))
-    return ParseResult(pkgs, skipped)
+            pkgs.append(Package("Packagist", name, _norm(exact), path, ln or 1, dev, lockfile=True))
+    return ParseResult(pkgs, skipped, private=private)
 
 
 def parse_composer_json(path: Path) -> ParseResult:
+    """Without a lock the source of each package is unknown: when composer.json declares a private repository,
+    every package of the file is treated as private (never sent)."""
     text = _read(path)
     data = json.loads(text) if text.strip() else {}
     lines = _Lines(text)
-    pkgs, skipped, unpinned = [], 0, []
+    pkgs, skipped, unpinned, private = [], 0, [], set()
+    has_private, path_names = composer_repositories(data, path.parent)
     for section, dev in (("require", False), ("require-dev", True)):
         deps = data.get(section) if isinstance(data, dict) else None
         if not isinstance(deps, dict):
@@ -433,13 +556,17 @@ def parse_composer_json(path: Path) -> ParseResult:
             if COMPOSER_PLATFORM_RE.match(name.lower()) or "/" not in name:
                 continue
             exact = _exact(spec) if isinstance(spec, str) else None
+            if has_private or name.lower() in path_names:
+                private.add(("Packagist", name.lower()))  # DEPENDENCY_UNPINNED (offline) still applies below
+                if exact:
+                    continue
             if not exact:
                 skipped += 1
                 if isinstance(spec, str) and spec.strip().lower() in {"*", "", "dev-master", "dev-main"}:
                     unpinned.append(Unpinned("Packagist", name.lower(), spec, path, lines.key(name) or 1, dev))
                 continue
             pkgs.append(Package("Packagist", name.lower(), _norm(exact), path, lines.key(name) or 1, dev))
-    return ParseResult(pkgs, skipped, unpinned=unpinned)
+    return ParseResult(pkgs, skipped, unpinned=unpinned, private=private)
 
 
 # ------------------------------------------------------------------ PyPI
@@ -467,13 +594,81 @@ def _py_pin(spec: str) -> str | None:
     return m.group(1) if m and "*" not in m.group(1) else None
 
 
-def parse_requirements(path: Path) -> ParseResult:
-    """Pinned `name==X` lines only; -r/-c/-e/options, URLs, paths and VCS references are skipped."""
-    pkgs, skipped, unpinned = [], 0, []
-    dev = bool(PY_DEV_RE.search(path.stem.replace("requirements", "")))
+PUBLIC_PYPI_HOSTS = {"pypi.org", "files.pythonhosted.org", "pypi.python.org"}
+REQ_OPTION_RE = re.compile(r"^(--index-url|--extra-index-url|--find-links|--no-index|-i|-f)(?:\s*=\s*|\s+|(?<=-[if]))?(\S*)")
+REQ_INCLUDE_RE = re.compile(r"^(?:-r|--requirement|-c|--constraint)(?:\s*=\s*|\s+)?(\S+)")
+
+
+def _req_lines(path: Path) -> list[tuple[int, str]]:
+    out = []
     for i, raw in enumerate(_read(path).splitlines(), start=1):
         line = re.split(r"(?:^|\s)#", raw, 1)[0].strip().rstrip("\\").strip()
-        if not line or line.startswith(("-", ".", "/")):
+        if line:
+            out.append((i, line))
+    return out
+
+
+def requirements_private_index(path: Path, _seen: set | None = None) -> str | None:
+    """Why every package of a requirements file may come from a private index, or None.
+    `--index-url` / `-i` not on pypi.org, any non-PyPI `--extra-index-url` (pip may pick a package from either index,
+    so the names are possibly private), `--find-links` / `-f`, or `--no-index`. pip applies index options globally,
+    so one in a file included with -r / -c counts too."""
+    seen = _seen if _seen is not None else set()
+    try:
+        seen.add(path.resolve())
+    except OSError:
+        pass
+    for inc in requirements_includes(path):
+        try:
+            if inc.is_file() and inc.resolve() not in seen:
+                why = requirements_private_index(inc, seen)
+                if why:
+                    return why
+        except OSError:
+            continue
+    for _, line in _req_lines(path):
+        m = REQ_OPTION_RE.match(line)
+        if not m:
+            continue
+        opt, val = m.group(1), m.group(2)
+        if opt == "--no-index":
+            return "--no-index"
+        if opt in {"--find-links", "-f"}:
+            return "--find-links"
+        if _host(val) not in PUBLIC_PYPI_HOSTS:
+            return "--extra-index-url" if opt == "--extra-index-url" else "--index-url"
+    return None
+
+
+def requirements_includes(path: Path) -> list[Path]:
+    out = []
+    for _, line in _req_lines(path):
+        m = REQ_INCLUDE_RE.match(line)
+        if m and "://" not in m.group(1):
+            out.append((path.parent / m.group(1)))
+    return out
+
+
+def parse_requirements(path: Path, _seen: set | None = None) -> ParseResult:
+    """Pinned `name==X` lines only; -r/-c/-e/options, URLs, paths and VCS references are skipped.
+    A private index option (see requirements_private_index) makes every package of the file, and of the files it
+    includes with -r / -c, private: never sent."""
+    pkgs, skipped, unpinned, private = [], 0, [], set()
+    dev = bool(PY_DEV_RE.search(path.stem.replace("requirements", "")))
+    private_index = requirements_private_index(path)
+    if private_index:
+        seen = _seen if _seen is not None else {path.resolve()}
+        for inc in requirements_includes(path):
+            try:
+                if inc.is_file() and inc.resolve() not in seen:
+                    seen.add(inc.resolve())
+                    sub = parse_requirements(inc, seen)
+                    private |= {("PyPI", p.name) for p in sub.packages} | sub.private
+                    private |= {("PyPI", u.name) for u in sub.unpinned}
+            except (OSError, ValueError):
+                pass
+    for i, line in _req_lines(path):
+        if line.startswith(("-", ".", "/")):
             continue
         parsed = _pep508(line)
         if parsed is None:
@@ -481,12 +676,14 @@ def parse_requirements(path: Path) -> ParseResult:
             continue
         name, spec = parsed
         pin = _py_pin(spec)
-        if pin:
+        if private_index:
+            private.add(("PyPI", name))
+        if pin and not private_index:
             pkgs.append(Package("PyPI", name, pin, path, i, dev))
-        else:
+        elif not pin:
             skipped += 1
             unpinned.append(Unpinned("PyPI", name, spec or "(any)", path, i, dev))
-    return ParseResult(pkgs, skipped, unpinned=unpinned)
+    return ParseResult(pkgs, skipped, unpinned=unpinned, private=private)
 
 
 def _toml_line(lines: "_Lines", name: str) -> int:

@@ -125,6 +125,18 @@ def _env_checks(args, cfg, targets, candidates, full_scan: bool, results: list[d
         by_file[fpath]["findings"].extend(kept)
 
 
+def _display_dir(d: str) -> str:
+    try:
+        return Path(d).resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return Path(d).as_posix()
+
+
+def _skipped_note(dirs: list[str], limit: int = 5) -> str:
+    shown = ", ".join(dirs[:limit]) + (f" +{len(dirs) - limit} more" if len(dirs) > limit else "")
+    return f"-- skipped {len(dirs)} worktree / build-copy dir(s): {shown} (see skipped_dirs in --format json)"
+
+
 def run(args) -> tuple[dict, int]:
     from .config import apply_severity, is_excluded
     cfg = load_config(args)
@@ -141,6 +153,9 @@ def run(args) -> tuple[dict, int]:
 
     t0 = time.perf_counter()
     targets = [Path(t) for t in args.targets]
+    from . import core, gitignore
+    core.reset_skipped()
+    gitignore.trust_roots(targets)  # git runs only in the repositories that hold the targets
     if args.files_from or args.diff is not None:
         base = targets[0] if targets and targets[0].is_dir() else None
         candidates = files_from_list(args.files_from, base) if args.files_from else files_from_diff(targets[0], args.diff)
@@ -210,6 +225,7 @@ def run(args) -> tuple[dict, int]:
         "elapsed_ms": round((time.perf_counter() - t0) * 1000),
         "unsupported_focus": {k: sorted(v) for k, v in skipped.items()},
         "results": [r for r in results if r["findings"]],
+        "skipped_dirs": sorted(_display_dir(d) for d in core.SKIPPED_DIRS),
         **base_info,
         **deps_info,
     }
@@ -232,6 +248,8 @@ def main(argv=None) -> int:
     if args.format in ("text", "compact", "sarif"):  # json carries them in "notes"
         for note in report.get("notes", []):
             print(f"-- {note}", file=sys.stderr)
+    if args.format in ("text", "compact") and report.get("skipped_dirs"):
+        print(_skipped_note(report["skipped_dirs"]), file=sys.stderr)
     if args.format == "text":
         print(render_text(report["results"]))
         print(f"-- {report['scanned_files']} file(s), {report['total_findings']} finding(s), "

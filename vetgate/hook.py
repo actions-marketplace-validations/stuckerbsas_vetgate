@@ -8,7 +8,6 @@ Silent (no output) when the file is clean or not handled by any language pack. N
 """
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -18,17 +17,12 @@ HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 
 def changed_lines(path: Path) -> set[int] | None:
     """Lines added/modified vs HEAD; None means 'treat every line as changed'."""
-    try:
-        cwd = str(path.parent)
-        tracked = subprocess.run(["git", "-C", cwd, "ls-files", "--error-unmatch", path.name],
-                                 capture_output=True, text=True, timeout=5)
-        if tracked.returncode != 0:
-            return None
-        diff = subprocess.run(["git", "-C", cwd, "diff", "-U0", "HEAD", "--", path.name],
-                              capture_output=True, text=True, timeout=5)
-        if diff.returncode != 0:
-            return None
-    except (OSError, subprocess.SubprocessError):
+    from .gitsafe import run as git
+    tracked = git(path.parent, "ls-files", "--error-unmatch", path.name, timeout=5)
+    if tracked is None or tracked.returncode != 0:
+        return None
+    diff = git(path.parent, "diff", "-U0", "HEAD", "--", path.name, timeout=5)
+    if diff is None or diff.returncode != 0:
         return None
     lines: set[int] = set()
     for m in HUNK_RE.finditer(diff.stdout):

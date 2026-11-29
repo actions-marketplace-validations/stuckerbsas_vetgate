@@ -16,12 +16,20 @@ Files: `.php`, `.phtml`. `vendor/` is skipped. Blade templates (`.blade.php`) on
   function (function-wide for variables).
 - **Validated superglobal reads:** `$_GET['id']` passed to one of those validators clears later reads of the same
   key (quote style ignored) only (1) in the same scope (function / method / closure; top-level script code is its
-  own scope), (2) after the validator call in source order, and (3) inside the block that holds the validator.
-  So a guard clause `if (!is_numeric($_GET['id'])) exit;` covers the rest of the function, and
-  `if (preg_match(..., $_GET['f'])) { ... }` covers its branches; a validator in function A never covers
-  function B, and a validator inside one branch does not cover a sibling branch or code after that branch.
-  Not a dominance check: an `if` condition also covers its `else`, so `if (is_numeric($_GET['id'])) {} else { use }`
-  is not flagged (fixture: `fixtures/php/validation_scope_test_fixture.php`).
+  own scope), (2) after the validator call in source order, and (3) where the validator's **result guards** the read:
+  - inside the consequence of `if (valid(x))` / `elseif (valid(x))` / `while (valid(x))`;
+  - after `if (!valid(x)) { exit; }` in the same block, when the body always leaves it (`exit`, `die`, `return`,
+    `throw`, `break`, `continue`), also for `!a(x) || !b(y)`, and in the `else` of `if (!valid(x))`;
+  - after `valid(x) or die(...)`, `valid(x) || exit`, `valid(x) or throw ...` in the same block;
+  - on the right of `valid(x) && ...`, of `!valid(x) || ...`, and in the true branch of `valid(x) ? ... : ...`;
+  - after `if (valid(x)) { ... } else { exit; }`.
+
+  Not cleared: a discarded result (`is_numeric($_GET['id']);`, also `assert_valid($_GET['id']);` or `check*()`
+  that may throw: wrap it in a guard or suppress the line with a reason), a stored one (`$ok = ctype_digit(...)`), the
+  `else` branch of `if (valid(x))`, the body of `if (!valid(x))`, a negated check whose body does not leave the
+  block, a validator in another function, and a validator inside one branch for a sibling branch or for code
+  after that branch. Plain variables keep the coarser function-wide rule above
+  (fixture: `fixtures/php/validation_scope_test_fixture.php`).
 - **Leading mode** (SSRF, OPEN_REDIRECT): only when request data controls the start of the URL. `$_SERVER`
   values (Host, Referer) do not count there.
 - Scope: one function / method / closure, plus the top-level script. No cross-file or cross-function taint.

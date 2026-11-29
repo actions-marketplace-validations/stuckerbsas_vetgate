@@ -12,11 +12,26 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import gitsafe
+
+
+def _git(*args: str) -> str:
+    """Hardened git in the current directory (vetgate/gitsafe.py); CalledProcessError on failure."""
+    res = gitsafe.run(None, *args, timeout=30)
+    if res is None:
+        raise subprocess.CalledProcessError(127, ["git", *args], "", "git unavailable or timed out")
+    if res.returncode != 0:
+        raise subprocess.CalledProcessError(res.returncode, ["git", *args], res.stdout, res.stderr)
+    return res.stdout
+
 
 def staged() -> list[str]:
-    out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
-                         capture_output=True, text=True, check=True).stdout
+    out = _git("diff", "--cached", "--name-only", "--diff-filter=ACMR")
     return [f for f in out.splitlines() if f.strip()]
+
+
+def git_dir() -> str:
+    return _git("rev-parse", "--git-dir").strip()
 
 
 def main(argv=None) -> int:
@@ -24,14 +39,13 @@ def main(argv=None) -> int:
     from .cli import main as vetgate
     try:
         files = staged()
-        git_dir = subprocess.run(["git", "rev-parse", "--git-dir"], capture_output=True, text=True,
-                                 check=True).stdout.strip()
+        gdir = git_dir()
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"vetgate: not a git repository or git unavailable ({e})", file=sys.stderr)
         return 2
     if not files:
         return 0
-    lst = Path(git_dir) / "vetgate-staged.txt"
+    lst = Path(gdir) / "vetgate-staged.txt"
     lst.write_text("\n".join(files), encoding="utf-8")
     print("vetgate: low findings (not blocking)", file=sys.stderr)
     vetgate(["--files-from", str(lst), "--focus", "all", "--min-severity", "low", "--format", "compact", "--no-fail"])

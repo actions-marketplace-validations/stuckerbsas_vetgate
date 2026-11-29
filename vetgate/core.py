@@ -1,6 +1,5 @@
 """Language-agnostic core: finding schema, severities, file selection, diff mode, rendering."""
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -11,14 +10,60 @@ IGNORED_DIRS = {"bin", "obj", ".git", "node_modules", "Migrations", "TestResults
 # Agent worktrees / scratch copies duplicate the repo. Skipped only below a directory being scanned
 # (relative path), never for a file named explicitly, staged, or edited by the agent.
 AGENT_COPY_DIRS = {".claude", ".worktrees", "worktrees"}
-# Scratch / build copies by name (`.fix-wt`, `wt-foo`, `bin_old2`): same treatment. `publish/` is skipped for
-# code (built from the source already scanned) but kept for config / env files: that folder is what reaches the server.
-AGENT_COPY_RE = re.compile(r"(?i)^(?:\.?[\w.-]*-wt|wt-[\w.-]+|bin_[\w.-]+)$")
+# A name alone never hides code from the scanner (anyone can call a folder `wt-x` or `publish`):
+# - `*-wt` / `wt-*` is skipped only when it is a git worktree: it (or one of its immediate children) holds a `.git`
+#   *file* starting with `gitdir:`;
+# - `bin_*` and `publish` are skipped only when git ignores them (hardened `git check-ignore`, else the .gitignore
+#   parser) and nothing in them is tracked. `publish/` is still scanned for config / env files: that folder is what
+#   reaches the server.
+WORKTREE_NAME_RE = re.compile(r"(?i)^(?:\.?[\w.-]*-wt|wt-[\w.-]+)$")
+BUILD_COPY_RE = re.compile(r"(?i)^bin_[\w.-]+$")
 PUBLISH_DIRS = {"publish"}
+# Directories skipped as copies during this run (CLI: `skipped_dirs` in the JSON report, one stderr line otherwise).
+SKIPPED_DIRS: set[str] = set()
+_copy_cache: dict[tuple[str, bool], bool] = {}
 
 
-def is_copy_dir(part: str, config_file: bool = False) -> bool:
-    return part in AGENT_COPY_DIRS or bool(AGENT_COPY_RE.match(part)) or (not config_file and part in PUBLISH_DIRS)
+def reset_skipped() -> None:
+    SKIPPED_DIRS.clear()
+    _copy_cache.clear()
+
+
+def _is_worktree(d: Path) -> bool:
+    def gitfile(p: Path) -> bool:
+        g = p / ".git"
+        try:
+            return g.is_file() and g.read_text(encoding="utf-8", errors="ignore").lstrip().startswith("gitdir:")
+        except OSError:
+            return False
+    if gitfile(d):
+        return True
+    try:
+        return any(c.is_dir() and gitfile(c) for c in d.iterdir())
+    except OSError:
+        return False
+
+
+def is_copy_dir(path: Path, config_file: bool = False) -> bool:
+    """Is directory `path` an agent / build copy to skip? Decisions are cached and recorded in SKIPPED_DIRS."""
+    name = path.name
+    key = (str(path), config_file)
+    if key in _copy_cache:
+        return _copy_cache[key]
+    skip = False
+    if name in AGENT_COPY_DIRS:
+        skip = True
+    elif WORKTREE_NAME_RE.match(name):
+        skip = _is_worktree(path)
+    elif BUILD_COPY_RE.match(name) or (not config_file and name in PUBLISH_DIRS):
+        from .gitignore import dir_ignored
+        skip = dir_ignored(path)
+    _copy_cache[key] = skip
+    if skip:
+        SKIPPED_DIRS.add(str(path))
+    return skip
+
+
 WHY_FIELDS = ("source", "guard", "sink", "reason")
 
 
@@ -100,7 +145,10 @@ def finalize(path: Path, findings: list[dict], min_severity: str, source: bytes 
 # ------------------------------------------------------------------ file selection
 
 def _git(cwd: Path, *args: str) -> str:
-    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    from . import gitsafe
+    res = gitsafe.run(cwd, *args, timeout=60)
+    if res is None:
+        raise RuntimeError(f"git {' '.join(args)} failed: git unavailable or timed out")
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout
@@ -149,8 +197,18 @@ def expand_targets(targets: list[Path], extensions: set[str], accept=None) -> li
             for f in t.rglob("*"):
                 by_ext = f.suffix.lower() in extensions
                 by_name = not by_ext and bool(accept and accept(f))
+                if not (by_ext or by_name):
+                    continue
                 parts = f.relative_to(t).parts[:-1]
-                if (by_ext or by_name) and not any(p in _skip_dirs(f) or is_copy_dir(p, by_name) for p in parts):
+                if any(p in _skip_dirs(f) - AGENT_COPY_DIRS for p in parts):
+                    continue
+                d, copy = t, False
+                for p in parts:
+                    d = d / p
+                    if is_copy_dir(d, by_name):
+                        copy = True
+                        break
+                if not copy:
                     files.append(f)
         else:
             raise FileNotFoundError(f"Target not found: {t}")

@@ -50,8 +50,11 @@ with `--diff` / `--files-from` (pre-commit) only the listed files. Never from th
 | `ENV_GITIGNORE_GAP` | low | a `.gitignore` line that ignores `.env` while `.env.local` in that folder is not ignored (full scans only) | `.env*`, `.env.*`, `*.local` patterns |
 
 Git state comes from `git ls-files --error-unmatch` (tracked) and `git check-ignore -q` (ignored), run read-only
-with `GIT_OPTIONAL_LOCKS=0`. Outside a git repository vetgate parses the `.gitignore` files itself (nested files,
-`!` negation, `dir/`, anchored patterns, `**`, and no re-include inside an ignored folder).
+and hardened against a hostile `.git/config` (`vetgate/gitsafe.py`: `core.fsmonitor=false`, no hooks, no filters /
+external diff / textconv, no submodules, `GIT_CONFIG_NOSYSTEM=1`). git runs only in the repository that holds the
+scan target: a nested repository inside it (a cloned third-party repo, a submodule) is answered by the parser.
+Outside a git repository vetgate parses the `.gitignore` files itself (nested files, `!` negation, `dir/`, anchored
+patterns, `**`, and no re-include inside an ignored folder).
 
 Suppress with a comment in the file itself, e.g. `# vetgate-ignore: ENV_FILE_NOT_GITIGNORED` on line 1 of a
 committed `.env.production` that only holds public defaults (the Vite / Next.js convention), or in `.gitignore`.

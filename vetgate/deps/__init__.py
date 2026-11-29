@@ -136,9 +136,12 @@ def build_finding(pkg, vulns: list[dict], also_in: list[str], ignore: set[str] |
     return f
 
 
+def _name_key(eco: str, name: str) -> tuple:
+    return (eco, name if eco == "npm" else manifests.py_name(name) if eco == "PyPI" else name.lower())
+
+
 def _identity(p) -> tuple:
-    name = p.name if p.ecosystem == "npm" else manifests.py_name(p.name) if p.ecosystem == "PyPI" else p.name.lower()
-    return (p.ecosystem, name, p.version)
+    return (*_name_key(p.ecosystem, p.name), p.version)
 
 
 def _display(path: Path) -> str:
@@ -150,7 +153,7 @@ def _display(path: Path) -> str:
 
 def collect(paths: list[Path], stop: Path | None = None) -> tuple[dict, dict]:
     """Parse manifests and dedupe package@version. Returns ({identity: [Package...]}, stats)."""
-    stats = {"manifests": 0, "skipped_versions": 0, "notes": [], "unpinned": []}
+    stats = {"manifests": 0, "skipped_versions": 0, "notes": [], "unpinned": [], "private": set()}
     by_id: dict[tuple, list] = {}
     for path in paths:
         res = manifests.parse(path, stop)
@@ -161,19 +164,33 @@ def collect(paths: list[Path], stop: Path | None = None) -> tuple[dict, dict]:
         if res.error:
             stats["notes"].append(f"deps: {res.error}")
         stats["unpinned"] += res.unpinned
+        stats["private"] |= {_name_key(eco, name) for eco, name in res.private}
         for p in res.packages:
             by_id.setdefault(_identity(p), []).append(p)
     return by_id, stats
 
 
-def _private_ids(by_id: dict, cfg: dict, stop: Path | None) -> list[tuple]:
-    """Identities never sent: [deps] private_packages globs, and npm packages from a private registry
-    configured in .npmrc / .yarnrc.yml next to (or above) their manifest."""
+def _private_ids(by_id: dict, cfg: dict, stop: Path | None, private_names: set | None = None,
+                 projects: set | None = None) -> list[tuple]:
+    """Identities never sent: [deps] private_packages globs; names a parser saw coming from a private source in
+    any manifest (private wins over a public-looking occurrence elsewhere); npm packages from a private registry
+    configured in .npmrc / .yarnrc.yml; NuGet ids matched to a private feed of nuget.config
+    (settings.nuget_rules), all next to (or above) their manifest."""
     patterns = (cfg.get("deps") or {}).get("private_packages", [])
     rules: dict[Path, tuple] = {}
+    nuget: dict[Path, settings.NugetRules] = {}
+    private_names = private_names or set()
     out = []
     for ident, occ in by_id.items():
-        private = bool(patterns) and settings.is_private(occ[0].name, patterns)
+        private = (bool(patterns) and settings.is_private(occ[0].name, patterns)) or ident[:2] in private_names
+        if not private and ident[0] == "NuGet":
+            for p in occ:
+                d = p.file.parent
+                if d not in nuget:
+                    nuget[d] = settings.nuget_rules(d, stop)
+                if nuget[d].is_private(p.name, projects or set()):
+                    private = True
+                    break
         if not private and ident[0] == "npm":
             for p in occ:
                 d = p.file.parent
@@ -205,12 +222,17 @@ def scan(paths: list[Path], *, offline: bool = False, min_severity: str = "mediu
     cfg = cfg or {}
     paths = [p for p in paths if not is_excluded(p, cfg)]
     by_id, stats = collect(paths, stop)
-    private = _private_ids(by_id, cfg, stop)
+    private = _private_ids(by_id, cfg, stop, stats["private"], settings.project_tokens(paths))
     for ident in private:
         del by_id[ident]
     if private:
         stats["notes"].append(f"deps: {len(private)} private package(s) not sent to OSV "
-                              "([deps] private_packages / .npmrc / .yarnrc.yml registries)")
+                              "([deps] private_packages, .npmrc / .yarnrc.yml / nuget.config feeds, private "
+                              "Composer repositories / lockfile URLs, requirements index options)")
+    unseen = len(stats["private"] - {i[:2] for i in private})
+    if unseen:
+        stats["notes"].append(f"deps: {unseen} package(s) from a private source (lockfile URL, path / VCS "
+                              "repository, private index) skipped")
     ignore, expired = settings.active_ignores(cfg)
     stats["notes"] += expired
     client = Client(offline=offline, transport=transport, cache_root=cache_root)

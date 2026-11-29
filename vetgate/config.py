@@ -4,7 +4,6 @@ Read by the CLI, the PostToolUse hook and the pre-commit hook. CLI flags always 
 Unknown keys or bad values print a warning on stderr and are ignored; a config file never crashes the gate.
 """
 import fnmatch
-import subprocess
 import sys
 from pathlib import Path
 
@@ -28,15 +27,10 @@ def _warn(msg: str) -> None:
 
 def repo_root(start: Path) -> Path:
     """Git top-level of `start` (a file or directory), else the directory itself."""
+    from .gitsafe import toplevel
     d = start if start.is_dir() else start.parent
-    try:
-        res = subprocess.run(["git", "-C", str(d), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=5)
-        if res.returncode == 0 and res.stdout.strip():
-            return Path(res.stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return d
+    top = toplevel(d)
+    return top if top is not None else d
 
 
 def _str_list(key: str, value) -> list[str]:

@@ -61,7 +61,8 @@ vetgate/languages/config/       language-agnostic config pack (MATCH_BY_NAME): a
                                 Dockerfile, application*.yml/.properties, config/*.json: CONFIG_HARDCODED_SECRET;
                                 docker.py: DOCKER_* rules
 vetgate/envfiles.py             ENV_FILE_NOT_GITIGNORED / ENV_GITIGNORE_GAP (security; CLI full scan, --diff = changed files)
-vetgate/gitignore.py            git_state(): git ls-files / check-ignore, fallback .gitignore parser
+vetgate/gitignore.py            git_state() / dir_ignored(): git ls-files / check-ignore, fallback .gitignore parser
+vetgate/gitsafe.py              every git call: hardened against hostile .git/config (fsmonitor, filters, ext diff, submodules)
 vetgate/languages/nodejs/       common.py (parsers, TaintAnalyzer), security.py, cost.py (PAID_API_UNBOUNDED),
                                 practices.py (incl. SELF_RECURSION), extra.py (baseline parity rules)
 vetgate/languages/php/          .php/.phtml: common.py (parser, TaintAnalyzer), security.py (baseline + Blade {!! !!}),
@@ -137,6 +138,8 @@ Use a local virtualenv with `pip install -e .` (plus pytest).
   JSX components excluded), DEEP_NESTING 4 levels, HIGH_COMPLEXITY 15, OVERLONG_FILE 500 lines,
   DUPLICATE_HELPER >= 8 lines and 60 tokens, HELPER_GRAB_BAG > 15 functions.
 - Scans skip `.claude`, `.worktrees`, `worktrees` only below the scanned directory (agent copies of the repo).
+  `*-wt` / `wt-*` are skipped only when they are git worktrees (`.git` file with `gitdir:`), `bin_*` / `publish` only
+  when git ignores them; every skipped copy is listed in `skipped_dirs` (JSON) or one stderr line.
 
 ## Current state (0.5.x)
 

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.1
+Security fixes from a review of 0.8.0.
+- **Hardened git calls** (`vetgate/gitsafe.py`, used by every git call: gitignore state, `--diff`, baseline / config
+  root, post-edit hook, pre-commit). A scanned repository's `.git/config` could run programs through
+  `core.fsmonitor` (ls-files / check-ignore / diff), filter drivers and `diff.external` / textconv (diff). Now:
+  `-c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath= -c safe.bareRepository=explicit`,
+  submodules never entered, diff with `--no-ext-diff --no-textconv --ignore-submodules=all` and every configured
+  filter driver emptied (through `GIT_CONFIG_COUNT`, so any driver name works), `GIT_CONFIG_NOSYSTEM=1` (the
+  system line-ending keys such as Git for Windows' `core.autocrlf=true` are re-applied for diffs unless the repo or
+  user sets them), `GIT_TERMINAL_PROMPT=0`. git runs only in the repository that holds the scan target; files in a
+  nested repository (cloned third-party repo, submodule) use the .gitignore parser.
+- **Copy directories no longer hide code by name.** `*-wt` / `wt-*` are skipped only when they are git worktrees
+  (a `.git` file with `gitdir:` in the folder or an immediate child); `bin_*` and `publish` only when git ignores
+  them (hardened `check-ignore`; the .gitignore parser only outside any git repository) and nothing in them is
+  tracked. Otherwise they are scanned. Every skipped copy (including `.claude`, `.worktrees`, `worktrees`, unchanged) is listed in the new
+  `skipped_dirs` JSON field and in one stderr line for `text` / `compact`.
+- **deps: private package names are not sent to OSV.** Composer: lock entries with a `path` type / dist / source or a
+  dist / source URL off packagist.org, github.com, gitlab.com, bitbucket.org; `path` repository packages;
+  `composer.json` (no lock) with a private repository. requirements*.txt with a non-PyPI `--index-url` / `-i`,
+  `--extra-index-url`, `--find-links` or `--no-index`, in the file or in a file it includes with `-r` / `-c`
+  (the included files' packages are private too). NuGet: private sources in
+  `nuget.config` with `<packageSourceMapping>` patterns, or, without a mapping, ids whose prefix matches the private
+  feed / organization or a scanned project name (other private ids: use `[deps] private_packages`). pnpm: inline
+  and block `resolution` with a non-public `tarball`, `type: git`, `directory:` or `commit:`. A name private in one
+  manifest is never sent from another; skipped names are counted in the notes.
+- **PHP validated superglobal reads:** a validator clears a read only where its result guards it (`if (valid(x))`
+  body, after `if (!valid(x)) { exit; }`, `valid(x) or die`, `&&` right side, ternary true branch). A discarded or
+  stored result (also `assert_valid($_GET['x']);`), the `else` of `if (valid(x))` and a non-terminating negated
+  check no longer clear taint, so those reads are now flagged. Function-wide validation of plain variables is
+  unchanged.
+
 ## 0.8.0
 - Dependency checks for NuGet, npm, Composer and PyPI (csproj / Directory.Packages.props / packages.lock.json /
   packages.config, package-lock v1-v3 / yarn.lock / pnpm-lock.yaml / package.json, composer.lock / composer.json,

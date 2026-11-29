@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 
-from .core import is_copy_dir, AGENT_COPY_DIRS, IGNORED_DIRS, make_finding
+from .core import is_copy_dir, IGNORED_DIRS, make_finding
 from .gitignore import git_state, is_ignored_by_files, match_rule
 
 LOCAL_ENV_RE = re.compile(r"(?i)^\.env(?:\.(?:local|[\w-]+\.local|development|dev|production|prod|staging|stage|"
@@ -116,7 +116,6 @@ def check_gitignore(gitignore: Path) -> dict | None:
 
 def walk(targets: list[Path], include_tests: bool) -> tuple[list[Path], list[Path]]:
     """(candidate files, .gitignore files) below the targets, pruning build/vendor dirs and agent worktrees."""
-    skip = IGNORED_DIRS | AGENT_COPY_DIRS
     files, gitignores = [], []
     for t in targets:
         if t.is_file():
@@ -128,7 +127,7 @@ def walk(targets: list[Path], include_tests: bool) -> tuple[list[Path], list[Pat
         if not t.is_dir():
             continue
         for root, dirs, names in os.walk(t):
-            dirs[:] = [x for x in dirs if x not in skip and not is_copy_dir(x, True)
+            dirs[:] = [x for x in dirs if x not in IGNORED_DIRS and not is_copy_dir(Path(root) / x, True)
                        and (include_tests or not TEST_DIR_RE.search(x))]
             for n in names:
                 p = Path(root) / n

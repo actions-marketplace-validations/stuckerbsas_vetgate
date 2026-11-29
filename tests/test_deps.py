@@ -251,14 +251,7 @@ def test_pre_commit_never_runs_deps(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(repo)
     monkeypatch.setattr(pre_commit, "staged", lambda: ["npm-lock-v3/package-lock.json"])
 
-    real_run = pre_commit.subprocess.run
-
-    class Done:
-        stdout, returncode = str(gitdir), 0
-
-    def fake_run(cmd, *a, **k):
-        return Done() if cmd[:3] == ["git", "rev-parse", "--git-dir"] else real_run(cmd, *a, **k)
-    monkeypatch.setattr(pre_commit.subprocess, "run", fake_run)
+    monkeypatch.setattr(pre_commit, "git_dir", lambda: str(gitdir))
     log = []
     monkeypatch.setattr(osv, "http_json", fake_transport(DB, log))
     import os

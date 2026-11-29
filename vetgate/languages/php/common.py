@@ -11,8 +11,11 @@ Taint model (single file, per function / method / closure, plus the top-level sc
   in_array/is_numeric/ctype_*/preg_match/filter_var/array_key_exists.
 - A superglobal read (`$_GET['id']`) passed to such a validator is cleared only in the same scope (function /
   method / closure; top-level code is its own scope), only after the validator call in source order, and only
-  inside the block that holds the validator (an `if` condition covers its own branches and what follows the
-  `if`; a validator inside one branch does not cover a sibling branch or code after that branch).
+  where the validator's result guards the read (TaintAnalyzer._guard_regions): the consequence of
+  `if (valid(x))`, the rest of the block after `if (!valid(x)) { exit/return/throw/die/break/continue }`,
+  `valid(x) or die` / `|| exit` / `or throw`, the right side of `valid(x) && ...` and the true branch of a
+  ternary. A discarded or stored result, the else branch of `if (valid(x))`, and a negated check whose body does
+  not leave the block clear nothing. Function-wide validation of plain variables is unchanged.
 """
 import re
 
@@ -342,26 +345,127 @@ class TaintAnalyzer:
         return sc.id if sc is not None else self.root.id
 
     def _validated_subscripts(self, root) -> dict[tuple[int, str], list[tuple[int, int, int]]]:
-        """(scope id, normalized read such as $_GET['cb']) -> [(validator end byte, block start, block end)]."""
+        """(scope id, normalized read such as $_GET['cb']) -> [(validator end byte, region start, region end)].
+        Only regions the validator's result guards (see _guard_regions); a discarded result guards nothing."""
         out: dict[tuple[int, str], list[tuple[int, int, int]]] = {}
         for n in iter_nodes(root):
             if n.type in CALL_TYPES and self._is_validator(n):
-                for a in call_args(n)[:2]:
-                    if a.type == "subscript_expression":
-                        block = n.parent
-                        while block is not None and block.type not in BLOCK_TYPES and \
-                                block.type not in FUNCTION_LIKE - {"arrow_function"}:
-                            block = block.parent
-                        if block is None:
-                            block = root
-                        elif block.type in FUNCTION_LIKE:
-                            block = block.child_by_field_name("body") or block
-                        key = (self._scope_id(n), self._read_key(node_text(a, self.src)))
-                        out.setdefault(key, []).append((n.end_byte, block.start_byte, block.end_byte))
+                reads = [a for a in call_args(n)[:2] if a.type == "subscript_expression"]
+                if not reads:
+                    continue
+                regions = self._guard_regions(n)
+                for a in reads:
+                    key = (self._scope_id(n), self._read_key(node_text(a, self.src)))
+                    out.setdefault(key, []).extend((n.end_byte, s, e) for s, e in regions)
         return out
 
+    # ---------------------------------------------------------- guards
+    def _terminates(self, n) -> bool:
+        """The statement / expression always leaves the block: exit, die, return, throw, break, continue."""
+        if n is None:
+            return False
+        t = n.type
+        if t in {"exit_statement", "return_statement", "break_statement", "continue_statement", "throw_expression"}:
+            return True
+        if t == "name":
+            return node_text(n, self.src).lower() in {"exit", "die"}
+        if t == "function_call_expression":
+            return call_name(n, self.src)[1].lower() in {"exit", "die"}
+        if t in {"expression_statement", "parenthesized_expression"}:
+            return any(self._terminates(c) for c in n.named_children[:1])
+        if t in {"compound_statement", "colon_block"}:
+            return any(self._terminates(c) for c in n.named_children)
+        return False
+
+    @staticmethod
+    def _after(stmt) -> list[tuple[int, int]]:
+        """From the end of `stmt` to the end of the block that directly holds it (nothing for a brace-less body)."""
+        block = stmt.parent
+        if block is None or block.type not in BLOCK_TYPES:
+            return []
+        return [(stmt.end_byte, block.end_byte)]
+
+    def _if_regions(self, stmt, when_true, when_false) -> list[tuple[int, int]]:
+        body = stmt.child_by_field_name("body")
+        alts = [c for i, c in enumerate(stmt.children) if stmt.field_name_for_child(i) == "alternative"]
+        out = []
+        if when_true is True and body is not None:
+            out.append((body.start_byte, body.end_byte))
+        if stmt.type != "if_statement":
+            return out  # elseif / while: only the guarded body
+        if when_false is True and alts:
+            out.append((alts[0].start_byte, stmt.end_byte))  # else / elseif run only when the validator passed
+        if when_false is True and self._terminates(body):
+            out += self._after(stmt)  # if (!valid(x)) { exit; } ...
+        if when_true is True and len(alts) == 1 and alts[0].type == "else_clause" and \
+                self._terminates(alts[0].child_by_field_name("body")):
+            out += self._after(stmt)  # if (valid(x)) { ... } else { exit; } ...
+        return out
+
+    def _guard_regions(self, call) -> list[tuple[int, int]]:
+        """Byte ranges where the validator `call` is known to have returned true. Walks up through `!`, `&&` /
+        `and`, `||` / `or` and parentheses, tracking what the enclosing expression being true / false implies
+        about the validator (True = passed, False = failed, None = unknown):
+        - `if (valid(x)) { HERE }`, `elseif (valid(x)) { HERE }`, `while (valid(x)) { HERE }`;
+        - `if (!valid(x)) { exit/return/throw/die/break/continue } HERE...` (also `!a(x) || !b(y)`), and the else
+          branch of `if (!valid(x))`;
+        - `valid(x) && HERE`, `!valid(x) || HERE`, `valid(x) ? HERE : ...`;
+        - `valid(x) or die(...); HERE...` / `|| exit` / `or throw` (statement level).
+        A discarded or stored result guards nothing (also for `assert*` / `check*` names that may throw: the call
+        cannot be told apart from one that only returns a bool)."""
+        out: list[tuple[int, int]] = []
+        node, when_true, when_false = call, True, False
+        while True:
+            p = node.parent
+            if p is None:
+                return out
+            t = p.type
+            if t == "parenthesized_expression":
+                pp = p.parent
+                cond = pp.child_by_field_name("condition") if pp is not None else None
+                if cond is not None and cond.id == p.id and pp.type in {"if_statement", "else_if_clause",
+                                                                         "while_statement"}:
+                    return out + self._if_regions(pp, when_true, when_false)
+                node = p
+                continue
+            if t == "unary_op_expression" and node_text(p, self.src).lstrip().startswith("!"):
+                when_true, when_false = when_false, when_true
+                node = p
+                continue
+            if t == "binary_expression":
+                op = p.child_by_field_name("operator")
+                op = op.type.lower() if op is not None else ""
+                left, right = p.child_by_field_name("left"), p.child_by_field_name("right")
+                is_left = left is not None and left.id == node.id
+                if op in {"&&", "and"}:
+                    if is_left and when_true is True and right is not None:
+                        out.append((right.start_byte, right.end_byte))
+                    when_false = None
+                elif op in {"||", "or"}:
+                    if is_left and when_false is True and right is not None:
+                        out.append((right.start_byte, right.end_byte))
+                    if is_left and when_true is True and self._terminates(right) and p.parent is not None and \
+                            p.parent.type == "expression_statement":
+                        out += self._after(p.parent)
+                    when_true = None
+                else:
+                    return out
+                node = p
+                continue
+            if t == "conditional_expression":
+                kids = p.named_children
+                if kids and kids[0].id == node.id:
+                    body, alt = p.child_by_field_name("body"), p.child_by_field_name("alternative")
+                    if when_true is True and body is not None:
+                        out.append((body.start_byte, body.end_byte))
+                    if when_false is True and alt is not None:
+                        out.append((alt.start_byte, alt.end_byte))
+                return out
+            return out
+
     def _read_validated(self, n, txt: str) -> bool:
-        """True when this superglobal read follows a validator call on the same read, in the same scope and block."""
+        """True when this superglobal read follows a validator call on the same read, in the same scope, inside a
+        region the validator's result guards."""
         hits = self._validated_reads.get((self._scope_id(n), self._read_key(txt)))
         return bool(hits) and any(end <= n.start_byte and bs <= n.start_byte < be for end, bs, be in hits)
 

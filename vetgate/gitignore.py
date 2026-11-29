@@ -11,25 +11,66 @@ directory cannot be re-included".
 """
 import os
 import re
-import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-_GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+from . import gitsafe
+
+# Repositories git may be run in (normalized top-level paths). None = no restriction (library use). The CLI sets it
+# from the scan targets; a file inside a nested repository (a cloned third-party repo, a vendored checkout) whose
+# top-level is not trusted is answered by the .gitignore parser, never by running git inside that repository.
+_trusted: set[str] | None = None
+
+
+def _norm(p) -> str:
+    return os.path.normcase(os.path.realpath(str(p)))
+
+
+def trust_roots(targets) -> None:
+    """Allow git only in the repositories that hold the scan targets (call once per CLI run)."""
+    global _trusted
+    tops = set()
+    for t in targets:
+        top = gitsafe.toplevel(Path(t)) if Path(t).exists() else None
+        if top is not None:
+            tops.add(_norm(top))
+    _trusted = tops
+    _in_git_repo.cache_clear()
+    _dir_state.cache_clear()
+
+
+def reset_trust() -> None:
+    global _trusted
+    _trusted = None
+    _in_git_repo.cache_clear()
+    _dir_state.cache_clear()
+
+
+def nearest_repo(path: Path) -> Path | None:
+    """Closest ancestor (or the directory itself) holding a `.git` entry; pure filesystem, no git."""
+    d = Path(os.path.abspath(path))
+    for cand in (d, *d.parents):
+        if (cand / ".git").exists():
+            return cand
+    return None
+
+
+def _git_allowed(directory: Path) -> bool:
+    if _trusted is None:
+        return True
+    repo = nearest_repo(directory)
+    return repo is not None and _norm(repo) in _trusted
 
 
 def _run_git(cwd: Path, *args: str) -> int | None:
-    """Exit code of a read-only git command, or None when git is missing / timed out."""
-    try:
-        res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=15, env=_GIT_ENV)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return res.returncode
+    """Exit code of a read-only (hardened) git command, or None when git is missing / timed out."""
+    res = gitsafe.run(cwd, *args)
+    return None if res is None else res.returncode
 
 
 @lru_cache(maxsize=512)
 def _in_git_repo(directory: str) -> bool:
-    return _run_git(Path(directory), "rev-parse", "--is-inside-work-tree") == 0
+    return _git_allowed(Path(directory)) and _run_git(Path(directory), "rev-parse", "--is-inside-work-tree") == 0
 
 
 def git_state(path: Path) -> tuple[str, str]:
@@ -45,7 +86,31 @@ def git_state(path: Path) -> tuple[str, str]:
             return "ignored", "git"
         if ignored == 1:
             return "not_ignored", "git"
-    return ("ignored" if is_ignored_by_files(path) else "not_ignored"), "gitignore-parser"
+    root = nearest_repo(d) if not _git_allowed(d) else None
+    return ("ignored" if is_ignored_by_files(path, root) else "not_ignored"), "gitignore-parser"
+
+
+@lru_cache(maxsize=1024)
+def _dir_state(directory: str) -> bool:
+    path = Path(directory)
+    d = path.parent
+    if d.is_dir() and _in_git_repo(str(d)):
+        ignored = _run_git(d, "check-ignore", "-q", "--", path.name)
+        if ignored == 0:
+            res = gitsafe.run(d, "ls-files", "--", path.name)  # tracked content is never "ignored"
+            return not (res is not None and res.returncode == 0 and res.stdout.strip())
+        if ignored == 1:
+            return False
+    if nearest_repo(d) is not None:
+        return False  # inside a repository git was not asked about (nested repo, git missing): tracked content
+        #               cannot be ruled out, so the directory is scanned
+    return is_ignored_by_files(path, None, is_dir=True)
+
+
+def dir_ignored(path: Path) -> bool:
+    """True when git (hardened check-ignore) ignores the directory and nothing in it is tracked. Outside any git
+    repository the .gitignore parser decides; inside a repository git cannot be used for, the answer is False."""
+    return _dir_state(os.path.abspath(path))
 
 
 # ------------------------------------------------------------------ .gitignore parser
@@ -156,7 +221,7 @@ def match_rule(path: Path, is_dir: bool, root: Path | None = None) -> tuple[bool
     return result, rule_hit, where
 
 
-def is_ignored_by_files(path: Path, root: Path | None = None) -> bool:
+def is_ignored_by_files(path: Path, root: Path | None = None, is_dir: bool = False) -> bool:
     """git semantics from .gitignore files only (no global excludes): a parent directory that is ignored wins."""
     path = Path(os.path.abspath(path))
     top = _ignore_root(path, root)
@@ -164,4 +229,4 @@ def is_ignored_by_files(path: Path, root: Path | None = None) -> bool:
     for d in chain:
         if match_rule(d, True, top)[0]:
             return True
-    return match_rule(path, False, top)[0]
+    return match_rule(path, is_dir, top)[0]

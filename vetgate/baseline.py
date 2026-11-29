@@ -5,7 +5,6 @@ survives line shifts. The baseline file stores only hashes, never code text.
 """
 import hashlib
 import json
-import subprocess
 from pathlib import Path
 
 DEFAULT_NAME = ".vetgate-baseline.json"
@@ -13,15 +12,10 @@ DEFAULT_NAME = ".vetgate-baseline.json"
 
 def find_root(start: Path) -> Path:
     """Git top-level of `start` (a file or directory), else the directory itself."""
+    from .gitsafe import toplevel
     d = start if start.is_dir() else start.parent
-    try:
-        out = subprocess.run(["git", "-C", str(d), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=5)
-        if out.returncode == 0 and out.stdout.strip():
-            return Path(out.stdout.strip()).resolve()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return d.resolve()
+    top = toplevel(d)
+    return top.resolve() if top is not None else d.resolve()
 
 
 def _rel(path: Path, root: Path) -> str:

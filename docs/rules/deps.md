@@ -21,12 +21,31 @@ Two rules, one module (`vetgate/deps/`), four ecosystems: NuGet, npm, Composer (
   `/v1/vulns/{id}`, with the user agent `vetgate/<version>`. No paths, repo or project names, hostnames.
 - Never sent: the root project of a lockfile (`""` in package-lock, uv virtual / editable projects), workspace /
   link / file / git entries, yarn `0.0.0-use.local`, and packages resolved from a non-public registry
-  (npm `resolved` / pnpm `tarball` not on registry.npmjs.org / registry.yarnpkg.com; poetry `[package.source]` or
-  uv `registry` not on pypi.org).
-- Not detectable, so those names are sent (they simply get no match): private NuGet feeds (csproj and
-  packages.lock.json do not record the source), private Composer repositories (the `dist` / `notification-url`
-  of composer.lock is not checked yet), yarn berry and pnpm registries configured in `.yarnrc.yml` / `.npmrc`,
-  and requirements files installed with a private `--index-url`. List those names in `[deps] private_packages`.
+  (npm `resolved` not on registry.npmjs.org / registry.yarnpkg.com; pnpm `resolution` with a `tarball` on another
+  host, or `type: git`, `directory:`, `commit:`; poetry `[package.source]` or uv `registry` not on pypi.org).
+- **Private wins:** a name seen from a private source in any manifest of the scan is never sent, even when another
+  manifest lists the same name without a source.
+- **Composer:** composer.lock packages of `type: path`, with a `path` dist / source, or whose dist / source URL host
+  is not packagist.org, github.com, gitlab.com or bitbucket.org (or a subdomain; `git@host:` URLs too; Private
+  Packagist `repo.packagist.com` counts as private) are never sent, nor packages provided by a `path` repository of
+  composer.json. `composer.json` without a lock: when it declares a private repository (`path`, `artifact`, a vcs /
+  composer repository on another host, or `"packagist.org": false`), none of its packages are sent, because the
+  source of each package is unknown without the lock.
+- **requirements*.txt:** `--index-url` / `-i` not on pypi.org makes every package of the file private. Any
+  `--extra-index-url` not on pypi.org, `--find-links` / `-f` and `--no-index` do too (pip may pick a package from
+  either index, so the names are possibly private). pip applies index options to the whole install, so an option
+  in a file included with `-r` / `-c` counts for the including file, and the included files' packages are private
+  too. Indexes set in `pip.conf` or `PIP_INDEX_URL` are not read.
+- **NuGet:** `nuget.config` (any case) from the manifest folder up to the git root (closest first, `<clear/>`
+  hides farther files). A source not on api.nuget.org (another host, a local folder or share) is private. With
+  `<packageSourceMapping>`, ids matching a private source's patterns are never sent. Without a mapping nothing tells
+  which id comes from which feed, so vetgate skips ids whose first dotted segment matches the private feed name, the
+  feed URL's organization (`pkgs.dev.azure.com/<org>/...`), or a scanned project name (`Contoso.App.csproj` ->
+  `Contoso.*`); generic prefixes (`Microsoft`, `System`, `Azure`...) are never derived. **Limitation:** other
+  private ids are still sent (they simply get no match): list them in `[deps] private_packages`.
+- Not detectable, so those names are sent (they simply get no match): private GitHub / GitLab / Bitbucket
+  repositories used as Composer vcs sources, and private PyPI indexes set outside the requirements file. List those
+  names in `[deps] private_packages`.
 - npm scopes whose `.npmrc` (`@scope:registry=`) or `.yarnrc.yml` (`npmScopes.<scope>.npmRegistryServer`) points to a
   non-public registry are skipped automatically; a private default `registry=` / `npmRegistryServer` skips every
   npm package of that project. Files are read from the manifest folder up to the git root (not `~/.npmrc`).
