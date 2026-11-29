@@ -22,7 +22,7 @@ the reasoning about business logic. Every finding explains itself with `source` 
    cases side by side), then the rule, then `run_fixtures.py` must be all green, including 0 medium+ findings
    on the real-codebase targets.
 4. **Isolation by language + focus.** Each language pack owns its parsing; focuses are `security`, `debug`,
-   `quality` and `practices`.
+   `quality`, `practices` and `performance` (shared engine `vetgate/perf.py`).
 5. **English only** in code, comments, CLI flags, fixtures and docs.
 6. **No ML in the default path.** The old GGNN experiment was removed (it was trained on synthetic
    JavaScript). The plan for a learned second layer is to train on real labeled cases from the case log.
@@ -87,7 +87,7 @@ why-fields. Register the pack in `LANGUAGE_PACKAGES`.
 ## Commands
 
 ```
-vetgate <paths> [--focus security,debug,quality,practices,all] [--format json|text|compact|sarif]
+vetgate <paths> [--focus security,debug,quality,practices,performance,all] [--format json|text|compact|sarif]
 vetgate <repo> --diff [REF]          only changed files
 vetgate <repo> --focus quality       includes the repo-level helper checks (full scans only)
 vetgate <repo> --write-baseline [FILE]   record current findings; later runs auto-hide them (--baseline FILE, --no-baseline)

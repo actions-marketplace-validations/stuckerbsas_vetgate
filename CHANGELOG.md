@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+- DB pack (`.sql`, PostgreSQL + T-SQL): RLS missing on tenant tables (medium, blocks), excessive grants,
+  plaintext secret columns, missing primary key, FK without index, nullable key columns, repeated / list columns.
+  Schema is built across all migrations, so a later ALTER counts; `.sql` files inside `Migrations/` are scanned.
+- New `performance` focus (C#, Node, PHP, all low): DEEP_NESTING, HIGH_COMPLEXITY, NESTED_LOOP_SAME_COLLECTION,
+  QUERY_IN_LOOP, LOOP_INVARIANT_WORK, LINEAR_LOOKUP_IN_LOOP. Thresholds `max_nesting_depth` /
+  `max_cyclomatic_complexity` in `.vetgate.toml`. `--focus all` includes it.
+
 ## 0.6.0
 - GitHub Action (`action.yml`): scans PR diffs, uploads SARIF to code scanning, fails on medium+.
 - Baseline mode: record existing findings and only gate on new ones (all languages).

@@ -33,7 +33,7 @@ On `pull_request` only files changed vs the PR base are scanned. On `push` the w
 | --- | --- | --- |
 | `version` | latest | vetgate version from PyPI |
 | `path` | `.` | file or directory to scan |
-| `focus` | `security` | comma list: security, debug, quality, practices |
+| `focus` | `security` | comma list: security, debug, quality, practices, performance |
 | `min-severity` | vetgate default | low, medium or high |
 | `diff` | PR base on pull_request | base ref; `none` forces a full scan |
 | `fail` | `true` | fail the job on medium/high findings |

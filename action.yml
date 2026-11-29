@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "."
   focus:
-    description: Comma list of focuses (security, debug, quality, practices).
+    description: Comma list of focuses (security, debug, quality, practices, performance).
     required: false
     default: security
   min-severity:

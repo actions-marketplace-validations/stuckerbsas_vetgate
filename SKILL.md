@@ -28,7 +28,7 @@ reasoning about business logic, authorization models or cross-file data flow.
 ## Commands
 
 ```
-vetgate [paths] --focus security|debug|quality|practices|all   (default: security, min-severity medium)
+vetgate [paths] --focus security|debug|quality|practices|performance|all   (default: security, min-severity medium)
 vetgate <repo> --diff [REF]          only files changed vs REF (default HEAD) + untracked
 vetgate --files-from -               paths from stdin
 vetgate ... --format compact|text|json|sarif

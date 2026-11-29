@@ -12,7 +12,7 @@ Add a stack by creating vetgate/languages/<name>/ and listing it in LANGUAGE_PAC
 """
 import importlib
 
-LANGUAGE_PACKAGES = ["csharp", "razor", "dotnetconfig", "nodejs", "html", "php"]
+LANGUAGE_PACKAGES = ["csharp", "razor", "dotnetconfig", "nodejs", "html", "php", "db"]
 
 _loaded: dict = {}
 

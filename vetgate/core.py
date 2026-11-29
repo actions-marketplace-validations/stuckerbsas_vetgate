@@ -48,7 +48,7 @@ def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
     out: dict[int, set[str] | None] = {}
     for i, line in enumerate(source.decode("utf-8", errors="ignore").splitlines(), start=1):
         m = SUPPRESS_RE.search(line)
-        if not m or not any(t in line for t in ("//", "#", "/*", "@*", "<!--")):
+        if not m or not any(t in line for t in ("//", "#", "/*", "@*", "<!--", "--")):
             continue
         rules = {r.strip() for r in m.group(1).split(",")} if m.group(1) else None
         for ln in (i, i + 1):
@@ -127,6 +127,12 @@ def files_from_list(spec: str, base: Path | None = None) -> list[Path]:
     return out
 
 
+def _skip_dirs(f: Path) -> set:
+    """SQL migrations are schema, not generated code: .sql files are scanned inside Migrations/."""
+    skip = IGNORED_DIRS | AGENT_COPY_DIRS
+    return skip - {"Migrations"} if f.suffix.lower() == ".sql" else skip
+
+
 def expand_targets(targets: list[Path], extensions: set[str]) -> list[Path]:
     files = []
     for t in targets:
@@ -134,7 +140,7 @@ def expand_targets(targets: list[Path], extensions: set[str]) -> list[Path]:
             files.append(t)
         elif t.is_dir():
             files.extend(f for f in t.rglob("*") if f.suffix.lower() in extensions and
-                         not any(part in IGNORED_DIRS | AGENT_COPY_DIRS for part in f.relative_to(t).parts[:-1]))
+                         not any(part in _skip_dirs(f) for part in f.relative_to(t).parts[:-1]))
         else:
             raise FileNotFoundError(f"Target not found: {t}")
     return files
@@ -147,7 +153,7 @@ def keep_file(f: Path, explicit: bool, include_tests: bool, is_test) -> bool:
         rel = f.resolve().relative_to(Path.cwd().resolve()).parts
     except ValueError:
         rel = f.parts
-    if not explicit and any(part in IGNORED_DIRS for part in rel[:-1]):
+    if not explicit and any(part in _skip_dirs(f) - AGENT_COPY_DIRS for part in rel[:-1]):
         return False
     if not include_tests and not explicit and is_test(f):
         return False

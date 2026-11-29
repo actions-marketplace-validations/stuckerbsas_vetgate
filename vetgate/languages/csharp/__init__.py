@@ -10,13 +10,15 @@ FOCUSES = {
     "debug": "csharp-debug",
     "quality": "csharp-quality",
     "practices": "csharp-practices",
+    "performance": "csharp-performance",
 }
 
 
 
 def _focus_module(focus: str):
-    from . import debug, practices, quality, security
-    return {"security": security, "debug": debug, "quality": quality, "practices": practices}[focus]
+    from . import debug, performance, practices, quality, security
+    return {"security": security, "debug": debug, "quality": quality, "practices": practices,
+            "performance": performance}[focus]
 
 
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
@@ -32,6 +34,9 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
             include_dapper=bool(options.get("include_dapper", False)),
             thresholds=options.get("thresholds"),
         ))
+    concat_lines = {f["line"] for f in findings if f["rule"] == "STRING_CONCAT_IN_LOOP"}
+    if concat_lines:  # string += is already reported by practices: STRING_CONCAT_IN_LOOP
+        findings = [f for f in findings if not (f["rule"] == "LOOP_INVARIANT_WORK" and f["line"] in concat_lines)]
     from . import cost, parity
     if "security" in focuses:
         findings.extend(cost.analyze_cost(root, source, code))

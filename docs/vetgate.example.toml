@@ -1,7 +1,7 @@
 # vetgate configuration: copy to .vetgate.toml in the repository root.
 # CLI flags always override these values. Unknown keys print a warning and are ignored.
 
-# Focuses to run when --focus is not given: security, debug, quality, practices, all.
+# Focuses to run when --focus is not given: security, debug, quality, practices, performance, all.
 focus = ["security", "quality"]
 
 # Lowest severity reported (low, medium, high). Default: medium for security-only, low otherwise.
@@ -21,6 +21,8 @@ overlong_method_lines = 80      # OVERLONG_METHOD: body lines
 overlong_method_branches = 15   # OVERLONG_METHOD: branch points
 overlong_file_lines = 500       # OVERLONG_FILE
 grab_bag_max = 15               # HELPER_GRAB_BAG: helpers per utils file/class
+max_nesting_depth = 4           # DEEP_NESTING (performance): nesting levels allowed
+max_cyclomatic_complexity = 15  # HIGH_COMPLEXITY (performance): complexity allowed
 
 [severity]
 # Per-rule severity override: low (never blocks), medium or high.

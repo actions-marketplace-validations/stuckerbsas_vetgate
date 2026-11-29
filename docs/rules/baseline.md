@@ -38,6 +38,15 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] SELF_RECURSION — unbounded self recursion
 - [ ] OVERLONG_METHOD — method over size limit
 
+## Performance (low, `--focus performance`)
+- [ ] DEEP_NESTING — control flow nested deeper than 4 levels in a function
+- [ ] HIGH_COMPLEXITY — cyclomatic complexity over 15 in a function
+- [ ] NESTED_LOOP_SAME_COLLECTION — loop inside a loop over the same collection (O(n^2))
+- [ ] QUERY_IN_LOOP — DB / ORM / HTTP call per loop item (N+1)
+- [ ] LOOP_INVARIANT_WORK — per-iteration work that can be hoisted (regex build, count() in condition, C# string +=)
+- [ ] LINEAR_LOOKUP_IN_LOOP — Contains / includes / in_array on a list inside a loop
+See docs/rules/performance.md (C#, Node and PHP done).
+
 ## Markup (HTML/JSX/Vue/Svelte)
 - [ ] SCRIPT_NO_SRI, IMG_NO_ALT, CLICK_NO_KEYBOARD
 
@@ -52,3 +61,4 @@ DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
 
 ## Status
 PHP still missing: REGEX_INJECTION, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
+DB (SQL schema): own rule set, not the code baseline (no taint); see docs/rules/db.md.

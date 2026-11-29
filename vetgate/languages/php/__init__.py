@@ -9,6 +9,7 @@ FOCUSES = {
     "debug": "php-debug",
     "quality": "php-quality",
     "practices": "php-practices",
+    "performance": "php-performance",
 }
 TEST_RE = re.compile(r"(?i)(?:^|/)(?:tests?|spec)/|Test\.php$|_test\.php$|\.test\.php$")
 
@@ -43,6 +44,9 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         if "quality" in focuses:
             from ...core import overlong_file
             findings += overlong_file(source, NAME)
+    if "performance" in focuses:
+        from . import performance
+        findings += performance.analyze(root, source, options.get("thresholds"))
     for f in findings:
         f.setdefault("language", NAME)
     return findings, root.has_error

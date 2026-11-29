@@ -2,7 +2,7 @@
 
   vetgate [targets...]
   vetgate feedback                 label logged findings (fixed / suppressed / open)
-  vetgate report FILE:LINE         prepare a reviewed GitHub issue for a false positive / missed issue --focus security,quality [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
+  vetgate report FILE:LINE         prepare a reviewed GitHub issue for a false positive / missed issue --focus security,quality,performance [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
 
 Files are routed to a language pack by extension; each pack runs only the focuses it supports.
 Exit codes: 0 = no findings at/above threshold, 1 = findings, 2 = usage/runtime error.
@@ -19,7 +19,7 @@ from .core import (
     expand_targets, files_from_diff, files_from_list, finalize, keep_file, render_compact, render_sarif, render_text,
 )
 
-ALL_FOCUSES = ("security", "debug", "quality", "practices")
+ALL_FOCUSES = ("security", "debug", "quality", "practices", "performance")
 
 
 def _csv(value: str) -> list[str]:
@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vetgate", description="Local multi-language security & quality gate.")
     p.add_argument("targets", nargs="*", default=["."], help="Files or directories (default: current directory).")
     p.add_argument("--focus", type=_csv, default=None,
-                   help="Comma list of: security, debug, quality, practices, all (default: security).")
+                   help="Comma list of: security, debug, quality, practices, performance, all (default: security).")
     p.add_argument("--lang", type=_csv, default=["auto"],
                    help=f"Comma list of language packs or 'auto' (available: {', '.join(languages.LANGUAGE_PACKAGES)}).")
     p.add_argument("--min-severity", choices=["low", "medium", "high"], default=None,
@@ -119,6 +119,10 @@ def run(args) -> tuple[dict, int]:
         explicit_files = {t.resolve() for t in targets if t.is_file()}
         explicit = None  # decided per file below
 
+    if explicit is None:  # full scan: the db pack builds one schema model across every scanned .sql file
+        dbp = languages.get("db")
+        options["db_files"] = [f for f in candidates if f.suffix.lower() == ".sql" and not is_excluded(f, cfg)
+                               and (args.include_tests or not dbp.is_test_file(f))]
     results, skipped, repo_files = [], {}, []
     for f in sorted(set(candidates)):
         lang = languages.for_path(f, langs)

@@ -11,6 +11,7 @@ A fast, local, low-noise security, quality and accessibility gate for code writt
 | Node.js / TypeScript | `.js .mjs .cjs .jsx .ts .mts .cts .tsx` (Express, Fastify, Koa, Next.js, NestJS, React) |
 | PHP | `.php .phtml`, Blade `{!! !!}` (plain PHP, Laravel, Symfony, WordPress) |
 | Markup | `.html .htm .vue .svelte` |
+| SQL schema (db) | `.sql` DDL / migrations, T-SQL (SQL Server, Azure SQL) and PostgreSQL, dialect detected per file |
 
 What it checks, in every language (same base set, see [docs/rules/baseline.md](docs/rules/baseline.md)):
 
@@ -23,6 +24,9 @@ What it checks, in every language (same base set, see [docs/rules/baseline.md](d
   scripts without Subresource Integrity.
 - **Quality and practices:** functions over 80 lines / 15 branches, files over 500 lines, self-recursion,
   empty catch, async without error handling, debug leftovers, duplicated / unused / catch-all helpers.
+- **Performance** (`--focus performance`, report-only): N+1 queries/HTTP calls in loops, linear lookups in loops,
+  nested loops over the same collection, loop-invariant work, deep nesting, high cyclomatic complexity
+  (C#, Node, PHP). Details: [docs/rules/performance.md](docs/rules/performance.md)
 
 - **Deterministic and explainable.** Every finding says where the data comes from (`source`), which control is
   missing (`guard`), where it lands (`sink`) and why that is exploitable (`reason`).
@@ -46,7 +50,7 @@ pip install vetgate      # Python 3.10+; depends only on tree-sitter + tree-sitt
 
 ```bash
 vetgate src/                                   # security focus, blocks on medium+
-vetgate src/ --focus all --format text         # security + debug + quality + practices
+vetgate src/ --focus all --format text         # security + debug + quality + practices + performance
 vetgate . --diff                               # only files changed vs HEAD (+ untracked)
 vetgate . --diff origin/main --format sarif > gate.sarif
 git diff --name-only | vetgate --files-from -
@@ -54,7 +58,7 @@ git diff --name-only | vetgate --files-from -
 
 | Option | Meaning |
 |---|---|
-| `--focus security,debug,quality,practices,all` | which checks to run (default `security`) |
+| `--focus security,debug,quality,practices,performance,all` | which checks to run (default `security`) |
 | `--min-severity low/medium/high` | default `medium` for security only, `low` otherwise |
 | `--format json/text/compact/sarif` | SARIF works with GitHub code scanning |
 | `--disable RULE,...` | skip rules |
@@ -112,6 +116,16 @@ Details: [docs/rules/nodejs.md](docs/rules/nodejs.md)
 **debug / quality** (low): `DEBUG_CONSOLE_OUTPUT`, `EMPTY_CATCH_BLOCK`, `SELF_RECURSION`, `OVERLONG_METHOD`, `OVERLONG_FILE`
 
 Details: [docs/rules/php.md](docs/rules/php.md)
+
+## Rules (SQL schema, `db`)
+
+**security**: `DB_RLS_MISSING`, `DB_EXCESSIVE_GRANT`, `DB_PLAINTEXT_SENSITIVE_COLUMN`
+
+**practices / quality**: `DB_NO_PRIMARY_KEY`, `DB_FK_NO_INDEX` (low), `DB_NULLABLE_KEY_COLUMN` (low),
+`DB_REPEATED_COLUMNS` (low), `DB_LIST_IN_COLUMN` (low)
+
+The schema is aggregated across files, so a PK, index or policy added by a later migration counts.
+Details: [docs/rules/db.md](docs/rules/db.md)
 
 ## Rules (C#)
 

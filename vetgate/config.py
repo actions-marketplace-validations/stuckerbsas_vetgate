@@ -15,8 +15,9 @@ except ModuleNotFoundError:  # Python 3.10
 
 CONFIG_NAME = ".vetgate.toml"
 SEVERITIES = ("low", "medium", "high")
-FOCUSES = ("security", "debug", "quality", "practices", "all")
-THRESHOLDS = ("overlong_method_lines", "overlong_method_branches", "overlong_file_lines", "grab_bag_max")
+FOCUSES = ("security", "debug", "quality", "practices", "performance", "all")
+THRESHOLDS = ("overlong_method_lines", "overlong_method_branches", "overlong_file_lines", "grab_bag_max",
+              "max_nesting_depth", "max_cyclomatic_complexity")
 TOP_KEYS = ("focus", "min_severity", "disable", "exclude", "include_tests", "thresholds", "severity")
 
 
