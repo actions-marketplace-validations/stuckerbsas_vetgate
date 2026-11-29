@@ -378,7 +378,7 @@ function shFake(dir, name, body) {
 }
 
 const ECHO_BODY = [
-  'if [ "$1" = "--version" ]; then echo "vetgate 0.9.0"; exit 0; fi',
+  `if [ "$1" = "--version" ]; then echo "vetgate ${require('../package.json').version}"; exit 0; fi`,
   'for a in "$@"; do printf "[%s]" "$a"; done; echo',
   'if [ "$1" = "--cat" ]; then cat; fi',
   'echo "to stderr" >&2',
