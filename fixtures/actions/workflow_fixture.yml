@@ -43,3 +43,11 @@ jobs:
           if [ "${{ startsWith(github.head_ref, 'release/') }}" = "true" ]; then echo release; fi
           if [ "${{ contains(github.event.comment.body, '/deploy') }}" = "true" ]; then ./deploy.sh; fi
           echo "${{ github.event.pull_request.title == 'x' }}"
+      - run: echo "${{ contains(github.event.issue.title, 'x') && github.event.issue.title }}" # EXPECT: GHA_SCRIPT_INJECTION
+      - run: gh pr checkout ${{ github.event.pull_request.number }} # EXPECT: GHA_PR_TARGET_CHECKOUT
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }} # EXPECT: GHA_PR_TARGET_CHECKOUT
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }} # EXPECT: GHA_PR_TARGET_CHECKOUT

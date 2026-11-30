@@ -46,11 +46,15 @@ UNTRUSTED_RE = re.compile(
     r"pull_requests\.[^}]*?\.head\.ref))|head_ref)\b")
 EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}")
 BOOLEAN_EXPR_RE = re.compile(r"\b(?:contains|startsWith|endsWith)\s*\(|[!=]=")
+VALUE_EXPR_RE = re.compile(r"&&|\|\||\b(?:format|join|toJSON|fromJSON)\s*\(")  # can still evaluate to the text
 SCRIPT_KEY_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?(?P<key>run|script):\s*(?P<val>.*)$")
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?(?P<ref>[^'\"\s#]+)")
-REF_RE = re.compile(r"^\s*(?:-\s+)?ref:\s*(?P<val>.+)$")
-PR_HEAD_RE = re.compile(r"github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref|refs/pull/|"
-                        r"github\.event\.workflow_run\.head_(?:sha|branch)")
+REF_RE = re.compile(r"^\s*(?:-\s+)?(?:ref|repository):\s*(?P<val>.+)$")
+PR_HEAD_RE = re.compile(r"(?i)github\.event\.pull_request\.(?:head\.(?:sha|ref|repo\.full_name)|merge_commit_sha)|"
+                        r"github\.head_ref|refs/pull/|\bpull/\$\{\{|"
+                        r"github\.event\.workflow_run\.head_(?:sha|branch|repository\.full_name)")
+PR_FETCH_RE = re.compile(r"(?i)\bgh\s+pr\s+checkout\b|\bgit\s+(?:fetch|checkout|pull)\b[^#\n]*\bpull/|"
+                         r"\bgit\s+fetch\b[^#\n]*(?:head\.(?:sha|ref)|merge_commit_sha|head_ref)")
 TRIGGER_RE = re.compile(r"\b(?:pull_request_target|workflow_run)\b")
 PERM_BLOCK_RE = re.compile(r"^\s*permissions\s*:")
 WRITE_ALL_RE = re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")
@@ -112,7 +116,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         for n, s in _script_lines(lines):
             for m in EXPR_RE.finditer(s):
                 expr = m.group(1)
-                if BOOLEAN_EXPR_RE.search(expr):
+                if BOOLEAN_EXPR_RE.search(expr) and not VALUE_EXPR_RE.search(expr):
                     continue  # contains() / startsWith() / == comparisons expand to true / false, not the text
                 u = UNTRUSTED_RE.search(expr)
                 if u:
@@ -130,6 +134,14 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
                     out.append(_f(
                         "GHA_PR_TARGET_CHECKOUT", i, "high", source=short(m.group("val").strip(), 80),
                         guard="pull_request_target / workflow_run checks out the pull request's own code",
+                        sink="steps with secrets and a write token",
+                        reason="Check out the base branch only; run untrusted PR code in a pull_request workflow "
+                               "without secrets."))
+            for n, s in _script_lines(lines):
+                if PR_FETCH_RE.search(_yaml_code(s)):
+                    out.append(_f(
+                        "GHA_PR_TARGET_CHECKOUT", n, "high", source=short(s.strip(), 80),
+                        guard="pull_request_target / workflow_run fetches the pull request's own code",
                         sink="steps with secrets and a write token",
                         reason="Check out the base branch only; run untrusted PR code in a pull_request workflow "
                                "without secrets."))
