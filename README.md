@@ -296,7 +296,10 @@ medium+ unless `fail: false`. Inputs and a full workflow: [docs/github-action.md
   on its own once it leaves the file it just scanned.
 - **Stats:** `vetgate stats` (`--json`) summarises that log: findings per severity and outcome, the fix rate of
   blocking findings, and the top rules. It shows no paths and sends nothing.
-- **Agent shortcuts:** stubbed auth checks, fail-open catches, silenced checkers and weakened tests. See
+- **GitHub Actions:** script injection from `${{ github.event.* }}`, `pull_request_target` checkouts, broad
+  token permissions and unpinned actions. See [docs/rules/actions.md](docs/rules/actions.md).
+- **Agent shortcuts:** stubbed auth checks, fail-open catches, silenced checkers, weakened tests, LLM output sent to eval / SQL / HTML,
+  hallucinated imports and destructive migrations. See
   [docs/rules/agentic.md](docs/rules/agentic.md), which also covers the hook's `loop:` line and `--strict-ignores`.
 
 ## Development

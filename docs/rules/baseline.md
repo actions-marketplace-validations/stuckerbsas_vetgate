@@ -37,6 +37,7 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] AUTH_BYPASS_PATTERN — access check stubbed to `return true` (high); auth skipped behind a dev-environment test
   or skip switch (medium)
 - [ ] BROAD_CATCH_SILENT_RETURN — catch-all in an access check returning true (medium: fails open)
+- [ ] LLM_OUTPUT_TO_SINK — LLM response becomes eval / shell / SQL text (medium) or raw HTML (low)
   The agent-shortcut rules share one engine (`vetgate/agentic.py`); a new pack adds its node types there.
   See docs/rules/agentic.md.
 

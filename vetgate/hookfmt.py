@@ -73,6 +73,9 @@ RULE_FIX = {
     "DB_RLS_MISSING": "ENABLE ROW LEVEL SECURITY on the table and CREATE POLICY filtering by tenant",
     "DEV_EXCEPTION_PAGE_UNGUARDED": "wrap it in if (env.IsDevelopment())",
     "DOCKER_ADD_REMOTE_URL": "use ADD --checksum=sha256:<digest>, or RUN curl and verify the file's checksum",
+    "IMPORT_NOT_DECLARED": "check the package exists and is the intended one (npm view NAME), then add it to "
+                           "package.json, or drop the import",
+    "MIGRATION_DESTRUCTIVE": "back up first and make it reversible (copy the data, or deprecate before dropping)",
     "IGNORE_WITHOUT_REASON": "add why the finding does not apply after the rule id (vetgate-ignore: RULE -- reason), "
                              "or fix the code",
     "INSECURE_COOKIE": "set Secure, HttpOnly and SameSite on the cookie",
@@ -310,7 +313,7 @@ def render(name: str, rel_path: str, blocking: list[dict], new_low: list[dict], 
         counts = f"{sev_counts['high']}H" + ("" if blocking_severity == "high" else f" {sev_counts['medium']}M")
         out = [f"vetgate {name}: FAIL {counts}. Resolve blocking issues now."]
     elif warnings:
-        out = [f"vetgate {name}: WARN. A check was silenced or a test weakened: fix the cause or justify it."]
+        out = [f"vetgate {name}: WARN. Just added: review each warning below, then fix it or justify it."]
     else:
         out = [f"vetgate {name}: PASS. No blocking fixes required."]
 

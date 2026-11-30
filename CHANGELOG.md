@@ -13,6 +13,17 @@ Agent shortcuts (C#, Node.js / TypeScript, PHP; shared engine `vetgate/agentic.p
   (`WARN` header, non-blocking). A rule still blocking after 3 consecutive edits of the file adds one `loop:` line.
 - `--strict-ignores` / `strict_ignores = true`: a vetgate-ignore without a reason suppresses nothing and is
   reported as `IGNORE_WITHOUT_REASON` (medium).
+- **New pack `actions`** (`.github/workflows/*.yml`, docs/rules/actions.md): `GHA_SCRIPT_INJECTION` (high),
+  `GHA_PR_TARGET_CHECKOUT` (high), `GHA_PERMISSIONS_BROAD` (medium for write-all, low with no block),
+  `GHA_ACTION_UNPINNED` (low), and `GATE_BYPASS` for `continue-on-error: true`.
+- `LLM_OUTPUT_TO_SINK` (security, C# / Node / PHP, `vetgate/llm.py`, only in files that import an LLM SDK): LLM
+  output becomes the eval / shell / SQL text (medium) or raw HTML (low).
+- `IMPORT_NOT_DECLARED` (low, Node): a package that no package.json declares, a typical hallucinated import.
+- `MIGRATION_DESTRUCTIVE` (low, db pack): DROP TABLE / COLUMN, TRUNCATE, DELETE without WHERE, column type
+  change. The hook now also checks `.sql` files under `Migrations/`, with only this rule (the schema rules stay in
+  full scans).
+- Hook: the `WARN` header now reads "Just added: review each warning below, then fix it or justify it" (it also
+  covers imports and migrations).
 - `vetgate stats [--json] [--resolve]`: a summary of the local findings log (no paths, nothing sent). The hook now
   labels logged findings `fixed` / `suppressed` as it goes, through resolution events in the log.
 ## 0.9.3

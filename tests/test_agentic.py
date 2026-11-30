@@ -205,3 +205,71 @@ def test_loop_line_only_every_third_run():
     text4, _ = hookfmt.render("x", "x", [{"file": "x", "rule": "SQL_INJ", "line": 1, "severity": "high",
                                           "reason": "", "guard": "g"}], [], loops={"SQL_INJ": 4})
     assert "loop:" not in text4
+
+
+# ------------------------------------------------------------------ IMPORT_NOT_DECLARED (Node)
+
+def test_import_not_declared(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "package.json").write_text(json.dumps({
+        "name": "app", "workspaces": ["packages/*"], "dependencies": {"express": "^4"},
+        "devDependencies": {"@types/lodash": "^4", "vitest": "^2"}}), encoding="utf-8")
+    (tmp_path / "packages" / "shared").mkdir(parents=True)
+    (tmp_path / "packages" / "shared" / "package.json").write_text('{"name": "@app/shared"}', encoding="utf-8")
+    (tmp_path / "tsconfig.json").write_text('{ // comment\n "compilerOptions": {"paths": {"@lib/*": ["src/lib/*"],}}}',
+                                            encoding="utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    code = ("import express from 'express';\n"
+            "import fs from 'node:fs';\n"
+            "import path from 'path';\n"
+            "import { thing } from './local';\n"
+            "import { shared } from '@app/shared/utils';\n"
+            "import { helper } from '@lib/helper';\n"
+            "import _ from 'lodash';\n"
+            "import { test } from 'vitest';\n"
+            "import { magic } from 'express-magic-validator';\n"
+            "const z = require('zod-super');\n"
+            "const y = await import('@acme/ghost');\n")
+    got = {(f["line"], f["source"]) for f in scan("app.ts", code, ("practices",), src)
+           if f["rule"] == "IMPORT_NOT_DECLARED"}
+    assert got == {(9, "import 'express-magic-validator'"), (10, "import 'zod-super'"), (11, "import '@acme/ghost'")}
+
+
+def test_import_rule_skipped_without_package_json(tmp_path):
+    (tmp_path / ".git").mkdir()
+    assert not [f for f in scan("a.ts", "import x from 'nope';\n", ("practices",), tmp_path)
+                if f["rule"] == "IMPORT_NOT_DECLARED"]
+
+
+# ------------------------------------------------------------------ actions pack routing
+
+def test_workflow_file_is_routed_and_injection_blocks_in_hook(tmp_path, home, monkeypatch, capsys):
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    f = wf / "triage.yml"
+    f.write_text("on: issues\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+                 "      - run: echo \"${{ github.event.issue.title }}\"\n", encoding="utf-8")
+    assert languages.for_path(f).NAME == "actions"
+    out = run_hook(monkeypatch, capsys, f, tmp_path)
+    assert out.startswith("vetgate triage.yml: FAIL 1H") and "GHA_SCRIPT_INJECTION x1 @ L8" in out
+    other = tmp_path / "config" / "settings.yml"
+    other.parent.mkdir()
+    other.write_text("a: 1\n", encoding="utf-8")
+    assert languages.for_path(other).NAME == "config"
+
+
+def test_escalated_import_and_migration_render_with_fix(tmp_path, home, monkeypatch, capsys):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "package.json").write_text('{"dependencies": {"express": "^4"}}', encoding="utf-8")
+    f = tmp_path / "app.ts"
+    f.write_text("import express from 'express';\nimport magic from 'express-magic-validator';\n", encoding="utf-8")
+    out = run_hook(monkeypatch, capsys, f, tmp_path)
+    assert out.startswith("vetgate app.ts: WARN. Just added:")
+    assert "  W IMPORT_NOT_DECLARED x1 @ L2" in out and "    fix: check the package really exists" in out
+    mig = tmp_path / "Migrations" / "002_drop.sql"
+    mig.parent.mkdir()
+    mig.write_text("CREATE TABLE t (x int);\nALTER TABLE orders DROP COLUMN note;\n", encoding="utf-8")
+    out = run_hook(monkeypatch, capsys, mig, tmp_path)
+    assert "  W MIGRATION_DESTRUCTIVE x1 @ L2" in out and "    fix: make the change reversible: back up" in out
+    assert "DB_NO_PRIMARY_KEY" not in out and "FAIL" not in out  # schema rules stay out of Migrations/ edits

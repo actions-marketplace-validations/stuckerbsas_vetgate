@@ -99,8 +99,10 @@ def run() -> int:
         return 0
 
     from . import languages
-    from .core import IGNORED_DIRS, SEVERITY_RANK
-    if languages.for_path(path) is None or any(part in IGNORED_DIRS for part in path.parts):
+    from .core import SEVERITY_RANK, _skip_dirs
+    from .core import AGENT_COPY_DIRS
+    # same directory rule as a scan: build output and fixtures are skipped, SQL migrations are not
+    if languages.for_path(path) is None or any(part in _skip_dirs(path) - AGENT_COPY_DIRS for part in path.parts):
         return 0  # unsupported language, build output, or intentionally-vulnerable fixtures
 
     from .config import discover, is_excluded
@@ -108,6 +110,10 @@ def run() -> int:
     if is_excluded(path, cfg):
         return 0
     findings = scan(path, cfg)
+    if path.suffix.lower() == ".sql" and "Migrations" in path.parts:
+        # EF / framework migration folders: only the data-loss check here; the schema rules (RLS, keys) judge the
+        # model across files and run in full scans, not on one generated migration being edited
+        findings = [f for f in findings if f["rule"] == "MIGRATION_DESTRUCTIVE"]
 
     from . import baseline, hookfmt, hookstate
     block_sev = blocking_severity(cfg)

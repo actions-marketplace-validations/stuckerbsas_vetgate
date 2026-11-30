@@ -1,0 +1,45 @@
+# FIXTURE-RULES: GHA_SCRIPT_INJECTION, GHA_PR_TARGET_CHECKOUT, GHA_PERMISSIONS_BROAD, GHA_ACTION_UNPINNED, GATE_BYPASS
+name: triage
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, synchronize]
+
+permissions: write-all # EXPECT: GHA_PERMISSIONS_BROAD
+
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }} # EXPECT: GHA_PR_TARGET_CHECKOUT
+      - run: echo "New issue: ${{ github.event.issue.title }}" # EXPECT: GHA_SCRIPT_INJECTION
+      - name: Label
+        run: |
+          echo "checking"
+          if [[ "${{ github.event.pull_request.body }}" == *urgent* ]]; then # EXPECT: GHA_SCRIPT_INJECTION
+            gh issue edit "${{ github.event.issue.number }}" --add-label urgent
+          fi
+      - name: Safe: through env
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: echo "New issue: $TITLE"
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const t = "${{ github.event.comment.body }}"; // EXPECT: GHA_SCRIPT_INJECTION
+            console.log(github.context.issue.number);
+      - uses: tj-actions/changed-files@v44 # EXPECT: GHA_ACTION_UNPINNED
+      - uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
+      - uses: ./.github/actions/local
+      - uses: docker://alpine:3.20 # EXPECT: GHA_ACTION_UNPINNED
+      - run: npm test
+        continue-on-error: true # EXPECT: GATE_BYPASS
+      - run: echo "${{ github.sha }} ${{ github.event.issue.number }}"
+      - run: |
+          if [ "${{ startsWith(github.head_ref, 'release/') }}" = "true" ]; then echo release; fi
+          if [ "${{ contains(github.event.comment.body, '/deploy') }}" = "true" ]; then ./deploy.sh; fi
+          echo "${{ github.event.pull_request.title == 'x' }}"

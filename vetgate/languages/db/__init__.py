@@ -146,6 +146,54 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         if on_disk:
             _cache[ckey] = by_file
     out = [dict(f) for f in by_file.get(me, [])]
+    if "practices" in focuses:
+        out += destructive(text)
     for f in out:
         f.setdefault("language", NAME)
     return out, False
+
+
+_DESTRUCTIVE = [
+    (re.compile(r"(?i)\bDROP\s+TABLE\s+(?P<ifx>IF\s+EXISTS\s+)?(?P<name>[\w.\[\]\"`]+)"),
+     "DROP TABLE: the table and its data are deleted"),
+    (re.compile(r"(?i)\bDROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(?P<name>[\w\[\]\"`]+)"),
+     "DROP COLUMN: the column's data is deleted"),
+    (re.compile(r"(?i)\bDROP\s+(?:SCHEMA|DATABASE)\b"), "DROP SCHEMA / DATABASE"),
+    (re.compile(r"(?i)\bTRUNCATE\s+(?:TABLE\s+)?(?P<name>[\w.\[\]\"`]+)"), "TRUNCATE: every row is deleted"),
+    (re.compile(r"(?i)\bALTER\s+COLUMN\s+[\w\[\]\"`]+\s+(?:SET\s+DATA\s+)?TYPE\b"),
+     "column type change: values can be cut or the cast can fail"),
+]
+_DELETE_RE = re.compile(r"(?is)\bDELETE\s+FROM\s+[\w.\[\]\"`]+(?P<rest>[^;]*)")
+_CREATE_RE = re.compile(r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[\w.\[\]\"`]+)")
+
+
+def _bare(name: str) -> str:
+    return name.split(".")[-1].strip('[]"`').lower()
+
+
+def destructive(text: str) -> list[dict]:
+    """MIGRATION_DESTRUCTIVE (low, practices; escalated by the hook when just added): statements that delete data.
+    `DROP TABLE IF EXISTS t` followed by `CREATE TABLE t` in the same file (a re-create script) is skipped."""
+    from ...core import make_finding
+    from .parser import scan
+    masked = scan(text)[0]
+    created = {_bare(m.group("name")) for m in _CREATE_RE.finditer(masked)}
+    out = []
+
+    def add(pos: int, what: str, stmt: str):
+        f = make_finding("MIGRATION_DESTRUCTIVE", masked.count("\n", 0, pos) + 1, severity="low",
+                         source=" ".join(stmt.split())[:80], guard=what, sink="production data",
+                         reason="Make the change reversible: back up or copy the data first, or deprecate before dropping.")
+        f["module"] = "db-practices"
+        f["escalate"] = True
+        out.append(f)
+
+    for rx, what in _DESTRUCTIVE:
+        for m in rx.finditer(masked):
+            if "ifx" in rx.groupindex and m.group("ifx") and _bare(m.group("name")) in created:
+                continue
+            add(m.start(), what, m.group(0))
+    for m in _DELETE_RE.finditer(masked):
+        if not re.search(r"(?i)\bWHERE\b", m.group("rest")):
+            add(m.start(), "DELETE without WHERE: every row is deleted", m.group(0)[:60])
+    return out

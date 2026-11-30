@@ -1,0 +1,12 @@
+# EXPECT: GHA_PERMISSIONS_BROAD
+# FIXTURE-RULES: GHA_PERMISSIONS_BROAD, GHA_PR_TARGET_CHECKOUT
+name: build
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: make test

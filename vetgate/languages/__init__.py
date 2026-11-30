@@ -13,7 +13,7 @@ Add a stack by creating vetgate/languages/<name>/ and listing it in LANGUAGE_PAC
 """
 import importlib
 
-LANGUAGE_PACKAGES = ["csharp", "razor", "nodejs", "html", "php", "db", "config"]
+LANGUAGE_PACKAGES = ["csharp", "razor", "nodejs", "html", "php", "db", "actions", "config"]
 ALIASES = {"dotnetconfig": "config"}  # appsettings / web.config moved into the language-agnostic config pack (0.8)
 
 _loaded: dict = {}

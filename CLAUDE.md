@@ -62,6 +62,10 @@ vetgate/languages/csharp/       common.py (parser, TaintAnalyzer, helpers), secu
                                 cost.py (PAID_API_UNBOUNDED, SELF_RECURSION), parity.py (CODE_INJECTION, NOSQL_INJ,
                                 SYNC_IO_IN_HANDLER)
 vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML + markup rules
+vetgate/languages/actions/      .github/workflows/*.yml: GHA_SCRIPT_INJECTION, GHA_PR_TARGET_CHECKOUT, GHA_PERMISSIONS_BROAD,
+                                GHA_ACTION_UNPINNED, GATE_BYPASS (continue-on-error); line-based, docs/rules/actions.md
+vetgate/llm.py                  LLM_OUTPUT_TO_SINK engine (called from agentic.py)
+vetgate/languages/nodejs/imports.py  IMPORT_NOT_DECLARED (package.json chain + workspaces + tsconfig aliases)
 vetgate/languages/config/       language-agnostic config pack (MATCH_BY_NAME): appsettings*.json, *.config, .env*, compose,
                                 Dockerfile, application*.yml/.properties, config/*.json: CONFIG_HARDCODED_SECRET;
                                 docker.py: DOCKER_* rules

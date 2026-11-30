@@ -116,9 +116,21 @@ def mask(root, src: bytes, lang: str) -> tuple[bytes, list, list]:
             strings.append(n)
             if n.end_byte - n.start_byte > 2:
                 _blank(buf, n.start_byte + 1, n.end_byte - 1)
+                # `${x}` / `{x}` / "$x" inside a string are code: keep them visible
+                sub = [n]
+                while sub:
+                    c = sub.pop()
+                    if c is not n and c.type in INTERPOLATION_TYPES:
+                        buf[c.start_byte:c.end_byte] = src[c.start_byte:c.end_byte]
+                        continue
+                    sub.extend(c.children)
             continue
         stack.extend(n.children)
     return bytes(buf), comments, strings
+
+
+INTERPOLATION_TYPES = {"template_substitution", "interpolation", "variable_name", "member_access_expression",
+                       "subscript_expression", "dynamic_variable_name"}
 
 
 def _text(src: bytes, n) -> str:
@@ -503,6 +515,20 @@ def is_test_path(path: Path, is_test_file) -> bool:
     return bool(parts) and bool(is_test_file(Path(*parts)))
 
 
+def _llm_sinks(root, src: bytes, masked: bytes, lang: str, module: str) -> list[dict]:
+    """LLM_OUTPUT_TO_SINK (vetgate/llm.py) on every outermost function (nested ones are part of its text), only in
+    files that use an LLM SDK."""
+    from .llm import LLM_CALL_RE, SDK_MARKER_RE, analyze_function
+    if not SDK_MARKER_RE.search(src.decode("utf-8", errors="ignore"))             or not LLM_CALL_RE.search(masked.decode("utf-8", errors="ignore")):
+        return []
+    out = []
+    for fn in _walk(root, FUNCTION_TYPES[lang]):
+        if enclosing_fn(fn, lang) is None:
+            out += analyze_function(masked[fn.start_byte:fn.end_byte].decode("utf-8", errors="ignore"), _line(fn),
+                                    module, src[fn.start_byte:fn.end_byte].decode("utf-8", errors="ignore"))
+    return out
+
+
 def analyze(root, src: bytes, lang: str, path: Path, focuses: list[str], is_test: bool) -> list[dict]:
     modules = {f: f"{lang}-{f}" for f in ("security", "quality", "practices")}
     masked, comments, strings = mask(root, src, lang)
@@ -515,6 +541,7 @@ def analyze(root, src: bytes, lang: str, path: Path, focuses: list[str], is_test
             return out
         if "security" in focuses:
             out += _auth_bypass(root, src, masked, lang, path, modules["security"])
+            out += _llm_sinks(root, src, masked, lang, modules["security"])
         if {"security", "practices"} & set(focuses):
             out += _broad_catch(root, src, masked, lang, focuses, modules)
         if "quality" in focuses:
