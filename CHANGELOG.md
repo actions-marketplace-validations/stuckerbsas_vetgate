@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+Web application rules (C#, Node.js / TypeScript, PHP; shared engine `vetgate/web.py`, docs/rules/web.md):
+- `MASS_ASSIGNMENT_ROLE`: a sign-up handler stores a role / admin flag read from the request (high); the same in
+  a profile update, or the whole body bound to the user model (medium; Eloquent `create($request->all())`: low).
+- `UNSAFE_FILE_UPLOAD`: an upload saved under its client name or extension with no allow-list, in a served
+  folder (high) or elsewhere (low). It yields to `PATH_TRAVERSAL` on the same function.
+- `WEBSHELL_PATTERN` (high): a decoded payload executed (`eval(base64_decode(...))`, `eval(Buffer.from(...))`,
+  `Assembly.Load(Convert.FromBase64String(...))`) or a request value called as a function.
+- Low heuristics, shown once by the hook: `IDOR_UNSCOPED_LOOKUP` (record loaded by a route id with no owner
+  filter), `ADMIN_ROUTE_NO_ROLE` (admin route behind a login only), `AUTH_NO_RATE_LIMIT` (login / reset with no
+  limiter or lockout), `UNBOUNDED_EXPORT` (export of a whole table with no limit).
+- `actions`: `&&` / `||` / `format()` expressions with an untrusted field are injection again; checkouts of
+  `merge_commit_sha`, the head repository, `gh pr checkout` and `git fetch ... pull/` count as PR checkouts.
+
 Agent shortcuts (C#, Node.js / TypeScript, PHP; shared engine `vetgate/agentic.py`, docs/rules/agentic.md):
 - `AUTH_BYPASS_PATTERN` (security): an access check that takes input but always returns `true` (high), or auth
   skipped behind a dev-environment test / skip switch (medium).

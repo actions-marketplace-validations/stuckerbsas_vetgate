@@ -131,7 +131,8 @@ def units(root, src: bytes, path=None) -> tuple[list[Unit], str]:
                     roots.add(first)
             if not routed:
                 context = f"{name} {fpath}"
-        if not endpoint and not re.search(r"(?i)coupon|voucher|promo|redeem", slice_unit(masked, fn)[:20000]):
+        if not endpoint and not re.search(r"(?i)coupon|voucher|promo|redeem|originalname|originalFilename",
+                                          slice_unit(masked, fn)[:20000]):
             continue
         out.append(Unit(name=name, context=context, text=slice_unit(masked, fn), line=fn.start_point[0] + 1,
                         endpoint=endpoint, roots=roots, money=money, guard_text=guard))
@@ -140,4 +141,11 @@ def units(root, src: bytes, path=None) -> tuple[list[Unit], str]:
 
 def analyze(root, src: bytes, path=None) -> list[dict]:
     us, file_text = units(root, src, path)
-    return analyze_units(us, file_text, MODULE)
+    from ...web import analyze_units as web_units
+    declared = None
+    if path is not None and us:
+        from pathlib import Path
+        from .imports import declared as declared_packages
+        dec = declared_packages(Path(path).resolve().parent)
+        declared = dec[0] if dec else None
+    return analyze_units(us, file_text, MODULE) + web_units(us, file_text, "nodejs", MODULE, declared)

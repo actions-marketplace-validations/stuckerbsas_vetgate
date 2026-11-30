@@ -45,6 +45,8 @@ vetgate/config.py       .vetgate.toml loader (repo root; --config FILE / --no-co
 vetgate/repo.py         repo-level helper checks: DUPLICATE_HELPER, HELPER_GRAB_BAG, UNUSED_HELPER, REINVENTED_STDLIB
 vetgate/deps/           manifests.py (NuGet/npm/Composer/PyPI parsers), osv.py (OSV client + cache), __init__.py
                         (DEPENDENCY_VULNERABLE, focus deps, opt-in network; DEPENDENCY_UNPINNED, security, offline)
+vetgate/web.py          MASS_ASSIGNMENT_ROLE, UNSAFE_FILE_UPLOAD, WEBSHELL_PATTERN + 4 low heuristics
+                        (IDOR, admin, rate limit, export) on the same units; docs/rules/web.md
 vetgate/payments.py     CLIENT_TRUSTED_PRICE, PAYMENT_WEBHOOK_UNVERIFIED, COUPON_REUSE_RACE engine on per-function units;
                         each pack's payments.py builds the units (endpoints, request roots); docs/rules/payments.md
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)

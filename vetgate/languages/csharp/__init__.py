@@ -46,12 +46,16 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings.extend(cost.analyze_cost(root, source, code))
         findings.extend(parity.analyze_security(root, source, code))
         findings.extend(payments.analyze(root, source, path))
+        from ...web import webshell
+        findings.extend(webshell(code, NAME, "csharp-security"))
     if "practices" in focuses:
         findings.extend(parity.analyze_practices(root, source, code))
     if "quality" in focuses:
         from ...core import overlong_file
         findings.extend(cost.analyze_recursion(root, source))
         findings.extend(overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines")))
+    from ...web import yield_to
+    findings = yield_to(findings)
     from ... import agentic
     findings.extend(agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file)))
     return findings, root.has_error

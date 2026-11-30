@@ -101,4 +101,5 @@ def units(root, src: bytes, path=None) -> tuple[list[Unit], str]:
 
 def analyze(root, src: bytes, path=None) -> list[dict]:
     us, file_text = units(root, src, path)
-    return analyze_units(us, file_text, MODULE)
+    from ...web import analyze_units as web_units
+    return analyze_units(us, file_text, MODULE) + web_units(us, file_text, "csharp", MODULE)

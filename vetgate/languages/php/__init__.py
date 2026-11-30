@@ -37,6 +37,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings += cost.analyze(root, source)
         from . import payments
         findings += payments.analyze(root, source, path)
+        from ...web import webshell
+        findings += webshell(source.decode("utf-8", errors="ignore"), NAME, "php-security")
     if set(focuses) & {"debug", "quality", "practices"}:
         from . import practices
         findings += practices.analyze(root, source, focuses, options.get("thresholds"))
@@ -49,6 +51,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if {"quality", "performance"} & set(focuses):  # structure rules (quality) + loop rules (performance)
         from . import performance
         findings += performance.analyze(root, source, options.get("thresholds"), focuses)
+    from ...web import yield_to
+    findings = yield_to(findings)
     from ... import agentic
     findings += agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file))
     for f in findings:

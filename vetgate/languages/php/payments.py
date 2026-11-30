@@ -14,7 +14,7 @@ from .common import CALL_TYPES, FUNCTION_LIKE, call_args, call_name, enclosing, 
 MODULE = "php-security"
 BASE_ROOTS = {"$_POST", "$_GET", "$_REQUEST", "request", "Request", "$this->request"}
 ROUTE_VERBS = {"post", "put", "patch", "get", "any", "match", "delete", "map"}
-SUPER_RE = re.compile(r"\$_(?:POST|GET|REQUEST)\b|php://input")
+SUPER_RE = re.compile(r"\$_(?:POST|GET|REQUEST|FILES)\b|php://input")
 
 
 def _params(fn, src: bytes) -> tuple[set, bool]:
@@ -86,4 +86,5 @@ def units(root, src: bytes, path=None) -> tuple[list[Unit], str]:
 
 def analyze(root, src: bytes, path=None) -> list[dict]:
     us, file_text = units(root, src, path)
-    return analyze_units(us, file_text, MODULE)
+    from ...web import analyze_units as web_units
+    return analyze_units(us, file_text, MODULE) + web_units(us, file_text, "php", MODULE)

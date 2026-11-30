@@ -40,6 +40,7 @@ RULE_CAUSE = {
     "SQL_INJ": "request data concatenated / interpolated into SQL text",
 }
 RULE_CAUSE_SHORT = {
+    "UNSAFE_FILE_UPLOAD": "upload keeps the client file name, no type allow-list",
     "COUPON_REUSE_RACE": "coupon checked, then marked used separately: no transaction, row lock or conditional UPDATE",
 }
 # Fix: the first candidate that fits FIX_CHARS and has no `...`, in order: the finding's own `fix` field
@@ -75,6 +76,13 @@ RULE_FIX = {
     "DOCKER_ADD_REMOTE_URL": "use ADD --checksum=sha256:<digest>, or RUN curl and verify the file's checksum",
     "IMPORT_NOT_DECLARED": "check the package exists and is the intended one (npm view NAME), then add it to "
                            "package.json, or drop the import",
+    "IDOR_UNSCOPED_LOOKUP": "filter the lookup by the signed-in user or tenant, or check ownership",
+    "ADMIN_ROUTE_NO_ROLE": "require an admin role or policy on the route, not just a login",
+    "AUTH_NO_RATE_LIMIT": "rate-limit login / reset per IP and account, or lock out after failures",
+    "UNBOUNDED_EXPORT": "page or cap the export, scope it to the caller or to admins",
+    "MASS_ASSIGNMENT_ROLE": "set the role on the server; copy only allowed fields from the request",
+    "UNSAFE_FILE_UPLOAD": "allow-list extensions, save under a generated name outside the served folder",
+    "WEBSHELL_PATTERN": "remove the hidden code execution; if it came from outside, treat the server as compromised",
     "MIGRATION_DESTRUCTIVE": "back up first and make it reversible (copy the data, or deprecate before dropping)",
     "IGNORE_WITHOUT_REASON": "add why the finding does not apply after the rule id (vetgate-ignore: RULE -- reason), "
                              "or fix the code",
