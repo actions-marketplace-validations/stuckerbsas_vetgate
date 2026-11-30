@@ -49,6 +49,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if {"quality", "performance"} & set(focuses):  # structure rules (quality) + loop rules (performance)
         from . import performance
         findings += performance.analyze(root, source, options.get("thresholds"), focuses)
+    from ... import agentic
+    findings += agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file))
     for f in findings:
         f.setdefault("language", NAME)
     return findings, root.has_error

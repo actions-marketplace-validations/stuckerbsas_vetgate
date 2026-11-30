@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+Agent shortcuts (C#, Node.js / TypeScript, PHP; shared engine `vetgate/agentic.py`, docs/rules/agentic.md):
+- `AUTH_BYPASS_PATTERN` (security): an access check that takes input but always returns `true` (high), or auth
+  skipped behind a dev-environment test / skip switch (medium).
+- `BROAD_CATCH_SILENT_RETURN`: a catch-all returning a constant (low, practices). It is medium (security) inside
+  an access check that returns `true` / `next()`, because the check fails open.
+- `NOT_IMPLEMENTED_STUB` (low, quality), `GATE_BYPASS` (low, practices: ts-ignore, bare eslint-disable / pragma /
+  phpcs, phpstan ignores, NOSONAR, vetgate-ignore, `--no-verify`), `TEST_WEAKENED` (low, practices, test files:
+  skip / only / always-true / empty tests).
+- Hook: a GATE_BYPASS / TEST_WEAKENED the agent just added is shown once as a `W` group with cause and fix
+  (`WARN` header, non-blocking). A rule still blocking after 3 consecutive edits of the file adds one `loop:` line.
+- `--strict-ignores` / `strict_ignores = true`: a vetgate-ignore without a reason suppresses nothing and is
+  reported as `IGNORE_WITHOUT_REASON` (medium).
+- `vetgate stats [--json] [--resolve]`: a summary of the local findings log (no paths, nothing sent). The hook now
+  labels logged findings `fixed` / `suppressed` as it goes, through resolution events in the log.
 ## 0.9.3
 - Release pipeline: npm releases are staged by GitHub Actions through npm trusted publishing (OIDC, no token) and approved by a maintainer with 2FA. No engine changes.
 

@@ -17,6 +17,10 @@ exclude = ["legacy/**", "scripts/*.js"]
 # Scan test projects/files too (same as --include-tests).
 include_tests = false
 
+# A vetgate-ignore without a written reason suppresses nothing and is reported as IGNORE_WITHOUT_REASON
+# (same as --strict-ignores). Reason: `vetgate-ignore: RULE -- why it does not apply`.
+strict_ignores = false
+
 # Defaults shown (single source of truth: vetgate/thresholds.py). All four structure rules are focus quality, low.
 [thresholds]
 overlong_method_lines = 80      # OVERLONG_METHOD: own body lines (line count only)

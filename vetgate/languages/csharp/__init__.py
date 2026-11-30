@@ -52,4 +52,6 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         from ...core import overlong_file
         findings.extend(cost.analyze_recursion(root, source))
         findings.extend(overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines")))
+    from ... import agentic
+    findings.extend(agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file)))
     return findings, root.has_error

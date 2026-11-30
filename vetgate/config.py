@@ -18,7 +18,8 @@ CONFIG_NAME = ".vetgate.toml"
 SEVERITIES = ("low", "medium", "high")
 FOCUSES = ("security", "debug", "quality", "practices", "performance", "all", "deps")
 THRESHOLDS = tuple(_thresholds.DEFAULTS)  # defaults live in vetgate/thresholds.py
-TOP_KEYS = ("focus", "min_severity", "disable", "exclude", "include_tests", "thresholds", "severity", "deps")
+TOP_KEYS = ("focus", "min_severity", "disable", "exclude", "include_tests", "strict_ignores", "thresholds", "severity",
+            "deps")
 
 
 def _warn(msg: str) -> None:
@@ -68,6 +69,11 @@ def parse(data: dict, origin: str = CONFIG_NAME) -> dict:
             cfg["include_tests"] = data["include_tests"]
         else:
             _warn("include_tests must be true or false; ignored")
+    if "strict_ignores" in data:
+        if isinstance(data["strict_ignores"], bool):
+            cfg["strict_ignores"] = data["strict_ignores"]
+        else:
+            _warn("strict_ignores must be true or false; ignored")
     th = data.get("thresholds", {})
     if not isinstance(th, dict):
         _warn("[thresholds] must be a table; ignored")

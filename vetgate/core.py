@@ -122,18 +122,38 @@ def short(text: str, limit: int = 120) -> str:
 
 
 SUPPRESS_RE = re.compile(r"vetgate-ignore(?:\s*:\s*([A-Z_]+(?:\s*,\s*[A-Z_]+)*))?")
+_COMMENT_CLOSERS_RE = re.compile(r"\*/|-->|\*@|--\}\}|\?>")
 
 
-def suppressions(source: bytes | None) -> dict[int, set[str] | None]:
-    """Line -> suppressed rules (None = all). A `vetgate-ignore[: RULE, ...]` comment covers its line and the next."""
+def ignore_reason(line: str, m: re.Match) -> str:
+    """The reason written after `vetgate-ignore[: RULES]` (`-- reason`, `(reason)`, `: reason` or plain words);
+    "" when there is none. Comment closers and separators do not count."""
+    rest = line[m.end():]
+    closer = _COMMENT_CLOSERS_RE.search(rest)
+    if closer:  # code after `*/` / `-->` / `*@` is not a reason
+        rest = rest[:closer.start()]
+    rest = rest.strip(" \t-:;,()[]\u2013\u2014")
+    return rest if re.search(r"[A-Za-z]{3,}", rest) else ""
+
+
+def _ignores(source: bytes | None):
+    """(line, rules or None = all, reason) for every `vetgate-ignore` comment."""
     if not source:
-        return {}
-    out: dict[int, set[str] | None] = {}
+        return
     for i, line in enumerate(source.decode("utf-8", errors="ignore").splitlines(), start=1):
         m = SUPPRESS_RE.search(line)
         if not m or not any(t in line for t in ("//", "#", "/*", "@*", "<!--", "--")):
             continue
-        rules = {r.strip() for r in m.group(1).split(",")} if m.group(1) else None
+        yield i, ({r.strip() for r in m.group(1).split(",")} if m.group(1) else None), ignore_reason(line, m)
+
+
+def suppressions(source: bytes | None, strict: bool = False) -> dict[int, set[str] | None]:
+    """Line -> suppressed rules (None = all). A `vetgate-ignore[: RULE, ...]` comment covers its line and the next.
+    `strict`: an ignore without a written reason suppresses nothing (see unreasoned_ignores)."""
+    out: dict[int, set[str] | None] = {}
+    for i, rules, reason in _ignores(source):
+        if strict and not reason:
+            continue
         for ln in (i, i + 1):
             prev = out.get(ln, set())
             out[ln] = None if rules is None or prev is None else (prev | rules)
@@ -154,11 +174,31 @@ def overlong_file(source: bytes, language: str, limit: int | None = None) -> lis
     return [f]
 
 
+def unreasoned_ignores(source: bytes | None) -> list[dict]:
+    """IGNORE_WITHOUT_REASON (medium, --strict-ignores / strict_ignores = true): a vetgate-ignore with no reason."""
+    out = []
+    for i, rules, reason in _ignores(source):
+        if reason:
+            continue
+        what = ", ".join(sorted(rules)) if rules else "every rule"
+        f = make_finding("IGNORE_WITHOUT_REASON", i, severity="medium", source=f"vetgate-ignore ({what})",
+                         guard="no reason written next to the ignore", sink="suppressed finding",
+                         reason="Write why the finding does not apply after the rule id "
+                                "(vetgate-ignore: RULE -- reason), or fix the code.")
+        f["module"] = "core-practices"
+        f["unsuppressible"] = True  # the bare ignore on its own line must not hide it
+        out.append(f)
+    return out
+
+
 def finalize(path: Path, findings: list[dict], min_severity: str, source: bytes | None = None,
-             disabled: set[str] | None = None) -> list[dict]:
-    """Dedupe by (line, rule) keeping the most severe, apply threshold, suppressions and disabled rules."""
+             disabled: set[str] | None = None, strict_ignores: bool = False) -> list[dict]:
+    """Dedupe by (line, rule) keeping the most severe, apply threshold, suppressions and disabled rules.
+    `strict_ignores`: ignores without a reason do not suppress and are reported as IGNORE_WITHOUT_REASON."""
     min_rank = SEVERITY_RANK[min_severity]
-    supp = suppressions(source)
+    supp = suppressions(source, strict_ignores)
+    if strict_ignores:
+        findings = list(findings) + unreasoned_ignores(source)
     disabled = disabled or set()
     seen, kept = set(), []
     for f in sorted(findings, key=lambda f: (f["line"], f["rule"], -SEVERITY_RANK[f["severity"]])):
@@ -166,7 +206,8 @@ def finalize(path: Path, findings: list[dict], min_severity: str, source: bytes 
         if key in seen or SEVERITY_RANK[f["severity"]] < min_rank or f["rule"] in disabled:
             continue
         seen.add(key)
-        if f["line"] in supp and (supp[f["line"]] is None or f["rule"] in supp[f["line"]]):
+        locked = f.pop("unsuppressible", False)
+        if not locked and f["line"] in supp and (supp[f["line"]] is None or f["rule"] in supp[f["line"]]):
             continue
         kept.append({"file": str(path), **f})
     return kept

@@ -43,6 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--include-tests", action="store_true", help="Do not skip test projects/files.")
     p.add_argument("--format", choices=["json", "text", "compact", "sarif"], default="json")
     p.add_argument("--disable", type=_csv, default=[], metavar="RULES", help="Comma list of rule ids to skip.")
+    p.add_argument("--strict-ignores", action="store_true",
+                   help="A vetgate-ignore without a written reason suppresses nothing and is reported "
+                        "(IGNORE_WITHOUT_REASON). Also: strict_ignores = true in .vetgate.toml.")
     p.add_argument("--version", action="version", version=f"vetgate {__version__}")
     p.add_argument("--baseline", nargs="?", const="", metavar="FILE",
                    help="Hide findings recorded in FILE (default: .vetgate-baseline.json, auto-used if present).")
@@ -95,6 +98,7 @@ def load_config(args) -> dict:
     args.min_severity = args.min_severity or cfg.get("min_severity")
     args.disable = list(dict.fromkeys([*cfg.get("disable", []), *args.disable]))
     args.include_tests = args.include_tests or cfg.get("include_tests", False)
+    args.strict_ignores = getattr(args, "strict_ignores", False) or cfg.get("strict_ignores", False)
     return cfg
 
 
@@ -193,7 +197,8 @@ def run(args) -> tuple[dict, int]:
         apply_severity(findings, cfg)
         repo_files.append((f, lang.NAME, source))
         results.append({"file": str(f), "language": lang.NAME, "syntax_errors": syntax_errors,
-                        "findings": finalize(f, findings, min_sev, source, set(args.disable))})
+                        "findings": finalize(f, findings, min_sev, source, set(args.disable),
+                                             strict_ignores=args.strict_ignores)})
 
     # Repo-level helper checks need every file at once: only on a full scan, never on --diff / --files-from.
     if "quality" in focuses and explicit is None and repo_files:
@@ -235,9 +240,10 @@ def run(args) -> tuple[dict, int]:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in {"report", "feedback"}:
+    if argv and argv[0] in {"report", "feedback", "stats"}:
         from . import feedback
-        return feedback.main_report(argv[1:]) if argv[0] == "report" else feedback.main_feedback(argv[1:])
+        return {"report": feedback.main_report, "feedback": feedback.main_feedback,
+                "stats": feedback.main_stats}[argv[0]](argv[1:])
     if argv and argv[0] == "deps":  # `vetgate deps [targets] [--offline]` == `vetgate [targets] --focus deps`
         argv = [*argv[1:], "--focus", "deps"] if "--focus" not in argv else argv[1:]
     args = build_parser().parse_args(argv)

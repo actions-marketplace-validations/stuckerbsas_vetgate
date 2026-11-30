@@ -34,12 +34,21 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
   conditional update (medium; low for a multi-use coupon with no per-user check)
   The three payment rules share one engine (`vetgate/payments.py`); a new pack only adds a units adapter.
   See docs/rules/payments.md.
+- [ ] AUTH_BYPASS_PATTERN — access check stubbed to `return true` (high); auth skipped behind a dev-environment test
+  or skip switch (medium)
+- [ ] BROAD_CATCH_SILENT_RETURN — catch-all in an access check returning true (medium: fails open)
+  The agent-shortcut rules share one engine (`vetgate/agentic.py`); a new pack adds its node types there.
+  See docs/rules/agentic.md.
 
 ## Debug / quality / practices (low)
 - [ ] DEBUG_CONSOLE_OUTPUT — leftover debug prints
 - [ ] SECURITY_BYPASS_TODO — TODO/FIXME next to disabled security
 - [ ] TEST_STUB_LEAK — fake auth / test users in production code
 - [ ] EMPTY_CATCH_BLOCK — swallowed exceptions
+- [ ] BROAD_CATCH_SILENT_RETURN — catch-all whose only statement returns a constant (practices)
+- [ ] NOT_IMPLEMENTED_STUB — NotImplementedException / "not implemented" throw / TODO-only function (quality)
+- [ ] GATE_BYPASS — ts-ignore, bare eslint-disable / pragma / phpcs, vetgate-ignore, `--no-verify` (practices)
+- [ ] TEST_WEAKENED — skipped / focused / always-true / empty tests, test files only (practices)
 - [ ] ASYNC_NO_TRY_CATCH — async handler without error handling
 - [ ] FIRE_AND_FORGET — unawaited async call
 - [ ] SYNC_IO_IN_HANDLER — blocking IO inside request handler

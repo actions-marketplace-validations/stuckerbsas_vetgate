@@ -1,0 +1,526 @@
+"""Rules for shortcuts coding agents take, shared by the C#, Node.js / TypeScript and PHP packs.
+
+Each pack passes its tree-sitter root; the rules run on per-function / per-catch text with comments and string
+contents masked (same byte layout as the source), so code inside strings and comments never matches.
+
+AUTH_BYPASS_PATTERN        high    auth / token / signature check whose whole body is `return true` while it takes
+                                   input (verifyToken(t) { return true; }, canActivate(ctx) => true)
+                           medium  auth code that skips the check behind a dev-environment test or a skip-auth switch
+                                   (if (process.env.NODE_ENV !== 'production') return next();, if (SKIP_AUTH) ...)
+BROAD_CATCH_SILENT_RETURN  medium  catch-all in an auth / token / permission function that returns true / next():
+                                   the check fails open
+                           low     catch-all whose only statement returns a constant (null, false, [], default):
+                                   the error is swallowed and the caller cannot tell failure from "no data"
+NOT_IMPLEMENTED_STUB       low     NotImplementedException / throw new Error("not implemented") / an empty function
+                                   whose only content is a TODO comment
+GATE_BYPASS                low     the code silences a check: @ts-ignore, @ts-nocheck, bare eslint-disable,
+                                   bare #pragma warning disable, phpstan / psalm / phpcs blanket ignores, NOSONAR,
+                                   nosemgrep, any vetgate-ignore, git `--no-verify` / HUSKY=0 in code
+TEST_WEAKENED              low     (test files) skipped / focused tests, always-true assertions, empty test bodies
+
+GATE_BYPASS and TEST_WEAKENED carry `escalate: True`: the post-edit hook shows them once, with cause and fix, when
+they appear on a line the agent just changed (vetgate/hook.py); everywhere else they stay ordinary low findings.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .core import make_finding, short
+from .payments import tokens
+
+COMMENT_TYPES = {"comment"}
+STRING_TYPES = {
+    "csharp": {"string_literal", "verbatim_string_literal", "raw_string_literal", "interpolated_string_expression",
+               "character_literal"},
+    "nodejs": {"string", "template_string"},
+    "php": {"string", "encapsed_string", "heredoc", "nowdoc"},
+}
+FUNCTION_TYPES = {
+    "csharp": {"method_declaration", "local_function_statement"},
+    "nodejs": {"function_declaration", "function_expression", "arrow_function", "method_definition",
+               "generator_function_declaration", "function"},
+    "php": {"function_definition", "method_declaration", "anonymous_function", "arrow_function"},
+}
+CATCH_TYPES = {"catch_clause"}
+THROW_TYPES = {"throw_statement", "throw_expression"}
+IF_TYPES = {"if_statement"}
+
+AUTH_WORDS = {
+    "auth", "authorize", "authorise", "authorized", "authorised", "authenticate", "authenticated", "authentication",
+    "authorization", "authorisation", "token", "jwt", "signature", "sig", "hmac", "password", "passwd", "credential",
+    "credentials", "permission", "permissions", "permitted", "access", "role", "roles", "admin", "session", "login",
+    "webhook", "otp", "totp", "mfa", "captcha", "csrf", "apikey", "ownership", "claims",
+}
+AUTH_VERBS = {"verify", "validate", "check", "authorize", "authorise", "authenticate", "ensure", "require", "is",
+              "has", "can", "assert"}
+AUTH_EXACT = {"canactivate", "authorize", "authorise", "authenticate", "isauthorized", "isauthenticated",
+              "handlerequirementasync"}
+STUB_CLASS_RE = re.compile(r"(?i)noop|allowall|allow_all|permissive|fake|mock|stub|dummy|null(?:auth|object)|test")
+
+
+def is_auth_name(name: str) -> bool:
+    """verifyToken / check_permission / isAuthorized / canActivate: a function whose job is an access decision."""
+    t = _auth_tokens(name)
+    if not t:
+        return False
+    if "".join(t) in AUTH_EXACT:
+        return True
+    if t[0] == "can" and len(t) > 1 and t[1] in CAN_VERBS:  # canEdit / can_delete: Laravel / CASL permission checks
+        return True
+    return t[0] in AUTH_VERBS and bool(set(t[1:]) & AUTH_WORDS)
+
+
+def _auth_tokens(name: str) -> list[str]:
+    t = tokens(name)
+    if "api" in t and "key" in t:
+        t = t + ["apikey"]
+    return t
+
+
+def mentions_auth(name: str) -> bool:
+    return bool(set(_auth_tokens(name)) & AUTH_WORDS) or "".join(tokens(name)) in AUTH_EXACT
+
+
+CAN_VERBS = {"edit", "delete", "update", "view", "manage", "access", "read", "write", "create", "modify", "remove",
+             "publish", "approve", "administer", "administrate", "impersonate"}
+# Auth work inside the function itself: what makes a dev-environment early exit an auth bypass (a rate limiter or an
+# HTTPS redirect with the same `if (dev) return next()` is not one).
+AUTH_EVIDENCE_RE = re.compile(
+    r"(?i)authoriz|authenticat|\bjwt\b|bearer|api[-_]?key|\btoken\b|verify(?:Token|Jwt|Signature)|"
+    r"\b401\b|\b403\b|Unauthorized|Forbidden|User\.Identity|->user\(\)|\bsession\b|isLoggedIn|passport\.")
+
+
+# ------------------------------------------------------------------ masking
+
+def _blank(buf: bytearray, a: int, b: int) -> None:
+    for i in range(a, b):
+        if buf[i] not in (10, 13):
+            buf[i] = 32
+
+
+def mask(root, src: bytes, lang: str) -> tuple[bytes, list, list]:
+    """(source with comments and string contents blanked, comment nodes, string nodes). Quotes are kept, so an empty
+    string still reads as `""` and a non-empty one as `"   "`."""
+    buf = bytearray(src)
+    comments, strings = [], []
+    stypes = STRING_TYPES[lang]
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type in COMMENT_TYPES:
+            comments.append(n)
+            _blank(buf, n.start_byte, n.end_byte)
+            continue
+        if n.type in stypes:
+            strings.append(n)
+            if n.end_byte - n.start_byte > 2:
+                _blank(buf, n.start_byte + 1, n.end_byte - 1)
+            continue
+        stack.extend(n.children)
+    return bytes(buf), comments, strings
+
+
+def _text(src: bytes, n) -> str:
+    return src[n.start_byte:n.end_byte].decode("utf-8", errors="ignore")
+
+
+def _line(n) -> int:
+    return n.start_point[0] + 1
+
+
+def _fn_line(fn) -> int:
+    """Line of the function's name (C# attributes and decorators start the node earlier)."""
+    nm = fn.child_by_field_name("name")
+    return _line(nm if nm is not None else fn)
+
+
+def _walk(root, types: set):
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type in types:
+            yield n
+        stack.extend(reversed(n.children))
+
+
+# ------------------------------------------------------------------ functions
+
+def fn_name(fn, src: bytes) -> str:
+    nm = fn.child_by_field_name("name")
+    if nm is not None:
+        return _text(src, nm)
+    p = fn.parent
+    while p is not None and p.type in {"parenthesized_expression", "await_expression"}:
+        p = p.parent
+    if p is None:
+        return ""
+    if p.type == "variable_declarator":
+        return _text(src, p.child_by_field_name("name")) if p.child_by_field_name("name") is not None else ""
+    if p.type == "pair":
+        k = p.child_by_field_name("key")
+        return _text(src, k).strip("'\"") if k is not None else ""
+    if p.type in {"assignment_expression", "public_field_definition", "field_definition"}:
+        left = p.child_by_field_name("left") or p.child_by_field_name("name") or p.child_by_field_name("property")
+        return _text(src, left).split(".")[-1].split("->")[-1].lstrip("$") if left is not None else ""
+    return ""
+
+
+def _params(fn) -> list:
+    ps = fn.child_by_field_name("parameters")
+    if ps is None:
+        one = fn.child_by_field_name("parameter")
+        return [one] if one is not None else []
+    return [c for c in ps.children if c.is_named and c.type != "comment"]
+
+
+def _body(fn):
+    return fn.child_by_field_name("body")
+
+
+def enclosing_fn(node, lang: str):
+    types = FUNCTION_TYPES[lang]
+    n = node.parent
+    while n is not None:
+        if n.type in types:
+            return n
+        n = n.parent
+    return None
+
+
+def _class_name(node, src: bytes) -> str:
+    n = node.parent
+    while n is not None:
+        if n.type in {"class_declaration", "class", "record_declaration", "struct_declaration"}:
+            nm = n.child_by_field_name("name")
+            return _text(src, nm) if nm is not None else ""
+        n = n.parent
+    return ""
+
+
+TRUE_RETURN = r"(?:true|Task\.FromResult\(\s*true\s*\)|ValueTask\.FromResult\(\s*true\s*\)|Promise\.resolve\(\s*true\s*\))"
+BLOCK_RETURNS_TRUE_RE = re.compile(rf"^\{{\s*return\s+{TRUE_RETURN}\s*;?\s*\}}$")
+EXPR_TRUE_RE = re.compile(rf"^(?:=>\s*)?{TRUE_RETURN}$")
+
+
+def _returns_only_true(body_masked: str) -> bool:
+    s = " ".join(body_masked.split())
+    return bool(BLOCK_RETURNS_TRUE_RE.match(s) or EXPR_TRUE_RE.match(s))
+
+
+# ------------------------------------------------------------------ AUTH_BYPASS_PATTERN
+
+DEV_COND_RE = re.compile(
+    r"(?i)\bNODE_ENV\b|IsDevelopment\s*\(|ASPNETCORE_ENVIRONMENT|\bAPP_ENV\b|environment\(\s*['\"](?:local|dev)|"
+    r"isLocal\s*\(|\bAPP_DEBUG\b|\bisDev(?:elopment)?\b|__DEV__|\bDEBUG_AUTH\b")
+SKIP_FLAG_RE = re.compile(
+    r"(?i)\b(?:skip|bypass|disable|disabled|no|ignore)_?(?:auth\w*|login|verif\w*|signature\w*|csrf|permission\w*)\b|"
+    r"\b(?:auth|authentication|authorization|csrf|signature)_?(?:disabled|off|bypass(?:ed)?|skip(?:ped)?)\b")
+PASS_THROUGH_RE = re.compile(
+    r"^\{?\s*(?:return\s+(?:await\s+)?(?:next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|true|"
+    r"Task\.CompletedTask|_?next\s*\(\s*\w*\s*\))|(?:await\s+)?_?next\s*\(\s*\w*\s*\)\s*;?\s*return\b)")
+AUTH_PATH_RE = re.compile(r"(?i)(?:^|[/\\._-])(?:auth\w*|middlewares?|guards?|policies|permissions?)(?:[/\\._-]|$)")
+
+
+def _auth_bypass(root, src, masked, lang, path, module):
+    out = []
+    for fn in _walk(root, FUNCTION_TYPES[lang]):
+        name, body = fn_name(fn, src), _body(fn)
+        if body is None or not is_auth_name(name) or not _params(fn):
+            continue
+        if not _returns_only_true(masked[body.start_byte:body.end_byte].decode("utf-8", errors="ignore")):
+            continue
+        if STUB_CLASS_RE.search(_class_name(fn, src)):
+            continue  # AllowAll / Fake / Noop implementations are deliberate (wired up by tests or dev setup)
+        out.append(make_finding(
+            "AUTH_BYPASS_PATTERN", _fn_line(fn), severity="high", source=f"{name}(...) always returns true",
+            guard="the check ignores its input and allows every caller",
+            sink=f"access decision in {name}",
+            reason="An access check that always succeeds lets anyone through. Implement the real check (verify the "
+                   "token / signature / permission) or delete the stub and call the framework's check.") | {"module": module})
+    for node in _walk(root, IF_TYPES):
+        cond = node.child_by_field_name("condition")
+        cons = node.child_by_field_name("consequence") or node.child_by_field_name("body")
+        if cond is None or cons is None:
+            continue
+        ctext = " ".join(_text(src, cond).split())
+        dev, flag = DEV_COND_RE.search(ctext), SKIP_FLAG_RE.search(ctext)
+        if not (dev or flag):
+            continue
+        body = " ".join(masked[cons.start_byte:cons.end_byte].decode("utf-8", errors="ignore").split())
+        if not PASS_THROUGH_RE.match(body):
+            continue
+        fn = enclosing_fn(node, lang)
+        fname = fn_name(fn, src) if fn is not None else ""
+        if not flag:  # a dev-environment test: the function itself must do auth work
+            fn_text = _text(src, fn) if fn is not None else ""
+            if not (mentions_auth(fname) or AUTH_EVIDENCE_RE.search(fn_text)):
+                continue
+        what = (flag or dev).group(0)
+        out.append(make_finding(
+            "AUTH_BYPASS_PATTERN", _line(node), severity="medium", source=short(f"if ({ctext})", 90),
+            guard=f"auth skipped when {what} is set: one wrong environment value opens every route",
+            sink=f"auth check in {fname or 'this handler'}",
+            reason="Keep the check in every environment; register a test-only auth handler from the test setup "
+                   "instead of a runtime switch.") | {"module": module})
+    return out
+
+
+# ------------------------------------------------------------------ BROAD_CATCH_SILENT_RETURN
+
+_CONST = (r"(?:true|false|null|undefined|nil|NULL|0|-1|\[\s*\]|\{\s*\}|\"\s*\"|'\s*'|default(?:\s*\([^()]*\))?|"
+          r"string\.Empty|String\.Empty|Array\.Empty<[^>]*>\(\s*\)|Enumerable\.Empty<[^>]*>\(\s*\)|"
+          r"new\s+[\w.]+(?:<[^>]*>)?\s*\(\s*\)|new\s+[\w.]+\[\s*0\s*\]|array\(\s*\)|Ok\s*\(\s*\)|"
+          r"next\s*\(\s*\)|await\s+next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|Task\.FromResult\([^()]*\))")
+CATCH_RETURN_RE = re.compile(rf"^\{{\s*return\s+({_CONST})\s*;?\s*\}}$")
+FAIL_OPEN_RE = re.compile(r"^(?:true|Ok\s*\(\s*\)|(?:await\s+)?next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|"
+                          r"Task\.FromResult\(\s*true\s*\))$")
+BROAD_CS = {"", "Exception", "System.Exception", "SystemException"}
+BROAD_PHP_RE = re.compile(r"(?i)^\\?(?:Exception|Throwable)$")
+
+
+def _catch_is_broad(c, src, lang) -> bool:
+    if lang == "nodejs":
+        return True
+    if lang == "csharp":
+        decl = next((x for x in c.children if x.type == "catch_declaration"), None)
+        if decl is None:
+            return True
+        typ = decl.child_by_field_name("type")
+        tname = _text(src, typ).strip() if typ is not None else ""
+        return tname in BROAD_CS and not any(x.type == "catch_filter_clause" for x in c.children)
+    tl = c.child_by_field_name("type")
+    if tl is None:
+        return True
+    return any(BROAD_PHP_RE.match(t.strip()) for t in _text(src, tl).split("|"))
+
+
+def _broad_catch(root, src, masked, lang, focuses, modules):
+    out = []
+    for c in _walk(root, CATCH_TYPES):
+        body = c.child_by_field_name("body") or next((x for x in c.children if x.type in {"block", "statement_block",
+                                                                                          "compound_statement"}), None)
+        if body is None or not _catch_is_broad(c, src, lang):
+            continue
+        m = CATCH_RETURN_RE.match(" ".join(masked[body.start_byte:body.end_byte].decode("utf-8", errors="ignore").split()))
+        if not m:
+            continue
+        value = m.group(1)
+        fn = enclosing_fn(c, lang)
+        fname = fn_name(fn, src) if fn is not None else ""
+        # an explaining comment inside the block (not a trailing one on the `catch {` line) marks it as intended
+        commented = any(_line(x) > _line(body) for x in _walk(body, COMMENT_TYPES))
+        if FAIL_OPEN_RE.match(value) and (is_auth_name(fname) or mentions_auth(fname)):
+            if "security" not in focuses:
+                continue
+            out.append(make_finding(
+                "BROAD_CATCH_SILENT_RETURN", _line(c), severity="medium", source=f"catch-all returns {value}",
+                guard=f"any error inside {fname} grants access (fails open)",
+                sink=f"access decision in {fname}",
+                reason="An exception in an access check must deny. Return false / 401 / 403 from the catch, "
+                       "and log the error.") | {"module": modules["security"]})
+        elif "practices" in focuses and not commented:
+            out.append(make_finding(
+                "BROAD_CATCH_SILENT_RETURN", _line(c), severity="low", source=f"catch-all returns {value}",
+                guard="the error is swallowed: no log, no rethrow",
+                sink=f"callers of {fname or 'this code'} cannot tell a failure from an empty result",
+                reason="Catch the specific exception you expect, or log it and rethrow; return a fallback value "
+                       "only for an expected, documented failure.") | {"module": modules["practices"]})
+    return out
+
+
+# ------------------------------------------------------------------ NOT_IMPLEMENTED_STUB
+
+NOT_IMPL_RE = re.compile(r"(?i)NotImplementedException|not\s*(?:yet\s*)?implemented|\bunimplemented\b|implement\s+me|"
+                         r"\bTODO\b")
+TODO_RE = re.compile(r"(?i)\b(?:TODO|FIXME)\b|\bimplement\b")
+
+
+def _not_implemented(root, src, masked, lang, module):
+    out = []
+    for t in _walk(root, THROW_TYPES):
+        txt = " ".join(_text(src, t).split())
+        if lang == "csharp" and "NotImplementedException" not in txt:
+            continue
+        if not NOT_IMPL_RE.search(txt):
+            continue
+        fn = enclosing_fn(t, lang)
+        fname = fn_name(fn, src) if fn is not None else ""
+        out.append(make_finding(
+            "NOT_IMPLEMENTED_STUB", _line(t), severity="low", source=short(txt, 80),
+            guard=f"{fname or 'this code'} is a placeholder that fails at runtime",
+            sink="production code path", reason="Implement it or remove the member; an unfinished stub ships as a "
+                                                 "runtime failure.") | {"module": module})
+    for fn in _walk(root, FUNCTION_TYPES[lang]):
+        body = _body(fn)
+        if body is None or body.type in {"arrow_expression_clause"}:
+            continue
+        if " ".join(masked[body.start_byte:body.end_byte].decode("utf-8", errors="ignore").split()) not in {"{ }", "{}"}:
+            continue
+        notes = [_text(src, c) for c in _walk(body, COMMENT_TYPES)]
+        if not notes or not any(TODO_RE.search(x) for x in notes):
+            continue
+        name = fn_name(fn, src)
+        out.append(make_finding(
+            "NOT_IMPLEMENTED_STUB", _fn_line(fn), severity="low", source=f"{name or 'function'} body is only a TODO",
+            guard="empty placeholder: callers get no effect and no error",
+            sink="production code path", reason="Implement it or remove the member; an empty stub silently does "
+                                                "nothing.") | {"module": module})
+    return out
+
+
+# ------------------------------------------------------------------ GATE_BYPASS
+
+GATE_COMMENT_RES = [
+    (re.compile(r"@ts-(?:ignore|nocheck)\b"), "TypeScript check disabled"),
+    (re.compile(r"eslint-disable(?:-next-line|-line)?\s*(?:\*/\s*)?$"), "eslint disabled for every rule"),
+    (re.compile(r"@phpstan-ignore(?:-line|-next-line)?\b"), "phpstan error ignored"),
+    (re.compile(r"(?i)@psalm-suppress\s+all\b"), "psalm disabled"),
+    (re.compile(r"phpcs:(?:ignoreFile|disable)\s*(?:\*/\s*)?$"), "phpcs disabled for every rule"),
+    (re.compile(r"(?i)ReSharper\s+disable\s+All\b"), "ReSharper disabled"),
+    (re.compile(r"\bNOSONAR\b"), "Sonar issue silenced"),
+    (re.compile(r"\bnosemgrep\s*(?:\*/\s*)?$"), "semgrep disabled for every rule"),
+    (re.compile(r"\bvetgate-ignore\b"), "vetgate finding silenced"),  # only without a reason (see _gate_bypass)
+]
+PRAGMA_BARE_RE = re.compile(r"^#\s*pragma\s+warning\s+disable\s*$")
+GATE_STRING_RE = re.compile(r"--no-verify\b|\bHUSKY=0\b|\bHUSKY_SKIP_HOOKS\b")
+
+
+def _gate_bypass(root, src, comments, strings, lang, module):
+    out = []
+
+    def add(node, what, text):
+        out.append(make_finding(
+            "GATE_BYPASS", _line(node), severity="low", source=short(text, 80),
+            guard=f"{what}: the error it reported is hidden, not fixed",
+            sink="build / review gate",
+            reason="Fix the reported problem instead; if a silence is unavoidable, keep it to one rule and one line "
+                   "with the reason next to it.") | {"module": module, "escalate": True})
+
+    from .core import SUPPRESS_RE, ignore_reason
+    for c in comments:
+        txt = _text(src, c).strip()
+        for rx, what in GATE_COMMENT_RES:
+            if rx.search(txt):
+                if what.startswith("vetgate"):
+                    m = SUPPRESS_RE.search(txt)
+                    if m and ignore_reason(txt, m):
+                        break  # a justified ignore is the documented way to accept a finding
+                    add(c, "vetgate finding silenced without a reason", txt)
+                    out[-1]["unsuppressible"] = True  # its own ignore comment must not hide it
+                else:
+                    add(c, what, txt)
+                break
+    if lang == "csharp":
+        for p in _walk(root, {"preproc_pragma"}):
+            if PRAGMA_BARE_RE.match(" ".join(_text(src, p).split("//")[0].split())):
+                add(p, "every compiler warning disabled", _text(src, p).strip())
+    for s in strings:
+        txt = _text(src, s)
+        m = GATE_STRING_RE.search(txt)
+        if m:
+            add(s, f"git hooks skipped ({m.group(0)})", txt.strip())
+    return out
+
+
+# ------------------------------------------------------------------ TEST_WEAKENED
+
+TEST_WEAK_RES = {
+    "nodejs": [
+        (re.compile(r"\b(?:it|test|describe|context|suite|specify)\.(?:skip|todo)\s*\("), "test skipped"),
+        (re.compile(r"\b(?:it|test|describe|context|suite)\.only\s*\("), "focused test: every other test is skipped"),
+        (re.compile(r"(?<![\w.])(?:xit|xtest|xdescribe|xcontext|fit|fdescribe)\s*\("), "test skipped / focused"),
+        (re.compile(r"\bexpect\s*\(\s*(?:true|false|1|0|null)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*"
+                    r"(?:true|false|1|0|null)\s*\)|\bexpect\s*\(\s*(?:true|1)\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)"),
+         "assertion is always true"),
+        (re.compile(r"\bassert(?:\.ok|\.strictEqual|\.equal)?\s*\(\s*true\s*(?:,\s*true\s*)?\)"), "assertion is always true"),
+    ],
+    "csharp": [
+        (re.compile(r"\[\s*(?:Fact|Theory|Test|TestMethod|TestCase)\s*\([^\]]*\bSkip\s*="), "test skipped"),
+        (re.compile(r"\[\s*Ignore(?:Attribute)?\s*[\](]"), "test ignored"),
+        (re.compile(r"\bAssert\.(?:Ignore|Inconclusive|Pass)\s*\("), "test ends without checking anything"),
+        (re.compile(r"\bAssert\.(?:True|IsTrue|That)\s*\(\s*true\s*\)|\bAssert\.(?:False|IsFalse)\s*\(\s*false\s*\)"),
+         "assertion is always true"),
+    ],
+    "php": [
+        (re.compile(r"(?:\$this->|self::|static::)(?:markTestSkipped|markTestIncomplete)\s*\("), "test skipped"),
+        (re.compile(r"(?:\$this->|self::|static::)assertTrue\s*\(\s*true\s*\)|"
+                    r"(?:\$this->|self::|static::)assertFalse\s*\(\s*false\s*\)"), "assertion is always true"),
+    ],
+}
+TEST_ATTRS_RE = re.compile(r"\[\s*(?:Fact|Theory|Test|TestMethod|TestCase)\b")
+JS_TEST_CALL_RE = re.compile(r"^(?:it|test|specify)$")
+
+
+def _test_weakened(root, src, masked_text, lang, module):
+    out = []
+
+    def add(line, what, text):
+        out.append(make_finding(
+            "TEST_WEAKENED", line, severity="low", source=short(text, 80),
+            guard=f"{what}: the test no longer checks the behavior",
+            sink="test suite", reason="Fix the code (or the test's expectation) so the real test passes; do not "
+                                      "skip, focus or empty tests to get a green run.") | {"module": module, "escalate": True})
+
+    lines = masked_text.splitlines()
+    raw = src.decode("utf-8", errors="ignore").splitlines()
+    for i, line in enumerate(lines, start=1):
+        for rx, what in TEST_WEAK_RES[lang]:
+            if rx.search(line):
+                add(i, what, raw[i - 1].strip() if i <= len(raw) else line)
+                break
+    # empty test bodies
+    if lang == "nodejs":
+        for call in _walk(root, {"call_expression"}):
+            fnode = call.child_by_field_name("function")
+            if fnode is None or not JS_TEST_CALL_RE.match(_text(src, fnode)):
+                continue
+            args = call.child_by_field_name("arguments")
+            cbs = [a for a in (args.children if args is not None else []) if a.type in {"arrow_function",
+                                                                                        "function_expression", "function"}]
+            if cbs and _body(cbs[-1]) is not None and _body(cbs[-1]).type == "statement_block" \
+                    and not [c for c in _body(cbs[-1]).children if c.is_named]:
+                add(_line(call), "empty test body", _text(src, call).splitlines()[0])
+    else:
+        for fn in _walk(root, FUNCTION_TYPES[lang]):
+            body = _body(fn)
+            if body is None or [c for c in body.children if c.is_named]:
+                continue
+            if body.type not in {"block", "compound_statement"}:
+                continue
+            name = fn_name(fn, src)
+            header = _text(src, fn)[: max(0, body.start_byte - fn.start_byte)]
+            if (lang == "csharp" and TEST_ATTRS_RE.search(header)) or (lang == "php" and name.lower().startswith("test")):
+                add(_fn_line(fn), "empty test body", f"{name}() {{ }}")
+    return out
+
+
+# ------------------------------------------------------------------ entry point
+
+def is_test_path(path: Path, is_test_file) -> bool:
+    """The pack's test-file check, minus a `fixtures` folder (vetgate's own fixtures live there)."""
+    parts = [p for p in path.parts if p.lower() != "fixtures"]
+    return bool(parts) and bool(is_test_file(Path(*parts)))
+
+
+def analyze(root, src: bytes, lang: str, path: Path, focuses: list[str], is_test: bool) -> list[dict]:
+    modules = {f: f"{lang}-{f}" for f in ("security", "quality", "practices")}
+    masked, comments, strings = mask(root, src, lang)
+    out: list[dict] = []
+    try:
+        if is_test:
+            if "practices" in focuses:
+                out += _test_weakened(root, src, masked.decode("utf-8", errors="ignore"), lang, modules["practices"])
+                out += _gate_bypass(root, src, comments, strings, lang, modules["practices"])
+            return out
+        if "security" in focuses:
+            out += _auth_bypass(root, src, masked, lang, path, modules["security"])
+        if {"security", "practices"} & set(focuses):
+            out += _broad_catch(root, src, masked, lang, focuses, modules)
+        if "quality" in focuses:
+            out += _not_implemented(root, src, masked, lang, modules["quality"])
+        if "practices" in focuses:
+            out += _gate_bypass(root, src, comments, strings, lang, modules["practices"])
+    except RecursionError:  # pragma: no cover - pathological input
+        return out
+    return out

@@ -8,6 +8,9 @@ are shown as one `H/M RULE xN (aH @ ...; bM @ ...)` group when their cause and f
   - low (non-blocking) findings only on lines changed vs git HEAD (all lines if untracked / no git), and only the
     ones not yet shown in this session (vetgate/hookstate.py; per repo with a 12 h TTL when the payload has no
     session_id), summarised per rule, plus one `details:` command for the full report.
+  - escalated lows (GATE_BYPASS, TEST_WEAKENED: `escalate` in vetgate/agentic.py) just added on a changed line:
+    one `W` group each with cause / fix under a `WARN` header (non-blocking), shown once;
+  - a `loop:` line when a rule stayed blocking for hookfmt.LOOP_MIN consecutive runs on the file.
 A bare PASS line when only already-shown lows remain or the file was just fixed. Silent when the file has no
 finding at all (and was not failing before in this session) or the file is not handled
 by any language pack. The deps focus never runs here. VETGATE_NO_LOG=1 disables the findings log only; the
@@ -68,7 +71,8 @@ def scan(path: Path, cfg: dict) -> list[dict]:
     active = list(lang.FOCUSES) if "all" in focus else [x for x in lang.FOCUSES if x in focus]
     source = path.read_bytes()
     findings, _ = lang.analyze(path, source, active, {"thresholds": cfg.get("thresholds", {})})
-    findings = finalize(path, apply_severity(findings, cfg), "low", source, set(cfg.get("disable", [])))
+    findings = finalize(path, apply_severity(findings, cfg), "low", source, set(cfg.get("disable", [])),
+                        strict_ignores=bool(cfg.get("strict_ignores")))
     try:
         from . import baseline
         root = baseline.find_root(path)
@@ -118,22 +122,31 @@ def run() -> int:
     state = hookstate.load(scope, by_session=bool(session))
     key = hookstate.file_key(path)
     seen, prev_blocking = hookstate.file_entry(state, key)
+    from collections import Counter
+    counts = dict(Counter(f["rule"] for f in blocking))
+    streak = hookstate.next_streak(hookstate.file_streak(state, key), counts, hookstate.file_counts(state, key))
     # Fingerprint every non-blocking finding of the file before the changed-lines filter: the occurrence index of
     # identical lines (two `catch (Exception)`) must not depend on which of them was edited.
     fp_of = {id(f): fp for f, fp in zip(nonblocking, baseline.fingerprints(nonblocking, root))} if nonblocking else {}
     low = [f for f in nonblocking if changed is None or f["line"] in changed]
     new_low = [f for f in low if fp_of[id(f)] not in seen]
+    # Escalated lows (GATE_BYPASS, TEST_WEAKENED) just added on a changed line: shown once with cause and fix.
+    warnings = [f for f in new_low if f.get("escalate")]
+    new_low = [f for f in new_low if not f.get("escalate")]
 
     text, shown = hookfmt.render(path.name, display_path(path, payload.get("cwd")), blocking, new_low,
-                                 blocking_severity=block_sev, announce_pass=prev_blocking > 0 or bool(low))
+                                 blocking_severity=block_sev, announce_pass=prev_blocking > 0 or bool(low),
+                                 warnings=warnings, loops=streak)
     if text:
         # Report first: state and case log are best effort and must never suppress the gate's output.
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
         sys.stdout.flush()
-    hookstate.save(scope, hookstate.update(state, key, [fp_of[id(f)] for f in shown], len(blocking)))
+    hookstate.save(scope, hookstate.update(state, key, [fp_of[id(f)] for f in shown], len(blocking),
+                                           streak=streak, counts=counts))
     try:
         from .feedback import log_findings
-        log_findings(blocking + low)  # local only; VETGATE_NO_LOG=1 disables
+        if blocking or low or prev_blocking or seen:  # a clean file never logged: skip reading the log
+            log_findings(blocking + low, scanned=path, current=findings)  # local only; VETGATE_NO_LOG=1 disables
     except Exception:  # noqa: BLE001
         pass
     return 0

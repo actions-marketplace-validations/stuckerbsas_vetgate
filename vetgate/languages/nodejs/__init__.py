@@ -51,6 +51,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if {"quality", "performance"} & set(focuses):  # structure rules (quality) + loop rules (performance)
         from . import performance
         findings += performance.analyze(root, source, options.get("thresholds"), focuses)
+    from ... import agentic
+    findings += agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file))
     if path.suffix.lower() in {".jsx", ".tsx"}:
         from ...markup import analyze as markup_analyze
         findings += markup_analyze(source.decode("utf-8", errors="ignore"), focuses, NAME)

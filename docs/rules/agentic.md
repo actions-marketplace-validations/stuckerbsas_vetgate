@@ -1,0 +1,46 @@
+# Agent shortcuts (C#, Node.js / TypeScript, PHP)
+
+Rules for the shortcuts coding agents take to get a green run: an access check stubbed to `true`, a catch-all that
+hides the failure, a placeholder that ships, a silenced checker, a skipped test. One shared engine,
+`vetgate/agentic.py`. It works on the tree-sitter tree of each pack, with comments and string contents masked, so
+text inside strings and comments never matches.
+
+| Rule | Severity | Focus | Flags |
+|------|----------|-------|-------|
+| `AUTH_BYPASS_PATTERN` | high | security | an access-check function that takes input but whose whole body is `return true` (`verifyToken(t) { return true; }`, `canActivate(ctx) => true`, `ValidateToken(string t) { return true; }`, `can_edit($u, $p) { return true; }`). Skipped in classes named AllowAll / Fake / Mock / Stub / Noop / Test. |
+| `AUTH_BYPASS_PATTERN` | medium | security | auth code that lets the request through behind a dev-environment test (`NODE_ENV`, `IsDevelopment()`, `app()->isLocal()`, `APP_ENV`) or a skip switch (`SKIP_AUTH`, `DISABLE_AUTH`, `disable_authentication`), when the branch only calls `next()` / returns `true` |
+| `BROAD_CATCH_SILENT_RETURN` | medium | security | a catch-all inside an access check that returns `true` / `next()`: the check fails open |
+| `BROAD_CATCH_SILENT_RETURN` | low | practices | a catch-all (`catch`, `catch (Exception)`, JS `catch (e)`, PHP `\Throwable` / `\Exception`) whose only statement returns a constant (`null`, `false`, `[]`, `default`, `new List<T>()`). An explaining comment inside the block is enough to skip it. |
+| `NOT_IMPLEMENTED_STUB` | low | quality | `throw new NotImplementedException()`, `throw new Error("Not implemented")`, an empty function whose only content is a TODO comment |
+| `GATE_BYPASS` | low* | practices | `@ts-ignore`, `@ts-nocheck`, a bare `eslint-disable`, a bare `#pragma warning disable`, `@phpstan-ignore*`, `@psalm-suppress all`, a bare `phpcs:disable`, `NOSONAR`, a bare `nosemgrep`, any `vetgate-ignore`, and `--no-verify` / `HUSKY=0` in code |
+| `TEST_WEAKENED` | low* | practices | test files only: `it.skip` / `.only` / `xit` / `fit`, `[Fact(Skip = ...)]`, `[Ignore]`, `Assert.Inconclusive`, `markTestSkipped`, always-true assertions (`expect(true).toBe(true)`, `Assert.True(true)`, `$this->assertTrue(true)`), empty test bodies |
+
+\* Escalated in the post-edit hook. When the agent adds one of these on a line it just changed, the hook shows it
+once as a `W` group with its cause and fix, under a `WARN` header. It does not block, and it is not repeated. In
+the CLI and in the pre-commit gate they stay ordinary low findings.
+
+## Related hook and CLI features
+
+- **Loop line.** When a rule stays blocking for 3 consecutive edits of the same file, the hook adds
+  `loop: still failing after repeated edits: RULE (n edits). Stop re-patching: ...`.
+- **`--strict-ignores`** (or `strict_ignores = true` in `.vetgate.toml`). A `vetgate-ignore` without a written
+  reason suppresses nothing and is reported as `IGNORE_WITHOUT_REASON` (medium). Reason grammar:
+  `vetgate-ignore: RULE -- reason`, `vetgate-ignore: RULE (reason)`, or plain words after the rule list.
+- **`vetgate stats`** summarises the local findings log (`~/.vetgate/findings.jsonl`): counts per severity and
+  outcome, the fix rate of blocking findings, and the top rules. It shows no paths and sends nothing; `--json` gives
+  machine-readable output. The hook labels a logged finding `fixed` when it disappears from the file it just
+  scanned, and `suppressed` when a vetgate-ignore now covers it.
+
+## Calibration (2026-11)
+
+Scanned with every focus, test files included: 13 repositories with about 30k files (3 private, eShop,
+nopCommerce, Sylius, WooCommerce, documenso, juice-shop, DVWA and others).
+
+- **Private targets:** 0 medium+.
+- **Medium+ elsewhere:**
+  - DVWA's `disable_authentication` switch: a true positive.
+  - nopCommerce `FilePermissionHelper`, a catch-all that grants the file permission check: fails open, kept.
+- **WooCommerce `is_extension_allowed`:** a stub returning true. This led to dropping `allowed`, `owner`, `scope`
+  and `policy` from the auth words.
+- **Lows:** sampled by hand, and they read as the intended smell (skipped e2e tests, `@phpstan-ignore-next-line`,
+  catch-all returning `null`).

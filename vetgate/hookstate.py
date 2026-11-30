@@ -4,7 +4,8 @@ One small JSON file per scope under <VETGATE_HOME or ~/.vetgate>/hook-state/, na
 untrusted input and never used as a file name):
   - scope = the Claude Code `session_id` from the hook payload; idle files expire after TTL_SECONDS;
   - no session id: scope = the repository root, reset TTL_SECONDS after it was created.
-Content: {"created": ts, "files": {<file>: {"seen": [fingerprint, ...], "blocking": n}}}; fingerprints are the
+Content: {"created": ts, "files": {<file>: {"seen": [fingerprint, ...], "blocking": n, "streak": {rule: n}}}};
+`streak` counts consecutive hook runs on the file in which a rule stayed blocking (loop detection). Fingerprints are the
 baseline hashes (path, rule, whitespace-free line, occurrence), so they survive line shifts and hold no code.
 Independent of VETGATE_NO_LOG (that only switches off the findings log). Every failure is swallowed: an
 unreadable or unwritable state just means every low finding counts as new.
@@ -69,7 +70,37 @@ def file_entry(state: dict, key: str) -> tuple[set[str], int]:
             blocking if isinstance(blocking, int) else 0)
 
 
-def update(state: dict, key: str, newly_seen: list[str], blocking: int, now: float | None = None) -> dict:
+def file_streak(state: dict, key: str) -> dict[str, int]:
+    """Rule -> consecutive runs it stayed blocking in this file ({} for old / hand-edited state)."""
+    entry = (state.get("files") or {}).get(key)
+    streak = entry.get("streak") if isinstance(entry, dict) else None
+    if not isinstance(streak, dict):
+        return {}
+    return {k: v for k, v in streak.items() if isinstance(k, str) and isinstance(v, int) and v > 0}
+
+
+def file_counts(state: dict, key: str) -> dict[str, int]:
+    """Rule -> blocking findings of that rule at the last run ({} for old state)."""
+    entry = (state.get("files") or {}).get(key)
+    counts = entry.get("counts") if isinstance(entry, dict) else None
+    if not isinstance(counts, dict):
+        return {}
+    return {k: v for k, v in counts.items() if isinstance(k, str) and isinstance(v, int)}
+
+
+def next_streak(prev: dict[str, int], blocking_counts: dict[str, int],
+                prev_counts: dict[str, int] | None = None) -> dict[str, int]:
+    """A rule's streak grows while it stays blocking without progress; fewer findings than last time restarts it."""
+    prev_counts = prev_counts or {}
+    out = {}
+    for r in sorted(blocking_counts):
+        progress = r in prev_counts and blocking_counts[r] < prev_counts[r]
+        out[r] = 1 if progress else prev.get(r, 0) + 1
+    return out
+
+
+def update(state: dict, key: str, newly_seen: list[str], blocking: int, now: float | None = None,
+           streak: dict[str, int] | None = None, counts: dict[str, int] | None = None) -> dict:
     now = time.time() if now is None else now
     files = state.setdefault("files", {})
     entry = files.get(key)
@@ -77,7 +108,8 @@ def update(state: dict, key: str, newly_seen: list[str], blocking: int, now: flo
     old = [s for s in old if isinstance(s, str)]
     merged = list(dict.fromkeys(old + list(newly_seen)))
     files.pop(key, None)  # re-insert last: dict order doubles as LRU
-    files[key] = {"seen": merged[-MAX_SEEN_PER_FILE:], "blocking": int(blocking), "ts": int(now)}
+    files[key] = {"seen": merged[-MAX_SEEN_PER_FILE:], "blocking": int(blocking), "ts": int(now),
+                  "streak": dict(streak or {}), "counts": dict(counts or {})}
     while len(files) > MAX_FILES:
         files.pop(next(iter(files)))
     return state

@@ -6,6 +6,10 @@
 - Resolve: `vetgate feedback` re-checks logged findings and labels them: fixed (finding gone -> likely true
           positive), suppressed (vetgate-ignore added -> likely false positive) or open. These labels are the
           dataset for a future learned second layer.
+- Auto:   the hook appends a resolution event ({"event": "resolved", ...}) when a logged finding of the file it
+          just scanned is gone (fixed) or now covered by a vetgate-ignore (suppressed); _load() folds the events into
+          the records, so no full re-check is needed.
+- Stats:  `vetgate stats` summarises the log (counts, fix rate, top rules): no paths, nothing sent.
 - Report: `vetgate report FILE:LINE` prepares a GitHub issue (false positive / missed issue) with a short
           snippet the user reviews; it only prints/opens a URL, the user decides whether to submit it.
 """
@@ -46,15 +50,26 @@ def _line_hash(path: Path, line: int) -> str | None:
     return _norm_hash(lines[line - 1])
 
 
-def log_findings(findings: list[dict]) -> None:
-    """Append findings to the local log (best effort, never raises)."""
-    if os.environ.get("VETGATE_NO_LOG") or not findings:
+def log_findings(findings: list[dict], scanned: Path | None = None, current: list[dict] | None = None) -> None:
+    """Append findings to the local log (best effort, never raises).
+
+    `scanned` + `current` (the hook: the file just scanned and every finding it has now, any severity): open records
+    of that file that are no longer reported get a resolution event (fixed, or suppressed when a vetgate-ignore now
+    covers the line)."""
+    if os.environ.get("VETGATE_NO_LOG") or not (findings or scanned is not None):
         return
     try:
         home().mkdir(parents=True, exist_ok=True)
         now = int(time.time())
-        seen = {(r["file"], r["rule"], r.get("line_hash")) for r in _load() if r.get("outcome") == "open"}
+        records = _load()
+        seen = {(r["file"], r["rule"], r.get("line_hash")) for r in records if r.get("outcome") == "open"}
+        events = _resolution_events(records, scanned, current or [], now) if scanned is not None else []
+        if not findings and not events:
+            return
         with log_path().open("a", encoding="utf-8") as fh:
+            for ev in events:
+                fh.write(json.dumps(ev) + "\n")
+                seen.discard((ev["file"], ev["rule"], ev["line_hash"]))
             for f in findings:
                 p = Path(f["file"])
                 key = (str(p.resolve()), f["rule"], _line_hash(p, f["line"]))
@@ -161,7 +176,46 @@ def export_dataset(dest: Path) -> int:
     return n
 
 
+def _resolution_events(records: list[dict], scanned: Path, current: list[dict], now: int) -> list[dict]:
+    from .core import suppressions
+    try:
+        p = scanned.resolve()
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        supp = suppressions(p.read_bytes())
+    except OSError:
+        return []
+    lines = text.splitlines()
+    hashes: dict[str, list[int]] = {}
+    for i, t in enumerate(lines, start=1):
+        hashes.setdefault(_norm_hash(t), []).append(i)
+    present = {(f["rule"], _line_hash(Path(f["file"]), f["line"])) for f in current}
+    now_count: dict[str, int] = {}
+    for f in current:
+        now_count[f["rule"]] = now_count.get(f["rule"], 0) + 1
+    open_recs: dict[str, list[dict]] = {}
+    for r in records:
+        if r.get("outcome") == "open" and r["file"] == str(p):
+            open_recs.setdefault(r["rule"], []).append(r)
+    out = []
+    for rule, recs in open_recs.items():
+        stale = [r for r in recs if (rule, r.get("line_hash")) not in present]
+        # A flagged line that was only rewritten keeps the rule's count: its old record is superseded by the new one,
+        # never counted as a fix. Only a drop in the count is a fix / suppression.
+        resolved = max(0, len(recs) - now_count.get(rule, 0))
+        for i, r in enumerate(stale):
+            if i < resolved:
+                moved_to = hashes.get(r.get("line_hash") or "", [])
+                suppressed = any(ln in supp and (supp[ln] is None or rule in supp[ln]) for ln in moved_to)
+                outcome = "suppressed" if suppressed else "fixed"
+            else:
+                outcome = "superseded"
+            out.append({"event": "resolved", "ts": now, "file": r["file"], "rule": rule,
+                        "line_hash": r.get("line_hash"), "outcome": outcome})
+    return out
+
+
 def _load() -> list[dict]:
+    """Logged findings with resolution events folded in (the latest event wins for its open record)."""
     if not log_path().exists():
         return []
     out = []
@@ -169,14 +223,81 @@ def _load() -> list[dict]:
         raw = log_path().read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return []
+    open_by_key: dict[tuple, dict] = {}
     for line in raw.splitlines():
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(rec, dict) and {"file", "line", "rule", "severity"} <= rec.keys():
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("event") == "resolved":
+            target = open_by_key.pop((rec.get("file"), rec.get("rule"), rec.get("line_hash")), None)
+            if target is not None and rec.get("outcome") in {"fixed", "suppressed", "superseded"}:
+                target["outcome"] = rec["outcome"]
+                target["resolved_ts"] = rec.get("ts")
+            continue
+        if {"file", "line", "rule", "severity"} <= rec.keys():
             out.append(rec)
+            if rec.get("outcome") == "open":
+                open_by_key[(rec["file"], rec["rule"], rec.get("line_hash"))] = rec
     return out
+
+
+def stats(records: list[dict]) -> dict:
+    """Aggregate counts for `vetgate stats` (no file paths: safe to paste into a README). Superseded records (a
+    flagged line rewritten, still flagged) are duplicates of a newer record and are left out."""
+    from collections import Counter
+    records = [r for r in records if r.get("outcome") != "superseded"]
+    by_outcome = Counter(r.get("outcome", "open") for r in records)
+    by_sev = Counter(r["severity"] for r in records)
+    blocking = [r for r in records if r["severity"] in {"medium", "high"}]
+    closed_blocking = [r for r in blocking if r.get("outcome") in {"fixed", "suppressed"}]
+    rules: dict[str, Counter] = {}
+    for r in records:
+        rules.setdefault(r["rule"], Counter())[r.get("outcome", "open")] += 1
+    top = sorted(rules.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))[:10]
+    ts = [r["ts"] for r in records if isinstance(r.get("ts"), int)]
+    return {
+        "findings": len(records),
+        "by_severity": {k: by_sev.get(k, 0) for k in ("high", "medium", "low")},
+        "by_outcome": {k: by_outcome.get(k, 0) for k in ("fixed", "suppressed", "open", "file_gone")},
+        "blocking": len(blocking),
+        "blocking_fixed": sum(1 for r in blocking if r.get("outcome") == "fixed"),
+        "blocking_fix_rate": round(sum(1 for r in closed_blocking if r["outcome"] == "fixed") / len(closed_blocking), 3)
+        if closed_blocking else None,
+        "top_rules": [{"rule": k, "count": sum(v.values()), "fixed": v.get("fixed", 0),
+                       "suppressed": v.get("suppressed", 0)} for k, v in top],
+        "since": time.strftime("%Y-%m-%d", time.gmtime(min(ts))) if ts else None,
+    }
+
+
+def main_stats(argv: list[str]) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="vetgate stats",
+                                 description="Summarise the local findings log (no paths; nothing is sent).")
+    ap.add_argument("--json", action="store_true", help="Machine-readable output.")
+    ap.add_argument("--resolve", action="store_true",
+                    help="Re-check every open finding first (slow; same as `vetgate feedback`).")
+    a = ap.parse_args(argv)
+    if a.resolve:
+        resolve()
+    s = stats(_load())
+    if a.json:
+        print(json.dumps(s, indent=2))
+        return 0
+    if not s["findings"]:
+        print(f"No findings logged yet ({log_path()}). The post-edit hook fills the log.")
+        return 0
+    o, sev = s["by_outcome"], s["by_severity"]
+    print(f"vetgate stats (local log since {s['since']}, nothing sent)")
+    print(f"  findings: {s['findings']}  (high {sev['high']}, medium {sev['medium']}, low {sev['low']})")
+    print(f"  fixed {o['fixed']}, suppressed {o['suppressed']}, open {o['open']}, file gone {o['file_gone']}")
+    if s["blocking"]:
+        rate = f", {s['blocking_fix_rate']:.0%} of the closed ones" if s["blocking_fix_rate"] is not None else ""
+        print(f"  blocking (medium+): {s['blocking']}, fixed {s['blocking_fixed']}{rate}")
+    print("  top rules: " + ", ".join(f"{t['rule']} {t['count']} ({t['fixed']} fixed)" for t in s["top_rules"][:5]))
+    return 0
 
 
 def resolve() -> dict:

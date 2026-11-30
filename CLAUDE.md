@@ -48,11 +48,14 @@ vetgate/deps/           manifests.py (NuGet/npm/Composer/PyPI parsers), osv.py (
 vetgate/payments.py     CLIENT_TRUSTED_PRICE, PAYMENT_WEBHOOK_UNVERIFIED, COUPON_REUSE_RACE engine on per-function units;
                         each pack's payments.py builds the units (endpoints, request roots); docs/rules/payments.md
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
+vetgate/agentic.py      agent shortcuts: AUTH_BYPASS_PATTERN, BROAD_CATCH_SILENT_RETURN, NOT_IMPLEMENTED_STUB,
+                        GATE_BYPASS, TEST_WEAKENED (escalate: shown once by the hook when just added); docs/rules/agentic.md
 hooks/post_edit_gate.py repo-checkout wrapper for the PostToolUse hook
 vetgate/pre_commit.py   `vetgate-pre-commit`: git pre-commit gate on staged files: blocks medium+, lists low
                         (skip once: --no-verify); VETGATE_NO_NETWORK=1 forced. `.pre-commit-hooks.yaml` = framework hook
 hooks/pre_commit.py     backward-compatible wrapper for repos that call the raw path
-vetgate/feedback.py     local case log (~/.vetgate/findings.jsonl), resolve (fixed/suppressed), dataset export, issue report
+vetgate/feedback.py     local case log (~/.vetgate/findings.jsonl), resolve (fixed/suppressed; the hook appends
+                        resolution events), `vetgate stats`, dataset export, issue report
 vetgate/languages/__init__.py   registry: LANGUAGE_PACKAGES, for_path() (extension + optional accepts())
 vetgate/languages/csharp/       common.py (parser, TaintAnalyzer, helpers), security.py, security_web.py, security_extra.py,
                                 debug.py, quality.py, practices.py, practices_more.py,

@@ -73,6 +73,8 @@ RULE_FIX = {
     "DB_RLS_MISSING": "ENABLE ROW LEVEL SECURITY on the table and CREATE POLICY filtering by tenant",
     "DEV_EXCEPTION_PAGE_UNGUARDED": "wrap it in if (env.IsDevelopment())",
     "DOCKER_ADD_REMOTE_URL": "use ADD --checksum=sha256:<digest>, or RUN curl and verify the file's checksum",
+    "IGNORE_WITHOUT_REASON": "add why the finding does not apply after the rule id (vetgate-ignore: RULE -- reason), "
+                             "or fix the code",
     "INSECURE_COOKIE": "set Secure, HttpOnly and SameSite on the cookie",
     "INSECURE_DESERIALIZATION": "never let the payload name the types: safe serializer / no type info, or a strict type allowlist",
     "LOG_INTERPOLATION": "use a message template with named placeholders: _log.LogInformation(\"Order {Id}\", id)",
@@ -286,20 +288,29 @@ def details_command(rel_path: str) -> str:
     return f"vetgate {p} --focus all --format text"
 
 
+LOOP_MIN = 3  # a rule blocking for this many consecutive edits without progress: `loop:` line (at 3, 6, 9...)
+
+
 def render(name: str, rel_path: str, blocking: list[dict], new_low: list[dict], *,
-           blocking_severity: str = "medium", announce_pass: bool = False) -> tuple[str, list[dict]]:
+           blocking_severity: str = "medium", announce_pass: bool = False, warnings: list[dict] | None = None,
+           loops: dict[str, int] | None = None) -> tuple[str, list[dict]]:
     """Hook message and the non-blocking findings actually shown (only those count as seen).
 
-    `blocking` is always rendered in full (grouped); `new_low` only as a one-line summary. Returns ("", []) when
-    there is nothing worth saying: no blocking, no new lows and not `announce_pass` (the caller sets it when the file
-    was just fixed or still has already-shown lows, so a bare PASS line confirms the gate state).
+    `blocking` is always rendered in full (grouped); `warnings` (escalated lows just added: GATE_BYPASS,
+    TEST_WEAKENED) as `W` groups with cause and fix, once; `new_low` only as a one-line summary; `loops` (rule ->
+    consecutive blocking runs) as one `loop:` line for the rules at LOOP_MIN or more. Returns ("", []) when there is
+    nothing worth saying: no blocking, no warnings, no new lows and not `announce_pass` (the caller sets it when the
+    file was just fixed or still has already-shown lows, so a bare PASS line confirms the gate state).
     """
-    if not blocking and not new_low and not announce_pass:
+    warnings = list(warnings or [])
+    if not blocking and not new_low and not warnings and not announce_pass:
         return "", []
     sev_counts = Counter(f["severity"] for f in blocking)
     if blocking:
         counts = f"{sev_counts['high']}H" + ("" if blocking_severity == "high" else f" {sev_counts['medium']}M")
         out = [f"vetgate {name}: FAIL {counts}. Resolve blocking issues now."]
+    elif warnings:
+        out = [f"vetgate {name}: WARN. A check was silenced or a test weakened: fix the cause or justify it."]
     else:
         out = [f"vetgate {name}: PASS. No blocking fixes required."]
 
@@ -314,8 +325,24 @@ def render(name: str, rel_path: str, blocking: list[dict], new_low: list[dict], 
             out.append(f"    fix: {fix}")
     if len(bgroups) > MAX_BLOCKING_GROUPS:
         out.append(f"  +{len(bgroups) - MAX_BLOCKING_GROUPS} more groups")
+    looping = sorted((r, n) for r, n in (loops or {}).items() if n >= LOOP_MIN and n % LOOP_MIN == 0)
+    if looping:
+        what = ", ".join(f"{r} ({n} edits)" for r, n in looping)
+        out.append(f"  loop: still failing after repeated edits: {what}. Stop re-patching: re-read cause/fix, "
+                   "change approach, or ask the user.")
 
     shown: list[dict] = []
+    wgroups = group_findings(warnings)
+    for g in wgroups[:MAX_BLOCKING_GROUPS]:
+        out.append(f"  W {g.rule} x{g.count} @ {fmt_lines(g.lines, MAX_BLOCKING_LINES)}")
+        cause, fix = cause_of(g), fix_of(g)
+        if cause:
+            out.append(f"    cause: {cause}")
+        if fix:
+            out.append(f"    fix: {fix}")
+        shown.extend(g.findings)
+    if len(wgroups) > MAX_BLOCKING_GROUPS:
+        out.append(f"  +{len(wgroups) - MAX_BLOCKING_GROUPS} more warning groups")
     lgroups = group_findings(new_low)
     if lgroups:
         parts = []
@@ -325,6 +352,6 @@ def render(name: str, rel_path: str, blocking: list[dict], new_low: list[dict], 
             shown.extend(g.findings)
         more = f"; +{len(lgroups) - MAX_LOW_GROUPS} more groups" if len(lgroups) > MAX_LOW_GROUPS else ""
         out.append(f"  low (new, non-blocking): {'; '.join(parts)}{more}")
-    if blocking or lgroups:
+    if blocking or lgroups or wgroups:
         out.append(f"  details: {details_command(rel_path)}")
     return "\n".join(out), shown
