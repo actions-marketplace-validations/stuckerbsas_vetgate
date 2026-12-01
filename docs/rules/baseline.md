@@ -16,7 +16,7 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] XXE — XML parser with external entities enabled
 - [ ] REGEX_INJECTION — user input compiled as regex
 - [ ] HARDCODED_SECRET — keys, tokens, connection strings in code
-- [ ] WEAK_CRYPTO â€” MD5/SHA1/DES for security purposes
+- [ ] WEAK_CRYPTO — MD5/SHA1/DES for security purposes; ECB, constant IV, truncated GCM tag, RSA/DSA under 2048 bits, RSA PKCS#1 v1.5 encryption padding
 - [ ] INSECURE_RANDOM — non-crypto random for tokens/ids
 - [ ] CERT_VALIDATION_DISABLED — TLS verification turned off
 - [ ] JWT_VALIDATION_DISABLED — `none` alg / signature not checked

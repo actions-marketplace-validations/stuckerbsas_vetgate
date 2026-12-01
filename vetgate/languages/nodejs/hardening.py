@@ -234,6 +234,174 @@ def rule_headers_disabled(node, src: bytes, out: list):
                                  "enforcement) for every response that passes here."))
 
 
+# ------------------------------------------------------------------ WEAK_CRYPTO variants
+CIPHER_IV_FNS = {"createCipheriv", "createDecipheriv"}
+CIPHER_OLD_FNS = {"createCipher", "createDecipher"}
+KEYGEN_FNS = {"generateKeyPair", "generateKeyPairSync"}
+MIN_ASYM_BITS = 2048
+MIN_TAG_BYTES = 12
+ECB_ALG_RE = re.compile(r"(?i)(?:^|[-_/\s])ecb(?:$|[-_/\s])")
+STATIC_BUFFER_FUNCS = {"alloc", "from", "allocUnsafe"}
+
+
+def _is_int_list(arr, src: bytes) -> bool:
+    return arr is not None and arr.type == "array" and bool([c for c in arr.named_children]) and \
+        all(c.type == "number" for c in arr.named_children)
+
+
+def _static_bytes(expr, src: bytes) -> bool:
+    """string literal, Buffer.alloc(n), Buffer.from('lit' | [ints]), new Uint8Array(n | [ints])."""
+    if expr is None:
+        return False
+    if expr.type == "string":
+        return True
+    if expr.type == "template_string":
+        return not any(c.type == "template_substitution" for c in expr.children)
+    if expr.type == "call_expression":
+        recv, name = callee(expr, src)
+        args = call_args(expr)
+        if recv == "Buffer" and name == "alloc" and args and args[0].type == "number":
+            return True  # zero-filled (a fill value is a constant too)
+        if recv == "Buffer" and name == "from" and args:
+            return args[0].type in {"string"} or _is_int_list(args[0], src) or \
+                (args[0].type == "template_string" and _static_bytes(args[0], src))
+    if expr.type == "new_expression":
+        recv, name = callee(expr, src)
+        args = call_args(expr)
+        if name in {"Uint8Array", "Buffer"} and args and (args[0].type == "number" or _is_int_list(args[0], src)):
+            return True
+    return False
+
+
+def _resolve_static_js(expr, src: bytes, root) -> bool:
+    expr_ = expr
+    if expr_ is None:
+        return False
+    if _static_bytes(expr_, src):
+        return True
+    if expr_.type != "identifier":
+        return False
+    name = node_text(expr_, src)
+    decls, assigned, params = [], 0, 0
+    for n in iter_nodes(root):
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name")
+            if nm is not None and node_text(nm, src) == name:
+                decls.append(n)
+        elif n.type == "assignment_expression":
+            left = n.child_by_field_name("left")
+            if left is not None and node_text(left, src) == name:
+                assigned += 1
+        elif n.type in {"required_parameter", "optional_parameter", "formal_parameters", "rest_pattern"}:
+            if n.type == "formal_parameters":
+                params += sum(1 for c in n.named_children if node_text(c, src).split(":")[0].strip() == name)
+            elif n.type in {"required_parameter", "optional_parameter"} and node_text(n, src).split(":")[0].strip() == name:
+                params += 1
+    if len(decls) != 1 or assigned or params:
+        return False
+    return _static_bytes(decls[0].child_by_field_name("value"), src)
+
+
+def rule_crypto(n, src: bytes, root, out: list):
+    if n.type == "call_expression" or n.type == "new_expression":
+        recv, name = callee(n, src)
+        args = call_args(n)
+        if n.type == "call_expression" and name in CIPHER_IV_FNS | CIPHER_OLD_FNS and args and args[0].type in STRING_NODES:
+            alg = literal_text(args[0], src)
+            is_forge = "forge" in recv.lower()
+            if ECB_ALG_RE.search(alg) and not (name == "createCipheriv" and recv in {"", "crypto"}):  # that one: rule_weak_crypto
+                out.append(_crypto_f(n, f"{name}('{alg}')", "ECB mode leaks plaintext patterns and is not authenticated",
+                                     "symmetric encryption",
+                                     "Equal plaintext blocks give equal ciphertext blocks, so structure is visible and "
+                                     "blocks can be rearranged. Use aes-256-gcm with a random 12-byte IV."))
+                return
+            if name in CIPHER_IV_FNS and len(args) >= 3 and _resolve_static_js(args[2], src, root):
+                out.append(_crypto_f(n, f"{name}('{alg}', key, <constant IV>)", "IV is the same for every message",
+                                     "symmetric encryption",
+                                     "A fixed IV makes CBC/CTR/GCM deterministic: equal plaintexts leak, and a repeated GCM "
+                                     "nonce reveals the authentication key. Use crypto.randomBytes(16) per message and "
+                                     "store it with the ciphertext."))
+            if name in CIPHER_IV_FNS and "gcm" in alg.lower() and len(args) >= 4 and args[3].type == "object":
+                tl = object_props(args[3], src).get("authTagLength")
+                if tl is not None and tl.type == "number":
+                    try:
+                        v = int(float(node_text(tl, src)))
+                    except ValueError:
+                        v = None
+                    if v is not None and v < MIN_TAG_BYTES:
+                        out.append(_crypto_f(n, f"{name}('{alg}', ..., {{ authTagLength: {v} }})",
+                                             f"authentication tag truncated to {v} bytes", "AES-GCM",
+                                             "A short GCM tag makes forgery feasible (4 bytes: 2^32 attempts). Keep the "
+                                             "default 16-byte tag (minimum 12)."))
+        elif n.type == "call_expression" and name in KEYGEN_FNS and len(args) >= 2 and args[0].type == "string" and \
+                literal_text(args[0], src).lower() in {"rsa", "dsa", "rsa-pss"} and args[1].type == "object":
+            ml = object_props(args[1], src).get("modulusLength")
+            if ml is not None and ml.type == "number" and float(node_text(ml, src).replace("_", "")) < MIN_ASYM_BITS:
+                out.append(_crypto_f(n, f"{name}('{literal_text(args[0], src)}', {{ modulusLength: {node_text(ml, src)} }})",
+                                     f"key shorter than {MIN_ASYM_BITS} bits", "asymmetric cryptography",
+                                     "1024-bit and shorter RSA/DSA keys can be factored with modest resources; use at "
+                                     "least 2048 bits."))
+        elif n.type == "call_expression" and name in KEYGEN_FNS | {"generateKeyPair"} and recv.lower().endswith("rsa") and args:
+            a0 = args[0]
+            bits = None
+            if a0.type == "number":
+                bits = float(node_text(a0, src))
+            elif a0.type == "object":
+                b = object_props(a0, src).get("bits")
+                bits = float(node_text(b, src)) if b is not None and b.type == "number" else None
+            if bits is not None and bits < MIN_ASYM_BITS:
+                out.append(_crypto_f(n, f"{recv}.{name}({int(bits)} bits)", f"key shorter than {MIN_ASYM_BITS} bits",
+                                     "asymmetric cryptography",
+                                     "1024-bit and shorter RSA keys can be factored with modest resources; use at least "
+                                     "2048 bits."))
+        elif n.type == "new_expression" and name == "NodeRSA" and args and args[0].type == "object":
+            b = object_props(args[0], src).get("b")
+            if b is not None and b.type == "number" and float(node_text(b, src)) < MIN_ASYM_BITS:
+                out.append(_crypto_f(n, f"new NodeRSA({{ b: {node_text(b, src)} }})", f"key shorter than {MIN_ASYM_BITS} bits",
+                                     "asymmetric cryptography", "Use at least 2048-bit RSA keys."))
+        elif n.type == "call_expression" and name in {"publicEncrypt", "privateDecrypt"} and args and args[0].type == "object":
+            pad = object_props(args[0], src).get("padding")
+            if pad is not None and "RSA_PKCS1_PADDING" in node_text(pad, src):
+                out.append(_crypto_f(n, f"{name}({{ padding: RSA_PKCS1_PADDING }})",
+                                     "PKCS#1 v1.5 encryption padding allows padding-oracle (Bleichenbacher) attacks",
+                                     "asymmetric encryption",
+                                     "Use RSA_PKCS1_OAEP_PADDING with an oaepHash of sha256 (Node 20+ disables "
+                                     "privateDecrypt with PKCS#1 v1.5 unless --security-revert is used)."))
+        elif n.type == "call_expression" and name in {"encrypt", "decrypt"} and len(args) >= 2 and args[-1].type == "string" \
+                and re.fullmatch(r"(?i)rsaes-pkcs1-v1_5", literal_text(args[-1], src)):
+            out.append(_crypto_f(n, f"{name}(data, 'RSAES-PKCS1-V1_5')",
+                                 "PKCS#1 v1.5 encryption padding allows padding-oracle (Bleichenbacher) attacks",
+                                 "asymmetric encryption", "Use 'RSA-OAEP' (with sha256 as the hash)."))
+    elif n.type == "pair":
+        key = node_text(n.child_by_field_name("key"), src).strip("'\"")
+        val = n.child_by_field_name("value")
+        if val is None:
+            return
+        vtxt = node_text(val, src)
+        if key == "mode" and re.search(r"\bmode\.ECB\b", vtxt):
+            out.append(_crypto_f(n, "CryptoJS mode: ECB", "ECB mode leaks plaintext patterns and is not authenticated",
+                                 "symmetric encryption",
+                                 "Equal plaintext blocks give equal ciphertext blocks. Use an authenticated mode "
+                                 "(AES-GCM via WebCrypto / node:crypto)."))
+        elif key == "iv" and val.type == "call_expression" and callee(val, src)[1] == "parse" and \
+                call_args(val) and call_args(val)[0].type == "string":
+            out.append(_crypto_f(n, "iv: <literal string>", "IV is the same for every message", "symmetric encryption",
+                                 "A fixed IV makes CBC deterministic: equal plaintexts give equal ciphertexts. Generate a "
+                                 "random IV per message and store it with the ciphertext."))
+        elif key == "encryptionScheme" and val.type == "string" and literal_text(val, src).lower() == "pkcs1":
+            out.append(_crypto_f(n, "NodeRSA encryptionScheme: 'pkcs1'",
+                                 "PKCS#1 v1.5 encryption padding allows padding-oracle (Bleichenbacher) attacks",
+                                 "asymmetric encryption", "Use encryptionScheme: 'pkcs1_oaep'."))
+
+
+def _crypto_f(node, source, guard, sink, reason, sev="medium"):
+    return _f("WEAK_CRYPTO", node, sev, source=source, guard=guard, sink=sink, reason=reason)
+
+
+CRYPTO_HINT_RE = re.compile(r"createCipher|createDecipher|generateKeyPair|NodeRSA|publicEncrypt|privateDecrypt|mode\.ECB|"
+                            r"iv\s*:|RSAES|encryptionScheme")
+
+
 def analyze(root, src: bytes, path) -> list[dict]:
     code = src.decode("utf-8", errors="ignore")
     out: list[dict] = []
@@ -241,7 +409,8 @@ def analyze(root, src: bytes, path) -> list[dict]:
     rule_headers_missing(root, src, code, path, out)
     cookie = bool(re.search(r"(?i)cookie|session", code))
     headers = bool(re.search(r"(?i)helmet|x-frame-options|strict-transport-security|removeHeader", code))
-    if not (cookie or headers):
+    crypto = bool(CRYPTO_HINT_RE.search(code))
+    if not (cookie or headers or crypto):
         return out
     for n in iter_nodes(root):
         t = n.type
@@ -249,4 +418,6 @@ def analyze(root, src: bytes, path) -> list[dict]:
             rule_cookie_attrs(n, src, out)
         if headers and t in {"pair", "call_expression"}:
             rule_headers_disabled(n, src, out)
+        if crypto and t in {"call_expression", "new_expression", "pair"}:
+            rule_crypto(n, src, root, out)
     return out

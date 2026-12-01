@@ -172,10 +172,166 @@ def _cookie_attrs(root, src, path, out):
                               reason="A leading-dot domain sends the session cookie to all subdomains."))
 
 
+# ------------------------------------------------------------------ WEAK_CRYPTO variants
+IV_FREE_RE = re.compile(r"(?i)(?:^|-)(?:ecb)$|^(?:aes|bf|cast5|des|rc2|rc4)[-\w]*ecb$")
+NEEDS_IV_RE = re.compile(r"(?i)-(?:cbc|cfb\d*|ofb|ctr|gcm|ccm|xts)\b|-(?:cbc|cfb|ofb|ctr)$|^(?:chacha20)")
+MIN_ASYM_BITS = 2048
+MIN_TAG_BYTES = 12
+PKCS1_NAMES = {"OPENSSL_PKCS1_PADDING"}
+
+
+def _crypto_f(node, source, guard, sink, reason, sev="medium"):
+    return _f("WEAK_CRYPTO", node, sev, source=source, guard=guard, sink=sink, reason=reason)
+
+
+def _const_literal(n, src) -> bool:
+    return n is not None and (string_value(n, src) is not None or
+                              (n.type in {"string", "encapsed_string", "heredoc", "nowdoc"} and
+                               not any(c.type in {"variable_name", "member_access_expression"} for c in n.named_children)))
+
+
+def _static_iv(arg, root_scope, src, class_node) -> bool:
+    if arg is None:
+        return False
+    if arg.type in {"string", "encapsed_string"}:
+        return string_value(arg, src) is not None
+    if arg.type == "function_call_expression":
+        _, fname = call_name(arg, src)
+        if fname in {"str_repeat", "hex2bin", "base64_decode", "pack", "chr", "md5", "sha1", "hash", "substr"}:
+            inner = call_args(arg)
+            return bool(inner) and all(_const_literal(a, src) or a.type == "integer" for a in inner) \
+                if fname != "substr" else bool(inner) and _static_iv(inner[0], root_scope, src, class_node)
+    if arg.type == "class_constant_access_expression" and class_node is not None:
+        cname = node_text(arg.named_children[-1], src)
+        for c in iter_nodes(class_node):
+            if c.type == "const_element" and node_text(c.named_children[0], src) == cname and len(c.named_children) > 1:
+                return _static_iv(c.named_children[-1], root_scope, src, class_node)
+    if arg.type == "variable_name":
+        name = node_text(arg, src)
+        assigns, other = [], 0
+        for n in iter_nodes(root_scope):
+            if n.type == "assignment_expression":
+                left = n.child_by_field_name("left")
+                if left is not None and node_text(left, src) == name:
+                    assigns.append(n.child_by_field_name("right"))
+            elif n.type == "formal_parameters":
+                if any(node_text(c, src).split("=")[0].strip().endswith(name) for c in n.named_children):
+                    other += 1
+            elif n.type in {"reference_assignment_expression", "augmented_assignment_expression"}:
+                left = n.child_by_field_name("left")
+                if left is not None and node_text(left, src) == name:
+                    other += 1
+        if len(assigns) == 1 and not other:
+            # passed by reference to a filler (openssl_random_pseudo_bytes($len, $strong) never fills args): fine
+            return _static_iv(assigns[0], root_scope, src, class_node)
+    return False
+
+
+def _scope_of(n):
+    cur = n.parent
+    while cur is not None and cur.type not in {"function_definition", "method_declaration", "program",
+                                               "anonymous_function", "arrow_function"}:
+        cur = cur.parent
+    return cur
+
+
+def _class_of(n):
+    cur = n.parent
+    while cur is not None and cur.type not in {"class_declaration", "trait_declaration"}:
+        cur = cur.parent
+    return cur
+
+
+def rule_crypto(n, src, out):
+    if n.type == "class_constant_access_expression":
+        txt = node_text(n, src)
+        if re.search(r"(?:RSA)::ENCRYPTION_PKCS1\b", txt):
+            out.append(_crypto_f(n, txt, "PKCS#1 v1.5 encryption padding allows padding-oracle (Bleichenbacher) attacks",
+                                 "asymmetric encryption", "Use RSA::ENCRYPTION_OAEP (the phpseclib default)."))
+        return
+    if n.type == "name" and node_text(n, src) == "MCRYPT_MODE_ECB":
+        out.append(_crypto_f(n, "MCRYPT_MODE_ECB", "ECB mode leaks plaintext patterns and is not authenticated",
+                             "symmetric encryption",
+                             "Equal plaintext blocks give equal ciphertext blocks (and mcrypt is removed from PHP 7.2+). "
+                             "Use openssl_encrypt with aes-256-gcm and a random IV."))
+        return
+    if n.type != "function_call_expression":
+        return
+    _, name = call_name(n, src)
+    args = call_args(n)
+    lname = name.lower()
+    if lname in {"openssl_encrypt", "openssl_decrypt"} and len(args) >= 2:
+        alg = (string_value(args[1], src) or "").lower()
+        if not alg:
+            return
+        if re.search(r"(?:^|-)ecb$", alg):
+            out.append(_crypto_f(n, f"{name}(..., '{alg}', ...)", "ECB mode leaks plaintext patterns and is not authenticated",
+                                 "symmetric encryption",
+                                 "Equal plaintext blocks give equal ciphertext blocks. Use aes-256-gcm with a random IV "
+                                 "(openssl_random_pseudo_bytes) and a 16-byte tag."))
+            return
+        if NEEDS_IV_RE.search(alg):
+            if len(args) < 5:
+                out.append(_crypto_f(n, f"{name}(..., '{alg}', ...) without an IV", "empty IV (PHP warns and uses zeros)",
+                                     "symmetric encryption",
+                                     "With no IV the cipher uses an all-zero IV: equal plaintexts give equal ciphertexts. "
+                                     "Pass a random IV (openssl_cipher_iv_length + random_bytes) and store it with the "
+                                     "ciphertext."))
+            elif _static_iv(args[4], _scope_of(n) or n, src, _class_of(n)):
+                out.append(_crypto_f(n, f"{name}(..., '{alg}', ..., <constant IV>)", "IV is the same for every message",
+                                     "symmetric encryption",
+                                     "A fixed IV makes the cipher deterministic: equal plaintexts leak and a repeated GCM "
+                                     "nonce reveals the authentication key. Generate a random IV per message and store it "
+                                     "with the ciphertext."))
+            if "gcm" in alg and lname == "openssl_encrypt" and len(args) >= 8 and args[7].type == "integer":
+                try:
+                    tl = int(node_text(args[7], src))
+                except ValueError:
+                    tl = None
+                if tl is not None and tl < MIN_TAG_BYTES:
+                    out.append(_crypto_f(n, f"openssl_encrypt(..., '{alg}', ..., tag_length {tl})",
+                                         f"authentication tag truncated to {tl} bytes", "AES-GCM",
+                                         "A short GCM tag makes forgery feasible. Use the default 16-byte tag "
+                                         "(minimum 12)."))
+    elif lname == "openssl_pkey_new" and args and args[0].type == "array_creation_expression":
+        bits = _pairs_local(args[0], src).get("private_key_bits")
+        if bits is not None and bits.type == "integer" and int(node_text(bits, src)) < MIN_ASYM_BITS:
+            out.append(_crypto_f(n, f"openssl_pkey_new(['private_key_bits' => {node_text(bits, src)}])",
+                                 f"key shorter than {MIN_ASYM_BITS} bits", "asymmetric cryptography",
+                                 "1024-bit and shorter RSA keys can be factored with modest resources; use at least 2048 "
+                                 "bits."))
+    elif lname in {"openssl_public_encrypt", "openssl_private_decrypt"} and len(args) >= 3:
+        if len(args) == 3:
+            out.append(_crypto_f(n, f"{name}(...) with the default PKCS#1 v1.5 padding",
+                                 "default padding is OPENSSL_PKCS1_PADDING (padding-oracle attacks)",
+                                 "asymmetric encryption",
+                                 "Pass OPENSSL_PKCS1_OAEP_PADDING as the fourth argument.", sev="low"))
+        elif node_text(args[3], src).strip() in PKCS1_NAMES:
+            out.append(_crypto_f(n, f"{name}(..., OPENSSL_PKCS1_PADDING)",
+                                 "PKCS#1 v1.5 encryption padding allows padding-oracle (Bleichenbacher) attacks",
+                                 "asymmetric encryption", "Use OPENSSL_PKCS1_OAEP_PADDING."))
+
+
+def _pairs_local(arr, src):
+    out = {}
+    for el in arr.named_children:
+        if el.type == "array_element_initializer" and len(el.named_children) == 2:
+            k = string_value(el.named_children[0], src)
+            if k is not None:
+                out[k] = el.named_children[1]
+    return out
+
+
+CRYPTO_HINT_RE = re.compile(r"openssl_|MCRYPT_MODE_ECB|ENCRYPTION_PKCS1")
+
+
 def analyze(root, src: bytes, path) -> list[dict]:
     code = src.decode("utf-8", errors="ignore")
     out: list[dict] = []
     _csrf_laravel(root, src, code, out)
     if re.search(r"(?i)same_?site|ini_set|setcookie|session", code):
         _cookie_attrs(root, src, path, out)
+    if CRYPTO_HINT_RE.search(code):
+        for n in iter_nodes(root):
+            rule_crypto(n, src, out)
     return out

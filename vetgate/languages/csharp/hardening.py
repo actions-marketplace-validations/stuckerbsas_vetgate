@@ -304,6 +304,179 @@ def _xfo_value(node, value, out: list):
                              "frame-ancestors directive instead."))
 
 
+# ------------------------------------------------------------------ WEAK_CRYPTO variants
+ECB_METHODS = {"EncryptEcb", "DecryptEcb", "TryEncryptEcb", "TryDecryptEcb"}
+RSA_LIKE_RE = re.compile(r"(?i)rsa")
+DSA_LIKE_RE = re.compile(r"(?i)\bdsa\b|dsacryptoserviceprovider")
+MIN_ASYM_BITS = 2048
+MIN_MAC_BITS = 96
+STATIC_BYTES_FUNCS = {"GetBytes", "FromBase64String", "FromHexString", "HexToBytes", "ToByteArray"}
+IV_CONSUMERS = {"CreateEncryptor", "CreateDecryptor", "EncryptCbc", "DecryptCbc", "EncryptCfb", "DecryptCfb",
+                "ToBase64String", "ToHexString", "Length"}
+
+
+def _crypto_f(node, source, guard, sink, reason, sev="medium"):
+    return _f("WEAK_CRYPTO", node, sev, source=source, guard=guard, sink=sink, reason=reason)
+
+
+def _int_literal(node, src: bytes):
+    if node is None or node.type != "integer_literal":
+        return None
+    try:
+        return int(node_text(node, src).replace("_", "").rstrip("uUlL"), 0)
+    except ValueError:
+        return None
+
+
+def _is_constant_bytes(expr, src: bytes) -> bool:
+    """`new byte[16]` (zeros), `{1, 2, 3}` / `new byte[] { 0x01 }`, or GetBytes / FromBase64String of a string literal."""
+    if expr is None:
+        return False
+    if expr.type == "array_creation_expression":
+        init = next((c for c in expr.children if c.type == "initializer_expression"), None)
+        if init is None:
+            return True  # new byte[n]: all zeros
+        vals = [c for c in init.named_children]
+        return bool(vals) and all(v.type in {"integer_literal", "character_literal"} or
+                                  (v.type == "cast_expression") for v in vals)
+    if expr.type in {"implicit_array_creation_expression", "initializer_expression"}:
+        vals = [c for c in expr.named_children if c.type != "initializer_expression"] or \
+               [c for n in expr.named_children for c in n.named_children]
+        return bool(vals) and all(v.type in {"integer_literal", "character_literal", "cast_expression"} for v in vals)
+    if expr.type == "invocation_expression":
+        recv, name = invocation_name(expr, src)
+        args = call_arguments(expr)
+        return name in STATIC_BYTES_FUNCS and bool(args) and all(
+            a.type in {"string_literal", "verbatim_string_literal", "raw_string_literal"} for a in args[:1]) and \
+            (recv.split(".")[-1] in {"Convert", "ASCII", "UTF8", "Unicode", "UTF32", "Latin1", "Default"} or "Hex" in name)
+    if expr.type == "binary_expression":
+        return False
+    return False
+
+
+def _resolve_static_iv(expr, node, src: bytes) -> bool:
+    """True when `expr` is a constant byte array, or an identifier declared (same file) with one and never filled."""
+    if _is_constant_bytes(expr, src):
+        return True
+    if expr is None or expr.type != "identifier":
+        return False
+    name = node_text(expr, src)
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    decl = None
+    for d in iter_nodes(root):
+        if d.type == "variable_declarator":
+            dn = d.child_by_field_name("name") or (d.children[0] if d.children else None)
+            if dn is not None and node_text(dn, src) == name:
+                init = d.children[-1] if len(d.children) > 1 else None
+                if init is not None and init.type == "equals_value_clause":
+                    init = init.named_children[0] if init.named_children else None
+                if init is not None and _is_constant_bytes(init, src):
+                    decl = d
+                    break
+    if decl is None:
+        return False
+    # filled by an RNG / stream read / copy anywhere in the file: not constant
+    for c in iter_nodes(root):
+        if c.type == "invocation_expression":
+            _, mname = invocation_name(c, src)
+            if mname not in IV_CONSUMERS and any(node_text(a, src) in {name, "out " + name, "ref " + name}
+                                                 for a in call_arguments(c)):
+                return False  # handed to something that may fill it (RNG, stream read, copy, helper)
+        elif c.type == "assignment_expression" and node_text(c.child_by_field_name("left"), src) == name:
+            return False
+        elif c.type == "element_access_expression" and node_text(c, src).startswith(name + "[") and \
+                c.parent is not None and c.parent.type == "assignment_expression" and c.parent.child_by_field_name("left").id == c.id:
+            return False
+    return True
+
+
+def rule_crypto(node, src: bytes, code: str, out: list):
+    from .security import _pragma_disabled
+    t = node.type
+    if t == "assignment_expression":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if left is None or right is None:
+            return
+        lname = node_text(left, src).split(".")[-1].strip()
+        rtxt = node_text(right, src).replace(" ", "")
+        if lname == "Mode" and rtxt.endswith("CipherMode.ECB") and not _pragma_disabled(node, src, ("CA5358",)):
+            out.append(_crypto_f(node, "CipherMode.ECB", "ECB mode leaks plaintext patterns and is not authenticated",
+                                 "symmetric encryption",
+                                 "Equal plaintext blocks give equal ciphertext blocks, so structure and repeated values "
+                                 "are visible and blocks can be rearranged. Use AES-GCM (AesGcm) or CBC with a random IV "
+                                 "plus a MAC."))
+        elif lname == "IV" and "." in node_text(left, src) and _resolve_static_iv(right, node, src):
+            out.append(_crypto_f(node, "constant / zero IV assigned to the cipher",
+                                 "IV is the same for every message", "symmetric encryption",
+                                 "A fixed IV makes CBC/CTR encryption deterministic: equal plaintexts leak, and CTR keystream "
+                                 "reuse recovers plaintext. Generate a random IV per message (aes.GenerateIV()) and store it "
+                                 "with the ciphertext."))
+        elif lname == "KeySize" and (RSA_LIKE_RE.search(node_text(left, src).split(".")[0]) or
+                                     DSA_LIKE_RE.search(node_text(left, src).split(".")[0])):
+            bits = _int_literal(right, src)
+            if bits is not None and bits < MIN_ASYM_BITS:
+                out.append(_crypto_f(node, f"RSA/DSA KeySize = {bits}", f"key shorter than {MIN_ASYM_BITS} bits",
+                                     "asymmetric cryptography",
+                                     "1024-bit and shorter RSA/DSA keys can be factored with modest resources; use at "
+                                     "least 2048 bits (3072 for long-lived keys)."))
+    elif t == "invocation_expression":
+        recv, name = invocation_name(node, src)
+        args = call_arguments(node)
+        if name in ECB_METHODS and not _pragma_disabled(node, src, ("CA5358",)):
+            out.append(_crypto_f(node, f"{name}(...)", "ECB mode leaks plaintext patterns and is not authenticated",
+                                 "symmetric encryption",
+                                 "Equal plaintext blocks give equal ciphertext blocks. Use AES-GCM (AesGcm) or CBC with a "
+                                 "random IV plus a MAC."))
+        elif name in {"CreateEncryptor", "CreateDecryptor"} and len(args) == 2 and _resolve_static_iv(args[1], node, src):
+            out.append(_crypto_f(node, f"{name}(key, <constant IV>)", "IV is the same for every message",
+                                 "symmetric encryption",
+                                 "A fixed IV makes CBC/CTR encryption deterministic: equal plaintexts leak. Generate a "
+                                 "random IV per message and store it with the ciphertext."))
+        elif name in {"Encrypt", "Decrypt"} and len(args) == 2 and RSA_LIKE_RE.search(recv.split(".")[-1]):
+            pad = node_text(args[1], src).replace(" ", "")
+            if pad == "false" or pad.endswith("RSAEncryptionPadding.Pkcs1"):
+                out.append(_crypto_f(node, f"RSA {name} with PKCS#1 v1.5 padding",
+                                     "PKCS#1 v1.5 encryption padding allows padding-oracle (Bleichenbacher) attacks",
+                                     "asymmetric encryption",
+                                     "Use OAEP: rsa.Encrypt(data, RSAEncryptionPadding.OaepSHA256) (fOAEP: true on "
+                                     "RSACryptoServiceProvider)."))
+        elif name == "Create" and recv.split(".")[-1] == "RSA" and len(args) == 1:
+            bits = _int_literal(args[0], src)
+            if bits is not None and bits < MIN_ASYM_BITS:
+                out.append(_crypto_f(node, f"RSA.Create({bits})", f"key shorter than {MIN_ASYM_BITS} bits",
+                                     "asymmetric cryptography",
+                                     "1024-bit and shorter RSA keys can be factored with modest resources; use at least "
+                                     "2048 bits."))
+    elif t == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
+        args = call_arguments(node)
+        if tname in {"RSACryptoServiceProvider", "DSACryptoServiceProvider"} and args:
+            bits = _int_literal(args[0], src)
+            if bits is not None and bits < MIN_ASYM_BITS:
+                out.append(_crypto_f(node, f"new {tname}({bits})", f"key shorter than {MIN_ASYM_BITS} bits",
+                                     "asymmetric cryptography",
+                                     "1024-bit and shorter RSA/DSA keys can be factored with modest resources; use at "
+                                     "least 2048 bits."))
+        elif tname == "AeadParameters" and len(args) >= 3:
+            bits = _int_literal(args[1], src)
+            if bits is not None and bits < MIN_MAC_BITS:
+                out.append(_crypto_f(node, f"AeadParameters with a {bits}-bit tag",
+                                     f"authentication tag shorter than {MIN_MAC_BITS} bits", "AES-GCM / CCM",
+                                     "A truncated tag makes forgery feasible (a 32-bit tag is guessed in 2^32 tries). Use "
+                                     "a 128-bit tag."))
+        elif tname in {"RSAPKCS1KeyExchangeFormatter", "RSAPKCS1KeyExchangeDeformatter"}:
+            out.append(_crypto_f(node, f"new {tname}(...)", "PKCS#1 v1.5 key exchange padding", "asymmetric encryption",
+                                 "PKCS#1 v1.5 encryption is vulnerable to Bleichenbacher-style padding oracles; use "
+                                 "OAEP (RSAOAEPKeyExchangeFormatter).", sev="low"))
+
+
+CRYPTO_HINTS = ("CipherMode", ".IV", "CreateEncryptor", "CreateDecryptor", "Ecb", "RSA", "DSA", "AeadParameters",
+                "PKCS1KeyExchange")
+
+
 def analyze(root, src: bytes, code: str, path) -> list[dict]:
     out: list[dict] = []
     rule_csrf(root, src, code, path, out)
@@ -311,7 +484,8 @@ def analyze(root, src: bytes, code: str, path) -> list[dict]:
     cookie = "Cookie" in code
     headers = any(k in code for k in ("X-Frame-Options", "Strict-Transport-Security", "x-frame-options",
                                       "SuppressXFrameOptionsHeader"))
-    if not (cookie or headers):
+    crypto = any(k in code for k in CRYPTO_HINTS)
+    if not (cookie or headers or crypto):
         return out
     for n in iter_nodes(root):
         t = n.type
@@ -319,4 +493,6 @@ def analyze(root, src: bytes, code: str, path) -> list[dict]:
             rule_cookie_attrs(n, src, out)
         if headers and t in {"assignment_expression", "invocation_expression"}:
             rule_headers_disabled(n, src, out)
+        if crypto and t in {"assignment_expression", "invocation_expression", "object_creation_expression"}:
+            rule_crypto(n, src, code, out)
     return out

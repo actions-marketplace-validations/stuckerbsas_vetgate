@@ -334,3 +334,144 @@ def test_js_frame_header_calls(tmp_path):
     assert js(tmp_path, ok, "SECURITY_HEADER_DISABLED", name="b.js") == []
 
 
+# ------------------------------------------------------------------ WEAK_CRYPTO variants
+def cs_crypto(tmp_path, body: str):
+    code = "using System.Security.Cryptography; class C { void M(Aes aes, RSA rsa, byte[] data) {\n" + body + "\n} }\n"
+    return run(csharp, tmp_path, "C.cs", code, {"WEAK_CRYPTO"})
+
+
+@pytest.mark.parametrize("body", [
+    "aes.Mode = CipherMode.ECB;",
+    "aes.EncryptEcb(data, PaddingMode.PKCS7);",
+    "aes.IV = new byte[16];",
+    "aes.IV = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };",
+    'aes.IV = System.Text.Encoding.UTF8.GetBytes("0123456789abcdef");',
+    'var iv = new byte[16]; aes.IV = iv;',
+    'var iv = Convert.FromBase64String("AAAAAAAAAAAAAAAAAAAAAA=="); aes.CreateEncryptor(aes.Key, iv);',
+    "var r = RSA.Create(1024);",
+    "var r = new RSACryptoServiceProvider(512);",
+    "rsa.Encrypt(data, RSAEncryptionPadding.Pkcs1);",
+    "rsa.Decrypt(data, RSAEncryptionPadding.Pkcs1);",
+    "var p = new Org.BouncyCastle.Crypto.Parameters.AeadParameters(key, 64, nonce);",
+])
+def test_cs_crypto_flagged(tmp_path, body):
+    assert len(cs_crypto(tmp_path, body)) == 1
+
+
+@pytest.mark.parametrize("body", [
+    "aes.Mode = CipherMode.CBC;",
+    "aes.GenerateIV(); aes.EncryptCbc(data, aes.IV);",
+    "var iv = new byte[16]; RandomNumberGenerator.Fill(iv); aes.IV = iv;",
+    "var iv = new byte[16]; stream.Read(iv, 0, 16); aes.IV = iv;",
+    "var iv = RandomNumberGenerator.GetBytes(16); aes.IV = iv;",
+    "aes.IV = data;",
+    "var r = RSA.Create(2048);",
+    "var r = new RSACryptoServiceProvider(4096);",
+    "rsa.Encrypt(data, RSAEncryptionPadding.OaepSHA256);",
+    "rsa.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);",
+    "var p = new Org.BouncyCastle.Crypto.Parameters.AeadParameters(key, 128, nonce);",
+    "var s = \"CipherMode.ECB\";",
+])
+def test_cs_crypto_quiet(tmp_path, body):
+    assert cs_crypto(tmp_path, body) == []
+
+
+def test_cs_ecb_pragma_ack(tmp_path):
+    code = ("using System.Security.Cryptography; class C { void M(Aes aes) {\n#pragma warning disable CA5358\n"
+            "aes.Mode = CipherMode.ECB;\n#pragma warning restore CA5358\n} }\n")
+    assert run(csharp, tmp_path, "C.cs", code, {"WEAK_CRYPTO"}) == []
+
+
+def js_crypto(tmp_path, body: str, name="a.js"):
+    return js(tmp_path, "const crypto = require('crypto');\n" + body + "\n", "WEAK_CRYPTO", name)
+
+
+@pytest.mark.parametrize("body", [
+    "crypto.createCipheriv('aes-128-ecb', key, null);",
+    "crypto.createDecipheriv('AES-256-ECB', key, null);",
+    "crypto.createCipheriv('aes-256-cbc', key, Buffer.alloc(16));",
+    "crypto.createCipheriv('aes-256-cbc', key, Buffer.alloc(16, 0));",
+    "crypto.createCipheriv('aes-256-cbc', key, '0123456789abcdef');",
+    "crypto.createCipheriv('aes-256-cbc', key, Buffer.from('0123456789abcdef'));",
+    "const IV = Buffer.from('0123456789abcdef'); crypto.createCipheriv('aes-256-cbc', key, IV);",
+    "const iv = new Uint8Array(16); crypto.createCipheriv('aes-256-cbc', key, iv);",
+    "crypto.createCipher('aes-256-cbc', password);",
+    "crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 4 });",
+    "crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });",
+    "crypto.generateKeyPair('rsa', { modulusLength: 512 }, cb);",
+    "new NodeRSA({ b: 1024 });",
+    "forge.pki.rsa.generateKeyPair({ bits: 1024 });",
+    "crypto.publicEncrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, buf);",
+    "crypto.privateDecrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, buf);",
+    "CryptoJS.AES.encrypt(m, k, { mode: CryptoJS.mode.ECB });",
+    "CryptoJS.AES.encrypt(m, k, { iv: CryptoJS.enc.Utf8.parse('0123456789abcdef') });",
+    "new NodeRSA(k, { encryptionScheme: 'pkcs1' });",
+    "key.encrypt(data, 'RSAES-PKCS1-V1_5');",
+])
+def test_js_crypto_flagged(tmp_path, body):
+    assert len(js_crypto(tmp_path, body)) == 1
+
+
+@pytest.mark.parametrize("body", [
+    "crypto.createCipheriv('aes-256-cbc', key, crypto.randomBytes(16));",
+    "const iv = crypto.randomBytes(16); crypto.createCipheriv('aes-256-cbc', key, iv);",
+    "function f(key, iv) { return crypto.createCipheriv('aes-256-cbc', key, iv); }",
+    "const iv = Buffer.from(process.env.IV, 'hex'); crypto.createCipheriv('aes-256-cbc', key, iv);",
+    "let iv = Buffer.alloc(16); iv = crypto.randomBytes(16); crypto.createCipheriv('aes-256-cbc', key, iv);",
+    "crypto.createCipheriv('aes-256-gcm', key, iv);",
+    "crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });",
+    "forge.cipher.createCipher('AES-CBC', key);",
+    "crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });",
+    "crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });",
+    "forge.pki.rsa.generateKeyPair({ bits: 3072 });",
+    "crypto.publicEncrypt({ key, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, buf);",
+    "crypto.privateEncrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, buf);",
+    "CryptoJS.AES.encrypt(m, k, { mode: CryptoJS.mode.CBC });",
+    "const label = 'aes-ecb is bad';",
+])
+def test_js_crypto_quiet(tmp_path, body):
+    assert js_crypto(tmp_path, body) == []
+
+
+def php_crypto(tmp_path, body: str):
+    return phpf(tmp_path, "class C { const IV = 'abcdefghijklmnop'; function m($d, $k, $iv) {\n" + body + "\n} }\n",
+                "WEAK_CRYPTO")
+
+
+@pytest.mark.parametrize("body,sev", [
+    ("openssl_encrypt($d, 'aes-128-ecb', $k);", "medium"),
+    ("openssl_decrypt($d, 'AES-256-ECB', $k);", "medium"),
+    ("mcrypt_encrypt(MCRYPT_RIJNDAEL_128, $k, $d, MCRYPT_MODE_ECB);", "medium"),
+    ("openssl_encrypt($d, 'aes-256-cbc', $k, 0, '1234567890123456');", "medium"),
+    ("$v = str_repeat(\"\\0\", 16); openssl_encrypt($d, 'aes-256-cbc', $k, 0, $v);", "medium"),
+    ("openssl_decrypt($d, 'aes-256-cbc', $k, 0, self::IV);", "medium"),
+    ("openssl_encrypt($d, 'aes-256-cbc', $k);", "medium"),
+    ("openssl_encrypt($d, 'aes-256-gcm', $k, 0, $iv, $tag, '', 4);", "medium"),
+    ("openssl_pkey_new(['private_key_bits' => 1024]);", "medium"),
+    ("openssl_public_encrypt($d, $o, $k, OPENSSL_PKCS1_PADDING);", "medium"),
+    ("openssl_private_decrypt($d, $o, $k, OPENSSL_PKCS1_PADDING);", "medium"),
+    ("openssl_public_encrypt($d, $o, $k);", "low"),
+    ("$rsa->setEncryptionMode(RSA::ENCRYPTION_PKCS1);", "medium"),
+])
+def test_php_crypto_flagged(tmp_path, body, sev):
+    f = php_crypto(tmp_path, body)
+    assert len(f) == 1 and f[0]["severity"] == sev
+
+
+@pytest.mark.parametrize("body", [
+    "openssl_encrypt($d, 'aes-256-cbc', $k, 0, $iv);",
+    "$v = random_bytes(16); openssl_encrypt($d, 'aes-256-cbc', $k, 0, $v);",
+    "$v = openssl_random_pseudo_bytes(16); openssl_encrypt($d, 'aes-256-cbc', $k, 0, $v);",
+    "openssl_encrypt($d, 'aes-256-gcm', $k, 0, $iv, $tag, '', 16);",
+    "openssl_encrypt($d, 'aes-256-gcm', $k, 0, $iv, $tag);",
+    "openssl_pkey_new(['private_key_bits' => 4096]);",
+    "openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);",
+    "openssl_public_encrypt($d, $o, $k, OPENSSL_PKCS1_OAEP_PADDING);",
+    "openssl_private_encrypt($d, $o, $k);",
+    "$rsa->setEncryptionMode(RSA::ENCRYPTION_OAEP);",
+    "$x = 'aes-128-ecb';",
+])
+def test_php_crypto_quiet(tmp_path, body):
+    assert php_crypto(tmp_path, body) == []
+
+

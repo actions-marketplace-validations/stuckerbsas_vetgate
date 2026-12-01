@@ -511,7 +511,7 @@ def rule_weak_crypto(node, ctx: Ctx, out):
                 or not re.search(r"(?i)passw|pwd|secret|token|sign|auth|session|otp|api.?key|credential|salt|hmac|verif", context):
             return
         hit = f"crypto.createHash('{algo}')"
-    elif name == "createCipher":
+    elif name == "createCipher" and "forge" not in recv.lower():  # node-forge createCipher takes an IV later
         hit = "crypto.createCipher (no IV, MD5 key derivation; deprecated)"
     elif name == "createCipheriv" and re.match(r"^(?:des|des-|des3|rc4|rc2|bf|blowfish|.*-ecb$)", algo):
         hit = f"crypto.createCipheriv('{algo}')"
@@ -723,7 +723,7 @@ def _looks_secret(val: str) -> bool:
     if len(parts) >= 2 and all(re.fullmatch(r"[A-Za-z]+\d?[A-Za-z]*", x) and len(x) <= 12 for x in parts):
         return False  # readable identifier / env var name ('N8N_LICENSE_ACTIVATION_KEY'), not random material
     if not val.isascii() or not re.search(r"\d", val):
-        return False  # UI labels and translations ('ContraseÃ±a', 'API-SchlÃ¼ssel') have no digits
+        return False  # UI labels and translations ('Contraseña', 'API-Schlüssel') have no digits
     return True
 
 
