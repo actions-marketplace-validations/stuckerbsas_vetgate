@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+Findings log (training-data quality):
+- Cases are matched by (repo id, repo-relative path, rule, line hash) instead of the absolute path, so temporary worktrees and the main checkout share one case; old records still load and are migrated by `vetgate feedback`.
+- `fixed` now requires the flagged line to be edited or removed in the checkout it was logged from; a finding that vanished with the line unchanged is `rule_changed` (kept out of the dataset). Old "fixed" labels without that evidence load as `unverified` and are re-checked.
+- New `vetgate mark fp|tp FILE:LINE|ID [--reason]` and `vetgate feedback --list` (short ids); explicit marks override automatic outcomes. The export adds `label_strength` (strong/weak). `language` and `vetgate_version` are recorded.
 Stabilization (calibration + labeled sets; general patterns, no per-repo rules):
 - `INSECURE_RANDOM` is not reported in seeder / seed-data / dev-tool code (a `Seeder`, `seeds`, `seed-data`, `dev-tools` folder, or a `*Seeder.*` / `seed.*` file): generated demo data is not a token or secret context. Same idea as test code, applied only to this rule (`vetgate.core.apply_path_context`, also used by the hook).
 - `HARDCODED_SECRET` under `demo/`, `examples/` or `samples/` folders (relative to the scanned root) is still reported, but at `low`.

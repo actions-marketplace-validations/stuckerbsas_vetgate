@@ -1,7 +1,8 @@
 """vetgate: multi-language, multi-focus local code gate.
 
   vetgate [targets...]
-  vetgate feedback                 label logged findings (fixed / suppressed / open)
+  vetgate feedback [--list]        label logged findings (fixed / suppressed / rule_changed / open); --list shows ids
+  vetgate mark fp|tp FILE:LINE|ID  explicit label for a logged finding [--reason TEXT]
   vetgate report FILE:LINE         prepare a reviewed GitHub issue for a false positive / missed issue --focus security,quality,performance [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
 
 Files are routed to a language pack by extension; each pack runs only the focuses it supports.
@@ -241,9 +242,9 @@ def run(args) -> tuple[dict, int]:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in {"report", "feedback", "stats"}:
+    if argv and argv[0] in {"report", "feedback", "stats", "mark"}:
         from . import feedback
-        return {"report": feedback.main_report, "feedback": feedback.main_feedback,
+        return {"report": feedback.main_report, "feedback": feedback.main_feedback, "mark": feedback.main_mark,
                 "stats": feedback.main_stats}[argv[0]](argv[1:])
     if argv and argv[0] == "deps":  # `vetgate deps [targets] [--offline]` == `vetgate [targets] --focus deps`
         argv = [*argv[1:], "--focus", "deps"] if "--focus" not in argv else argv[1:]

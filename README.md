@@ -296,10 +296,14 @@ medium+ unless `fail: false`. Inputs and a full workflow: [docs/github-action.md
   only ecosystem, package name and version to OSV.dev (never paths or project names, never from the hooks;
   `VETGATE_NO_NETWORK=1` turns it off). See [docs/rules/deps.md](docs/rules/deps.md).
 - **Local case log:** the post-edit hook appends each finding it reports to `~/.vetgate/findings.jsonl` (local
-  only; `VETGATE_NO_LOG=1` disables it, `VETGATE_HOME` moves it). `vetgate feedback` labels cases as *fixed*
-  (likely true positive) or *suppressed* (likely false positive), and `vetgate feedback --export cases.jsonl`
-  writes them as a dataset for training a learned second layer. The hook labels a finding *fixed* or *suppressed*
-  on its own once it leaves the file it just scanned.
+  only; `VETGATE_NO_LOG=1` disables it, `VETGATE_HOME` moves it). A case is identified by repo id (a hash of the
+  repo's root commit, no paths or URLs) + repo-relative path + rule + line hash, so worktrees and the main
+  checkout share it. `vetgate feedback` labels cases: *fixed* (finding gone and the flagged line was edited:
+  likely true positive), *suppressed* (vetgate-ignore added: likely false positive) or *rule_changed* (finding
+  gone, line unchanged: no evidence, never exported). `vetgate feedback --list` shows short ids and
+  `vetgate mark fp|tp FILE:LINE|ID [--reason TEXT]` sets an explicit label that overrides the automatic one.
+  `vetgate feedback --export cases.jsonl` writes label 1/0 with `label_strength` strong (marked) or weak
+  (automatic) as a dataset for training a learned second layer.
 - **Stats:** `vetgate stats` (`--json`) summarises that log: findings per severity and outcome, the fix rate of
   blocking findings, and the top rules. It shows no paths and sends nothing.
 - **GitHub Actions:** script injection from `${{ github.event.* }}`, `pull_request_target` checkouts, broad
