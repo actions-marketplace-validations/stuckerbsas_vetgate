@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+Missing sources / sinks:
+- C# `XSS_RAW_HTML`: `Response.Write(x)`, `HttpResponse.Write(x)` and `Response.Output.Write(x)` with request data (high). `HtmlEncode` / `WebUtility` / AntiXss `Encoder` / `HtmlEncoder.Default.Encode`, and a method that sets a non-HTML `Response.ContentType`, keep it quiet.
+- C# request-data sources: `Request.Params` (indexer and `.Get`), `Request.ServerVariables` (except server-set keys such as `REMOTE_ADDR`), `Request["x"]`, `Request.RawUrl`, `PathInfo`, `Files`, `InputStream`, `Request.Unvalidated`. Every taint rule sees them. `Request.Form.Get("x")` / `Request.QueryString.Get("x")` / `Params.Get("x")` now also reach the SSRF and open-redirect (leading taint) rules.
+- Node/TS `XSS_RAW_HTML`: Angular `DomSanitizer.bypassSecurityTrustHtml/Script/Style/Url/ResourceUrl`. High with route / URL / request data, low for other non-literal values (the `innerHTML` convention), quiet for literals, literal-only constants and sanitizer calls. Angular `ActivatedRoute` data (`snapshot.queryParams/params/paramMap/fragment`, `queryParams.subscribe(...)`) is a new source.
 GATE_BYPASS noise (calibration on 35 repositories; the rule stays tuned for edits, not for existing code):
 - Line-scoped silences with no rule named (`eslint-disable-line` / `-next-line`, bare `@phpstan-ignore-line`, `NOSONAR`) are reported only by the post-edit hook when just added (`options["scope"] == "diff"`); a full scan is quiet. File / block wide silences (`/* eslint-disable */`, `@ts-nocheck`, blanket phpcs / psalm, bare pragma) and bare `@ts-ignore` still fire.
 - A silence with an explaining comment right above or below, `@phpstan-ignore <identifier>`, and anything in vendored / generated files (path or header marker) is no longer reported. Bare `@ts-ignore` in test files is not reported. A full scan reports one bare `@ts-ignore` per file.

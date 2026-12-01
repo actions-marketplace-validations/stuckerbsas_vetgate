@@ -39,8 +39,18 @@ FROM_ATTR_NAMES = {
 MAP_METHODS = {"MapGet", "MapPost", "MapPut", "MapDelete", "MapPatch", "MapMethods", "Map"}
 # Parameter types that can carry attacker-controlled text.
 TEXT_TYPE_RE = re.compile(r"^(?:string\??|string\[\]\??|IFormFile\??|StringValues\??|IEnumerable<string>\??|List<string>\??)$")
+# ASP.NET Core (Query, Form, Headers, RouteValues, Cookies, Body, Path) and classic System.Web (QueryString, Params,
+# ServerVariables, RawUrl, PathInfo, Files, InputStream, Unvalidated, and the `Request["x"]` indexer).
 REQUEST_SOURCE_RE = re.compile(
-    r"\b(?:Request|HttpContext\.Request|req)\s*\.\s*(?:Query|Form|Headers|RouteValues|Cookies|Body|Path|QueryString)\b"
+    r"\b(?:Request|HttpContext\.Request|req)\s*\.\s*(?:Query|Form|Headers|RouteValues|Cookies|Body|Path|QueryString|"
+    r"Params|ServerVariables|RawUrl|PathInfo|Files|InputStream|Unvalidated)\b"
+    r"|\bRequest\s*\[\s*\""
+)
+# ServerVariables keys that the web server sets itself (not attacker-chosen text).
+SERVER_VAR_SAFE_RE = re.compile(
+    r"(?:\[\s*|\.Get\(\s*)\"(?:REMOTE_ADDR|REMOTE_HOST|LOCAL_ADDR|SERVER_NAME|SERVER_PORT|SERVER_PORT_SECURE|"
+    r"SERVER_SOFTWARE|SERVER_PROTOCOL|HTTPS|INSTANCE_ID|APPL_PHYSICAL_PATH|APPL_MD_PATH|AUTH_TYPE|LOGON_USER|"
+    r"AUTH_USER|REQUEST_METHOD|GATEWAY_INTERFACE)\""
 )
 # Member accesses that turn a tainted string into a non-injectable value.
 NON_PROPAGATING_MEMBERS = {"Length", "Count", "IsEmpty", "HasValue", "Any", "GetHashCode"}
@@ -543,6 +553,10 @@ class TaintAnalyzer:
             if name in STRING_PASSTHROUGH and fn is not None and fn.type == "member_access_expression":
                 recv = fn.child_by_field_name("expression")
                 return self.leading_taint(recv, taint) if recv is not None else None
+            if name in {"Get", "GetValues"} and fn is not None and fn.type == "member_access_expression":
+                recv = fn.child_by_field_name("expression")  # Request.Params.Get("x"), Request.Form.Get("x")
+                if recv is not None and REQUEST_SOURCE_RE.search(node_text(recv, self.src)):
+                    return self.expr_taint(expr, taint)
             args = call_arguments(expr)
             for m in self._local_callees(expr):
                 for i in self.returns_param(m):
@@ -611,7 +625,7 @@ class TaintAnalyzer:
             name = expr.child_by_field_name("name")
             if name is not None and node_text(name, self.src) in NON_PROPAGATING_MEMBERS:
                 return None
-            if REQUEST_SOURCE_RE.search(txt):
+            if REQUEST_SOURCE_RE.search(txt) and not self._safe_server_var(expr):
                 return f"HTTP request data '{short(txt, 60)}'"
             recv = expr.child_by_field_name("expression")
             return self.expr_taint(recv, taint) if recv is not None else None
@@ -645,7 +659,7 @@ class TaintAnalyzer:
                     return f"{src} -> returned by {name}()"
             return None
         if t == "element_access_expression":
-            if REQUEST_SOURCE_RE.search(txt):
+            if REQUEST_SOURCE_RE.search(txt) and not self._safe_server_var(expr):
                 return f"HTTP request data '{short(txt, 60)}'"
             recv = expr.child_by_field_name("expression")
             return self.expr_taint(recv, taint) if recv is not None else None
@@ -683,6 +697,20 @@ class TaintAnalyzer:
                 if hit:
                     return hit
         return None
+
+    def _safe_server_var(self, expr) -> bool:
+        """`Request.ServerVariables["REMOTE_ADDR"]` and other keys the web server fills in itself."""
+        node = expr
+        for _ in range(4):
+            txt = node_text(node, self.src)
+            if "ServerVariables" not in txt:
+                return False
+            if SERVER_VAR_SAFE_RE.search(txt):
+                return True
+            if node.parent is None:
+                return False
+            node = node.parent
+        return False
 
     def typed_safe_names(self, scope) -> set[str]:
         """Locals/params that hold numeric, bool or Guid values (cannot carry injection payloads)."""

@@ -3,7 +3,10 @@
 Scope for every rule: one file. Taint is tracked per method/lambda (closures inherit their parent's taint) and
 follows request data into and out of private/static helpers declared in the same file.
 "Request data" means: `[From*]` string parameters, string parameters of `[Http*]` actions and of
-`app.Map*` minimal-API lambdas, and `Request.Query/Form/Headers/RouteValues/Cookies/Body`.
+`app.Map*` minimal-API lambdas, and `Request.Query/Form/Headers/RouteValues/Cookies/Body/Path`. Classic System.Web accessors
+count too: `Request.QueryString`, `Request.Params` (`["x"]` and `.Get("x")`), `Request.ServerVariables`, `Request["x"]`,
+`Request.RawUrl`, `PathInfo`, `Files`, `InputStream`. `ServerVariables` keys the web server fills in itself
+(`REMOTE_ADDR`, `SERVER_NAME`, `HTTPS`, ...) are not request data.
 Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line or the line above.
 
 ## Focus: security (default gate, blocks at medium+)
@@ -19,7 +22,7 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 | `WEAK_CRYPTO` | medium | MD5/SHA1 in password/token/signature/auth contexts; DES/3DES/RC2 always | ETag, checksum, cache key, thumbprint uses | SHA-256+, HMAC-SHA256, PBKDF2/Argon2, AES-GCM |
 | `SSRF` | high | request data controlling the start (scheme/host) of a URL passed to `HttpClient.*Async`, `HttpRequestMessage`, `WebClient`, `WebRequest.Create`, `BaseAddress` | request data only in path/query under a fixed origin; host allowlist / `.Host` checks | fixed base URL + host allowlist |
 | `OPEN_REDIRECT` | medium | request data controlling the start of `Redirect*`, `Results.Redirect`, `RedirectResult` | `LocalRedirect`, `Url.IsLocalUrl`, `StartsWith("/")`, allowlists, fixed origin + query | `LocalRedirect` / `Url.IsLocalUrl` |
-| `XSS_RAW_HTML` | high | request data in `Html.Raw`, `HtmlString`, `MarkupString`, `Content(x, "text/html")` | `HtmlEncode`d values, `text/plain` | `HtmlEncoder` / sanitizer |
+| `XSS_RAW_HTML` | high | request data in `Html.Raw`, `HtmlString`, `MarkupString`, `Content(x, "text/html")`, `Response.Write(x)` / `HttpResponse.Write` / `Response.Output.Write` (served as HTML) | `HtmlEncode`d values (`HttpUtility`, `WebUtility`, `Server`, AntiXss `Encoder`, `HtmlEncoder.Default.Encode`), `text/plain`, a `Response.ContentType` set to a non-HTML type in the same method | `HtmlEncoder` / sanitizer |
 | `XXE` | high | `DtdProcessing.Parse`, `XmlResolver = new XmlUrlResolver()`, `ProhibitDtd = false` | `DtdProcessing.Prohibit`, `XmlResolver = null` | keep defaults |
 | `CERT_VALIDATION_DISABLED` | high (low behind a config flag) | certificate callbacks that always return `true`, `DangerousAcceptAnyServerCertificateValidator` | callbacks with real checks (pinning, `SslPolicyErrors.None`) | validate chain or pin thumbprint |
 | `JWT_VALIDATION_DISABLED` | high | `ValidateIssuerSigningKey`, `RequireSignedTokens`, `ValidateLifetime`, `RequireExpirationTime` set to `false`; custom `SignatureValidator` | issuer/audience settings (multi-tenant setups) | keep signature + lifetime validation |

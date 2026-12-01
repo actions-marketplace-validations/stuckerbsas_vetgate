@@ -37,6 +37,8 @@ REQ_FIELDS = ("query", "body", "params", "headers", "cookies", "signedCookies", 
               "multiValueQueryStringParameters", "nextUrl")
 CLIENT_SOURCE_RE = re.compile(r"^(?:window\.|document\.|globalThis\.)?location\.(?:search|hash|href|pathname)\b|"
                               r"^document\.(?:URL|documentURI|referrer|cookie)\b|^window\.name\b")
+# Angular ActivatedRoute: this.route.snapshot.queryParams['x'], route.paramMap.get('id'), activatedRoute.fragment
+ANGULAR_ROUTE_RE = re.compile(r"^(?:await)?(?:this\.)?\w*[Rr]oute\.(?:snapshot\.)?(?:queryParams|params|paramMap|queryParamMap|fragment)\b")
 SEARCH_PARAMS_RE = re.compile(r"searchParams\s*\.\s*(?:get|getAll)\s*\(|URLSearchParams\(")
 
 SANITIZERS = {"parseInt", "parseFloat", "Number", "Boolean", "encodeURIComponent", "encodeURI", "escape",
@@ -309,7 +311,7 @@ class TaintAnalyzer:
             if re.match(rf"^(?:await)?{re.escape(a)}\.(?:request\.)?(?:{'|'.join(REQ_FIELDS)})\b", txt) or \
                     re.match(rf"^(?:await)?{re.escape(a)}\.(?:get|header|param|json|formData|text)\(", txt):
                 return f"HTTP request data '{short(node_text(expr, self.src), 60)}'"
-        if SEARCH_PARAMS_RE.search(txt) or CLIENT_SOURCE_RE.match(txt):
+        if SEARCH_PARAMS_RE.search(txt) or CLIENT_SOURCE_RE.match(txt) or ANGULAR_ROUTE_RE.match(txt):
             return f"user-controlled URL data '{short(node_text(expr, self.src), 60)}'"
         return None
 
@@ -384,6 +386,16 @@ class TaintAnalyzer:
                 if pat is not None and pat.type == "identifier" and any(
                         re.match(rf"@(?:{'|'.join(NEST_PARAM_DECORATORS)})\(", d) for d in decos):
                     out[node_text(pat, self.src)] = f"request parameter '{node_text(pat, self.src)}' ({decos[0][:30]})"
+        # Angular: route.queryParams.subscribe(p => ...), route.params.pipe(map(p => ...))
+        if scope.type in {"arrow_function", "function_expression"} and self._is_route_callback(scope):
+            params = self._params(scope)
+            if params:
+                label = "route data (Angular ActivatedRoute)"
+                if params[0].type == "identifier":
+                    out[node_text(params[0], self.src)] = label
+                elif params[0].type == "object_pattern":
+                    for name in self._pattern_names(params[0]):
+                        out[name] = label
         # Handler destructuring the request: ({ query, body }) => ...
         if self._is_handler(scope):
             params = self._params(scope)
@@ -392,6 +404,23 @@ class TaintAnalyzer:
                     if name in REQ_FIELDS:
                         out[name] = f"HTTP request data '{name}'"
         return out
+
+    def _is_route_callback(self, fn) -> bool:
+        """Callback of subscribe / map / switchMap / tap on an ActivatedRoute observable."""
+        arg_list = fn.parent
+        for _ in range(2):  # callback -> map(...) -> pipe(...)
+            if arg_list is None or arg_list.type != "arguments" or arg_list.parent is None                     or arg_list.parent.type != "call_expression":
+                return False
+            call = arg_list.parent
+            recv, name = callee(call, self.src)
+            if recv:
+                if name not in {"subscribe", "pipe"}:
+                    return False
+                return bool(ANGULAR_ROUTE_RE.match(re.sub(r"\s+", "", recv.replace("?.", "."))))
+            if name not in {"map", "switchMap", "mergeMap", "tap", "filter"}:
+                return False
+            arg_list = call.parent
+        return False
 
     def _pattern_names(self, pat) -> list[str]:
         names = []

@@ -1,7 +1,9 @@
 # Node.js / TypeScript and HTML rules
 
 Taint sources: `req/request/ctx` `.query .body .params .headers .cookies ...` in Express / Fastify / Koa handlers,
-Next.js route handlers, NestJS `@Body/@Query/@Param`, and `location.*` / `URLSearchParams` in the browser.
+Next.js route handlers, NestJS `@Body/@Query/@Param`, and `location.*` / `URLSearchParams` in the browser. Angular route data
+counts too: `this.route.snapshot.queryParams/params/paramMap/queryParamMap/fragment` and the parameter of a
+`route.queryParams.subscribe(...)` / `.pipe(map(...))` callback.
 Propagation: locals, destructuring, template strings, string builders, same-file helpers. Guards
 (`isAllowed*`, `validate*`, allowlists, `path.basename`, coercion with `Number/String/parseInt`) stop propagation.
 Same-file helpers also receive taint: a helper's parameter is tainted when a caller in the file passes request data in
@@ -18,7 +20,7 @@ server-generated multer location) is not request data, directly or through a hel
 | PATH_TRAVERSAL | high | request data in `fs.*`, `sendFile`, `path.join` without basename/guard |
 | SSRF | high | request data controls the start (scheme/host) of a fetch/axios/http URL |
 | OPEN_REDIRECT | medium | request data controls the start of a redirect URL |
-| XSS_RAW_HTML | high / low | `res.send` of HTML, `innerHTML`, `document.write`, `dangerouslySetInnerHTML` |
+| XSS_RAW_HTML | high / low | `res.send` of HTML, `innerHTML`, `document.write`, `dangerouslySetInnerHTML`, Angular `DomSanitizer.bypassSecurityTrustHtml/Script/Style/Url/ResourceUrl`. For the bypass calls (same convention as `innerHTML`): high when URL / route / request data reaches the argument, low (review) for any other non-literal value, quiet for literals, literal-only constants and `DOMPurify` / `sanitize` / `escape` calls |
 | PROTOTYPE_POLLUTION | medium | request keys used in `obj[key] = ...` / deep merge |
 | HARDCODED_SECRET | high | provider key formats, PEM keys, DB URIs with a password, secret-looking literals assigned to secret-named keys, `jwt.sign/verify` with a literal key |
 | WEAK_CRYPTO, INSECURE_RANDOM | medium | md5/sha1/des; `Math.random` for tokens/keys |

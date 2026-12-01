@@ -380,6 +380,10 @@ def rule_xss_response(node, ctx: Ctx, out):
                               "Escape it, render with a template engine, or send JSON.")))
 
 
+ANGULAR_BYPASS = {"bypassSecurityTrustHtml", "bypassSecurityTrustScript", "bypassSecurityTrustStyle",
+                  "bypassSecurityTrustUrl", "bypassSecurityTrustResourceUrl"}
+
+
 def rule_dom_xss(node, ctx: Ctx, out):
     """innerHTML / outerHTML / insertAdjacentHTML / document.write / dangerouslySetInnerHTML."""
     value, label = None, None
@@ -403,6 +407,8 @@ def rule_dom_xss(node, ctx: Ctx, out):
             value, label = args[1], name
         elif name in {"write", "writeln"} and recv == "document" and args:
             value, label = args[0], "document.write"
+        elif name in ANGULAR_BYPASS and args:
+            value, label = args[0], name  # Angular DomSanitizer.bypassSecurityTrust*
     elif node.type == "jsx_attribute":
         if node_text(node, ctx.src).startswith("dangerouslySetInnerHTML"):
             m = re.search(r"__html\s*:\s*", node_text(node, ctx.src))
@@ -422,6 +428,19 @@ def rule_dom_xss(node, ctx: Ctx, out):
     origin = ctx.taint.taint_at(node, value)
     if not origin and NUMERIC_VALUE_RE.match(node_text(value, ctx.src).strip()):
         return  # a count / length / index written into the DOM cannot carry markup
+    if label in ANGULAR_BYPASS:
+        # Severity follows the innerHTML convention: high when URL / route / request data reaches the call, low
+        # (review) for any other non-literal value. Literals and literal-only constants returned above.
+        out.append(_f("XSS_RAW_HTML", node, "high" if origin else "low", confidence=1.0 if origin else 0.5,
+                      source=origin or f"value '{short(node_text(value, ctx.src), 50)}'",
+                      guard=f"{label} turns off Angular's built-in sanitizer for this value",
+                      sink=f"Angular DomSanitizer ({label})",
+                      reason=("Route / URL / request data is trusted as markup, script or URL: the attacker's payload runs "
+                              "in the victim's browser. Drop the bypass (bind text) or sanitize with DOMPurify first."
+                              if origin else
+                              "The value is trusted without sanitizing. If it can ever hold user input (API data, route "
+                              "parameters, stored content) this is XSS; sanitize with DOMPurify or avoid the bypass.")))
+        return
     out.append(_f("XSS_RAW_HTML", node, "high" if origin else "low", confidence=1.0 if origin else 0.5,
                   source=origin or f"value '{short(node_text(value, ctx.src), 50)}'",
                   guard=f"{label} bypasses HTML escaping", sink=f"DOM ({label})",
@@ -768,7 +787,7 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "fs": bool(ctx.fs_ns or ctx.fs_fns) or "sendFile" in code or "download(" in code,
         "http": any(k in code for k in ("fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(")),
         "redirect": "redirect" in code or "location" in code,
-        "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(")),
+        "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust")),
         "merge": bool(ctx.lodash_ns or ctx.lodash_fns) or "merge" in code or "extend(" in code,
     }
     for n in iter_nodes(root):

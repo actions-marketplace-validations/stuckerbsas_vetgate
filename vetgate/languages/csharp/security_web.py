@@ -38,6 +38,10 @@ REDIRECT_GUARDS = [re.compile(p) for p in (
     r"\bIs(?:Allowed|Trusted|Safe|Valid|Local)\w*\(", r"UriKind\.Relative", r"\.Host\b",
 )]
 HTML_TYPE_RE = re.compile(r'"\s*text/html', re.IGNORECASE)
+# System.Web writers: Response.Write(x), HttpResponse.Write(x), Response.Output.Write(x), HttpContext.Current.Response.Write(x)
+RESPONSE_WRITE_RE = re.compile(r"(?:^|\.)(?:[Rr]esponse|HttpResponse|httpResponse)(?:\.Output)?$")
+NON_HTML_CT_RE = re.compile(r"ContentType\s*=\s*\"\s*(?:application/(?:json|xml|javascript|octet-stream|pdf)|text/(?:plain|xml|css|csv|javascript)|image/)",
+                            re.IGNORECASE)
 CERT_CALLBACKS = {"ServerCertificateCustomValidationCallback", "ServerCertificateValidationCallback",
                   "RemoteCertificateValidationCallback", "CertificateValidationCallback"}
 JWT_FLAGS_FALSE = {"ValidateIssuerSigningKey", "RequireSignedTokens", "ValidateLifetime", "RequireExpirationTime"}
@@ -50,6 +54,12 @@ RANDOM_BENIGN_RE = re.compile(
     r"stagger|bucket|shard|partition|pick|choose|weight|lorem",
     re.IGNORECASE,
 )
+
+
+def taint_scope_text(node, src: bytes) -> str:
+    scope = enclosing(node, {"method_declaration", "local_function_statement", "lambda_expression",
+                             "constructor_declaration", "accessor_declaration"})
+    return node_text(scope, src) if scope is not None else ""
 
 
 def _taint_ctx(node, ctx):
@@ -202,6 +212,11 @@ def rule_xss_raw_html(node, src: bytes, ctx: dict, out: list):
             expr, label = args[0], "Html.Raw"
         elif name in {"Content", "Text"} and len(args) >= 2 and HTML_TYPE_RE.search(node_text(args[1], src)):
             expr, label = args[0], f"{recv.split('.')[-1] + '.' if recv else ''}{name}(..., \"text/html\")"
+        elif name == "Write" and args and RESPONSE_WRITE_RE.search(recv.replace(" ", "")):
+            # Response.Write(...) is served as text/html unless the method sets another ContentType.
+            sc = taint_scope_text(node, src)
+            if not (NON_HTML_CT_RE.search(sc) and not HTML_TYPE_RE.search(sc)):
+                expr, label = args[0], f"{recv.split('.')[-1] + '.' if recv else ''}Write"
     elif node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")
         tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
@@ -439,7 +454,7 @@ def hints_for(code: str) -> dict:
     return {
         "http": any(k in code for k in ("Http", "WebClient", "WebRequest", "BaseAddress")),
         "redirect": "Redirect" in code,
-        "html": any(k in code for k in ("Html", "MarkupString", "text/html")),
+        "html": any(k in code for k in ("Html", "MarkupString", "text/html", "Response")),
         "xml": any(k in code for k in ("DtdProcessing", "XmlResolver", "ProhibitDtd")),
         "cert": "Certificate" in code,
         "jwt": any(k in code for k in ("TokenValidationParameters", "SignatureValidator", "RequireSignedTokens",
