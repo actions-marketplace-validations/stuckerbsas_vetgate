@@ -24,6 +24,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         if "security" in focuses:
             from .security import analyze_blade
             findings += analyze_blade(source.decode("utf-8", errors="ignore"))
+            from .hardening import analyze_blade as blade_hardening
+            findings += blade_hardening(source.decode("utf-8", errors="ignore"))
         for f in findings:
             f.setdefault("language", NAME)
         return findings, False
@@ -35,7 +37,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         from . import cost, security
         findings += security.analyze(root, source, path)
         findings += cost.analyze(root, source)
-        from . import payments
+        from . import hardening, payments
+        findings += hardening.analyze(root, source, path)
         findings += payments.analyze(root, source, path)
         from ...web import webshell
         findings += webshell(source.decode("utf-8", errors="ignore"), NAME, "php-security")

@@ -29,6 +29,7 @@ server-generated multer location) is not request data, directly or through a hel
 | JWT_VALIDATION_DISABLED | high | `jwt.verify` with `algorithms: ['none']` or `ignoreExpiration: true` |
 | CERT_VALIDATION_DISABLED | high / low | `rejectUnauthorized: false` (low inside a dev / config-flag `if`), `NODE_TLS_REJECT_UNAUTHORIZED = '0'` |
 | INSECURE_COOKIE | medium | `secure: false` / `httpOnly: false` on session / auth cookies |
+| CSRF_MISSING | low | Express file that uses cookie sessions (`session()`, `cookieSession()`, `req.session`) and has a `post/put/patch/delete` route, with no csurf / csrf-csrf / lusca / `csrf` mention, no bearer / JWT use, and no `sameSite: 'strict' / 'lax'` anywhere in the project; one finding per file |
 | EXCEPTION_DETAILS_IN_RESPONSE | medium / low | `err.stack` (medium) or `err.message` (low) sent to the client |
 | PAID_API_UNBOUNDED | medium | paid API (Google Maps/Places/Gemini, OpenAI, Anthropic, ...) in a loop, `.map`, `setInterval` or deps-less `useEffect`, with no rate limit / cache / cap in the file |
 | CLIENT_TRUSTED_PRICE | high / medium / low | checkout / order / payment handler sending `req.body` prices to Stripe (`unit_amount`, `amount`), MercadoPago (`unit_price`, `transaction_amount`), PayPal (`value`) or passing client `line_items` through (high); persisting them with Prisma / Sequelize / Mongoose `create` (medium with a product reference, else low; donation / admin flows low). See [payments.md](payments.md) |

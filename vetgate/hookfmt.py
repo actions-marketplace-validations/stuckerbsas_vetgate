@@ -54,6 +54,7 @@ RULE_FIX_OVERRIDE = {
 }
 RULE_FIX = {
     "CERT_VALIDATION_DISABLED": "keep certificate validation on; trust a specific CA or pin the expected certificate",
+    "CSRF_MISSING": "validate an anti-CSRF token on state-changing requests (ValidateAntiForgeryToken, csrf middleware, @csrf)",
     "DEBUG_CONSOLE_OUTPUT": "use the project logger (levels, redaction) or remove the print",
     "JWT_VALIDATION_DISABLED": "keep signature, signing-key and lifetime validation on",
     "NOSQL_INJ": "build the filter from validated scalar values (cast to string / schema); never pass $where input",

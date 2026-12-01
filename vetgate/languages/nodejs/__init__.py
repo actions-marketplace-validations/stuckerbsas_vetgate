@@ -39,7 +39,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         from . import extra
         from .common import TaintAnalyzer
         findings += extra.analyze_security(root, source, TaintAnalyzer(root, source))
-        from . import payments
+        from . import hardening, payments
+        findings += hardening.analyze(root, source, path)
         findings += payments.analyze(root, source, path)
         from ...web import webshell
         findings += webshell(source.decode("utf-8", errors="ignore"), NAME, "nodejs-security")
