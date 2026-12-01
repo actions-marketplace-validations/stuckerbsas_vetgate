@@ -117,7 +117,106 @@ def rule_csrf(root, src: bytes, code: str, path, out: list):
                    "filter); skip it only for token-authenticated APIs."))
 
 
+# ------------------------------------------------------------------ INSECURE_COOKIE (SameSite, domain, lifetime)
+COOKIE_TYPES = {"CookieOptions", "CookieBuilder", "HttpCookie", "Cookie", "CookieAuthenticationOptions",
+                "SessionOptions", "CookieTempDataProviderOptions", "AntiforgeryOptions"}
+AUTH_CTX_RE = re.compile(r"(?i)auth|session|token|jwt|refresh|identity|login|\bsid\b")
+NOT_AUTH_CTX_RE = re.compile(r"(?i)csrf|xsrf|antiforgery|remember|persist|consent|culture|lang|theme|locale|"
+                             r"tracking|analytics|preference")
+LONG_DAYS = 90
+
+
+def _num(arg_node, src: bytes):
+    if arg_node is None:
+        return None
+    txt = node_text(arg_node, src).replace("_", "").strip()
+    try:
+        return float(txt)
+    except ValueError:
+        return None
+
+
+def _long_duration_days(expr, src: bytes) -> float | None:
+    """Days of `X.AddYears(n)`, `AddMonths(n)`, `AddDays(n)`, `TimeSpan.FromDays(n)`, ... (None if unknown/short)."""
+    for n in iter_nodes(expr):
+        if n.type != "invocation_expression":
+            continue
+        recv, name = invocation_name(n, src)
+        args = call_arguments(n)
+        v = _num(args[0], src) if args else None
+        if v is None:
+            continue
+        days = {"AddYears": v * 365, "AddMonths": v * 30, "AddDays": v, "FromDays": v, "AddHours": v / 24,
+                "FromHours": v / 24}.get(name)
+        if days is not None and name.startswith(("Add", "From")):
+            return days
+    return None
+
+
+def _cookie_scope_context(node, src: bytes) -> tuple[bool, str]:
+    """(is a cookie option assignment, surrounding text used to judge auth / session purpose)."""
+    left = node.child_by_field_name("left")
+    if left is None:
+        return False, ""
+    recv = node_text(left, src)
+    root_name = recv.split(".")[0].strip()
+    holder = enclosing(node, {"object_creation_expression"})
+    htype = holder.child_by_field_name("type") if holder is not None else None
+    htxt = node_text(htype, src).split(".")[-1] if htype is not None else ""
+    scope = enclosing(node, {"lambda_expression", "method_declaration", "local_function_statement",
+                             "constructor_declaration"})
+    scope_txt = node_text(scope, src) if scope is not None else ""
+    is_var = bool(re.search(rf"\b(?:{'|'.join(COOKIE_TYPES)})\s+{re.escape(root_name)}\b", scope_txt)) or \
+        bool(re.search(rf"\b{re.escape(root_name)}\s*=\s*new\s+(?:{'|'.join(COOKIE_TYPES)})\b", scope_txt))
+    if htxt not in COOKIE_TYPES and "cookie" not in recv.lower() and not is_var:
+        return False, ""
+    stmt = enclosing(node, {"expression_statement", "local_declaration_statement"})
+    call = enclosing(node, {"invocation_expression"})
+    ctx = " ".join(filter(None, [enclosing_member_name(node, src), node_text(stmt, src) if stmt is not None else "",
+                                 node_text(call, src) if call is not None else "", scope_txt]))
+    return True, ctx
+
+
+def rule_cookie_attrs(node, src: bytes, out: list):
+    if node.type != "assignment_expression":
+        return
+    left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+    if left is None or right is None:
+        return
+    lname = node_text(left, src).split(".")[-1].strip()
+    if lname not in {"SameSite", "Domain", "Expires", "MaxAge", "ExpireTimeSpan"}:
+        return
+    ok, ctx = _cookie_scope_context(node, src)
+    if not ok or not AUTH_CTX_RE.search(ctx) or NOT_AUTH_CTX_RE.search(ctx):
+        return
+    rtxt = node_text(right, src).replace(" ", "")
+    if lname == "SameSite" and rtxt.endswith("SameSiteMode.None"):
+        out.append(_f("INSECURE_COOKIE", node, "low", source="cookie SameSite = None",
+                      guard="auth/session cookie sent on every cross-site request",
+                      sink="browser cookie",
+                      reason="SameSite=None removes the browser's CSRF mitigation for this cookie; use Lax or Strict "
+                             "unless a cross-site embed really needs it (then keep Secure and an antiforgery token)."))
+    elif lname == "Domain" and re.fullmatch(r'"\.[^"]+"', rtxt):
+        out.append(_f("INSECURE_COOKIE", node, "low", source=f"cookie Domain = {rtxt}",
+                      guard="auth/session cookie shared with every subdomain",
+                      sink="browser cookie",
+                      reason="A leading-dot domain sends the cookie to all subdomains; one vulnerable or "
+                             "attacker-controlled subdomain can read or overwrite the session."))
+    elif lname in {"Expires", "MaxAge", "ExpireTimeSpan"}:
+        days = _long_duration_days(right, src)
+        if days is not None and days >= LONG_DAYS:
+            out.append(_f("INSECURE_COOKIE", node, "low", source=f"auth/session cookie {lname} of ~{int(days)} days",
+                          guard="long-lived session cookie",
+                          sink="browser cookie",
+                          reason="A stolen persistent session cookie works for months; keep session lifetimes short "
+                                 "and use a separate, revocable remember-me token."))
+
+
 def analyze(root, src: bytes, code: str, path) -> list[dict]:
     out: list[dict] = []
     rule_csrf(root, src, code, path, out)
+    if "Cookie" in code:
+        for n in iter_nodes(root):
+            if n.type == "assignment_expression":
+                rule_cookie_attrs(n, src, out)
     return out

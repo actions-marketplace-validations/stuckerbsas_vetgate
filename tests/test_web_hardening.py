@@ -168,3 +168,113 @@ def test_blade_form_csrf(tmp_path, html, expected):
     assert len([f for f in findings if f["rule"] == "CSRF_MISSING"]) == expected
 
 
+# ------------------------------------------------------------------ INSECURE_COOKIE attributes
+def cs_cookie(tmp_path, body: str):
+    code = ("using System; using Microsoft.AspNetCore.Http;\nclass C { void M(HttpResponse r) {\n" + body + "\n} }\n")
+    return run(csharp, tmp_path, "C.cs", code, {"INSECURE_COOKIE"})
+
+
+@pytest.mark.parametrize("body", [
+    'var o = new CookieOptions { SameSite = SameSiteMode.None }; r.Cookies.Append("auth_token", "x", o);',
+    'var o = new CookieOptions(); o.Domain = ".example.com"; r.Cookies.Append("session_id", "x", o);',
+    'var o = new CookieOptions(); o.Expires = DateTime.UtcNow.AddYears(2); r.Cookies.Append("session_id", "x", o);',
+    'var o = new CookieOptions(); o.MaxAge = TimeSpan.FromDays(365); r.Cookies.Append("auth", "x", o);',
+])
+def test_cs_cookie_attrs_flagged(tmp_path, body):
+    f = cs_cookie(tmp_path, body)
+    assert len(f) == 1 and f[0]["severity"] == "low"
+
+
+@pytest.mark.parametrize("body", [
+    'var o = new CookieOptions { SameSite = SameSiteMode.Lax }; r.Cookies.Append("auth_token", "x", o);',
+    'var o = new CookieOptions { SameSite = SameSiteMode.None }; r.Cookies.Append("widget_theme", "x", o);',
+    'var o = new CookieOptions(); o.Domain = "app.example.com"; r.Cookies.Append("session_id", "x", o);',
+    'var o = new CookieOptions(); o.Expires = DateTime.UtcNow.AddYears(1); r.Cookies.Append("remember_me", "x", o);',
+    'var o = new CookieOptions(); o.Expires = DateTime.UtcNow.AddDays(7); r.Cookies.Append("session_id", "x", o);',
+    'var o = new CookieOptions(); o.Expires = DateTime.UtcNow.AddYears(1); r.Cookies.Append("culture", "es", o);',
+    'var o = new CookieOptions(); o.MaxAge = TimeSpan.FromDays(365); r.Cookies.Append("csrf_token", "x", o);',
+])
+def test_cs_cookie_attrs_quiet(tmp_path, body):
+    assert cs_cookie(tmp_path, body) == []
+
+
+@pytest.mark.parametrize("opts", ["sameSite: 'none'", "domain: '.example.com'", "maxAge: 1000 * 60 * 60 * 24 * 90",
+                                  "maxAge: 31536000000"])
+def test_js_session_cookie_attrs_flagged(tmp_path, opts):
+    code = f"const session = require('express-session'); app.use(session({{ secret: 's', cookie: {{ {opts} }} }}));\n"
+    f = js(tmp_path, code, "INSECURE_COOKIE")
+    assert len(f) == 1 and f[0]["severity"] == "low"
+
+
+@pytest.mark.parametrize("opts", ["sameSite: 'lax'", "sameSite: 'strict'", "domain: 'app.example.com'",
+                                  "maxAge: 1000 * 60 * 60 * 24", "maxAge: 1000 * 60 * 60 * 24 * 30", "maxAge: ttl"])
+def test_js_session_cookie_attrs_quiet(tmp_path, opts):
+    code = f"const session = require('express-session'); app.use(session({{ secret: 's', cookie: {{ {opts} }} }}));\n"
+    assert js(tmp_path, code, "INSECURE_COOKIE") == []
+
+
+def test_js_res_cookie_attrs(tmp_path):
+    bad = js(tmp_path, "app.get('/', (req, res) => { res.cookie('session_id', 'x', { sameSite: 'none', secure: true }); });",
+             "INSECURE_COOKIE")
+    ok1 = js(tmp_path, "app.get('/', (req, res) => { res.cookie('theme', 'x', { sameSite: 'none', secure: true }); });",
+             "INSECURE_COOKIE")
+    ok2 = js(tmp_path, "obj.cookie('session_id', 'x', { sameSite: 'none' });", "INSECURE_COOKIE")
+    assert len(bad) == 1 and ok1 == [] and ok2 == []
+
+
+def test_php_cookie_ini_and_options(tmp_path):
+    cases = {
+        "ini_set('session.cookie_secure', '0');": ("medium", 1),
+        "ini_set('session.cookie_httponly', 0);": ("medium", 1),
+        "ini_set('session.cookie_samesite', 'None');": ("low", 1),
+        "ini_set('session.cookie_domain', '.example.com');": ("low", 1),
+        "ini_set('session.cookie_secure', '1');": (None, 0),
+        "ini_set('session.cookie_samesite', 'Lax');": (None, 0),
+        "ini_set('display_errors', '0');": (None, 0),
+        "setcookie('sid', $v, ['samesite' => 'None', 'secure' => true, 'httponly' => true]);": ("low", 1),
+        "setcookie('sid', $v, ['samesite' => 'Strict', 'secure' => true, 'httponly' => true]);": (None, 0),
+        "$cors = ['samesite' => 'None'];": (None, 0),
+    }
+    for code, (sev, n) in cases.items():
+        f = phpf(tmp_path, code, "INSECURE_COOKIE")
+        assert len(f) == n, code
+        if n:
+            assert f[0]["severity"] == sev, code
+
+
+def test_php_laravel_session_config(tmp_path):
+    base = ("<?php\nreturn [ 'driver' => 'file', 'cookie' => 'laravel_session', 'expire_on_close' => false,\n %s ];\n")
+    for entry, n in [("'lifetime' => 525600, 'same_site' => 'lax',", 1), ("'lifetime' => 120, 'same_site' => 'none',", 1),
+                     ("'lifetime' => 120, 'same_site' => 'lax', 'domain' => '.example.com',", 1),
+                     ("'lifetime' => 120, 'same_site' => 'lax', 'domain' => null,", 0),
+                     ("'lifetime' => env('SESSION_LIFETIME', 120), 'same_site' => 'lax',", 0)]:
+        (tmp_path / ".git").mkdir(exist_ok=True)
+        p = tmp_path / "x.php"
+        p.write_text(base % entry)
+        findings, _ = php.analyze(p, p.read_bytes(), ["security"], {})
+        assert len([f for f in findings if f["rule"] == "INSECURE_COOKIE"]) == n, entry
+    # a non-session array with the same keys does not count
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    p = tmp_path / "y.php"
+    p.write_text("<?php\n$x = ['lifetime' => 525600, 'same_site' => 'none'];\n")
+    findings, _ = php.analyze(p, p.read_bytes(), ["security"], {})
+    assert [f for f in findings if f["rule"] == "INSECURE_COOKIE"] == []
+
+
+# ------------------------------------------------------------------ web.config
+def test_web_config_flags(tmp_path):
+    from vetgate.languages import config
+    text = ('<configuration><system.web><httpCookies requireSSL="false" httpOnlyCookies="false" />\n'
+            '<forms loginUrl="~/L" requireSSL="false" /></system.web></configuration>\n')
+    expect = {"web.config": "low", "web.Release.config": "medium", "web.Production.config": "medium",
+              "web.Debug.config": None, "web.Development.config": None}
+    for name, sev in expect.items():
+        f, _ = config.analyze(tmp_path / name, text.encode(), ["security"], {})
+        got = {x["severity"] for x in f if x["rule"] == "INSECURE_COOKIE"}
+        assert got == ({sev} if sev else set()), name
+    ok, _ = config.analyze(tmp_path / "web.config", b'<httpCookies requireSSL="true" httpOnlyCookies="true" />', ["security"], {})
+    assert [x for x in ok if x["rule"] == "INSECURE_COOKIE"] == []
+    hdr, _ = config.analyze(tmp_path / "web.config", b'<add name="X-Frame-Options" value="ALLOWALL" />', ["security"], {})
+    assert [x["rule"] for x in hdr] == ["SECURITY_HEADER_DISABLED"]
+    other, _ = config.analyze(tmp_path / "app.config", text.encode(), ["security"], {})
+    assert [x for x in other if x["rule"] == "INSECURE_COOKIE"] == []

@@ -321,6 +321,9 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     findings = [_finding(i, secret, key, "low" if ignored else sev, ignored, kind == "docker")
                 for i, secret, key, sev in hits]
     bare = path.name.replace("_fixture", "")
+    from . import webconfig
+    if webconfig.is_web_config(path.name):
+        findings += webconfig.analyze(path.name, text)
     if kind == "docker" or (kind == "yaml" and (COMPOSE_RE.match(bare) or "compose" in bare.lower())):
         from .docker import analyze_compose, analyze_dockerfile
         findings += analyze_dockerfile(text) if kind == "docker" else analyze_compose(text)

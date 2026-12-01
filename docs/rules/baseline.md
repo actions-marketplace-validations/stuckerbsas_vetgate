@@ -21,7 +21,7 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] CERT_VALIDATION_DISABLED — TLS verification turned off
 - [ ] JWT_VALIDATION_DISABLED — `none` alg / signature not checked
 - [ ] CORS_PERMISSIVE — `*` or reflected origin with credentials
-- [ ] INSECURE_COOKIE â€” secure/httponly false (medium) or missing (low)
+- [ ] INSECURE_COOKIE — secure/httponly false (medium) or missing (low); SameSite=None, leading-dot domain, long-lived session cookie (low)
 - [ ] CSRF_MISSING — state-changing action / route / form with no CSRF token and no project-wide protection (low; medium for `'*'` exclusions and for an action next to validated siblings)
 - [ ] LOG_SENSITIVE_DATA — passwords/tokens written to logs
 - [ ] EXCEPTION_DETAILS_IN_RESPONSE — stack traces returned to client

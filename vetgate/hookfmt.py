@@ -55,6 +55,8 @@ RULE_FIX_OVERRIDE = {
 RULE_FIX = {
     "CERT_VALIDATION_DISABLED": "keep certificate validation on; trust a specific CA or pin the expected certificate",
     "CSRF_MISSING": "validate an anti-CSRF token on state-changing requests (ValidateAntiForgeryToken, csrf middleware, @csrf)",
+    "SECURITY_HEADER_MISSING": "send X-Frame-Options / CSP frame-ancestors and HSTS (UseHsts, helmet), or set them in the proxy",
+    "SECURITY_HEADER_DISABLED": "keep the security header on; allow framing only for listed origins via CSP frame-ancestors",
     "DEBUG_CONSOLE_OUTPUT": "use the project logger (levels, redaction) or remove the print",
     "JWT_VALIDATION_DISABLED": "keep signature, signing-key and lifetime validation on",
     "NOSQL_INJ": "build the filter from validated scalar values (cast to string / schema); never pass $where input",

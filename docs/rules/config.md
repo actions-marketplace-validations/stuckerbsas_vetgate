@@ -59,6 +59,15 @@ patterns, `**`, and no re-include inside an ignored folder).
 Suppress with a comment in the file itself, e.g. `# vetgate-ignore: ENV_FILE_NOT_GITIGNORED` on line 1 of a
 committed `.env.production` that only holds public defaults (the Vite / Next.js convention), or in `.gitignore`.
 
+## web.config hardening
+
+`web*.config` (`vetgate/languages/config/webconfig.py`, line-based):
+
+| Rule | Sev | Flags | Does not flag |
+|---|---|---|---|
+| `INSECURE_COOKIE` | low / medium | `<httpCookies requireSSL="false">`, `<forms requireSSL="false">`, `httpOnlyCookies="false"`. Low in the base `web.config`, medium in `web.Release` / `Production` / `Staging` / `Live` transforms | `web.Debug` / `Development` / `Local` transforms, `"true"` values, commented lines |
+| `SECURITY_HEADER_DISABLED` | low | `<add name="X-Frame-Options" value="ALLOWALL">` (or `ALLOW-FROM *`) in `customHeaders` | `DENY` / `SAMEORIGIN` |
+
 ## Known limits
 
 - Line-based: a value split across lines (YAML block scalars, multi-line JSON strings) is not read, except PEM keys.

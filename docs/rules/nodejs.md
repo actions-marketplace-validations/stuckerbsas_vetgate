@@ -28,7 +28,7 @@ server-generated multer location) is not request data, directly or through a hel
 | CORS_PERMISSIVE | high | `cors({ origin: true / '*' / reflect-all, credentials: true })` |
 | JWT_VALIDATION_DISABLED | high | `jwt.verify` with `algorithms: ['none']` or `ignoreExpiration: true` |
 | CERT_VALIDATION_DISABLED | high / low | `rejectUnauthorized: false` (low inside a dev / config-flag `if`), `NODE_TLS_REJECT_UNAUTHORIZED = '0'` |
-| INSECURE_COOKIE | medium | `secure: false` / `httpOnly: false` on session / auth cookies |
+| INSECURE_COOKIE | medium / low | `secure: false` / `httpOnly: false` on session / auth cookies (medium). Low, inside `session()` / `cookieSession()` or `res.cookie('<auth-like name>', ...)`: `sameSite: 'none'`, `domain: '.example.com'`, `maxAge` over 30 days |
 | CSRF_MISSING | low | Express file that uses cookie sessions (`session()`, `cookieSession()`, `req.session`) and has a `post/put/patch/delete` route, with no csurf / csrf-csrf / lusca / `csrf` mention, no bearer / JWT use, and no `sameSite: 'strict' / 'lax'` anywhere in the project; one finding per file |
 | EXCEPTION_DETAILS_IN_RESPONSE | medium / low | `err.stack` (medium) or `err.message` (low) sent to the client |
 | PAID_API_UNBOUNDED | medium | paid API (Google Maps/Places/Gemini, OpenAI, Anthropic, ...) in a loop, `.map`, `setInterval` or deps-less `useEffect`, with no rate limit / cache / cap in the file |
