@@ -549,3 +549,32 @@ def test_build_copy_in_nested_repo_is_scanned(monkeypatch, capsys, tmp_path):
     (inner / "bin_old" / "a.php").write_text(VULN_PHP, encoding="utf-8")
     report, _ = _scan_json(monkeypatch, capsys, outer)
     assert _files(report) == {"bin_old"} and report["skipped_dirs"] == []  # git not consulted there: scanned
+
+
+# ------------------------------------------------------------------ unreadable files do not abort the scan
+
+def test_unreadable_file_is_skipped_and_reported(monkeypatch, capsys, tmp_path):
+    for d in ("good", "locked"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "a.php").write_text(VULN_PHP, encoding="utf-8")
+    locked = tmp_path / "locked" / "a.php"
+    real = Path.read_bytes
+
+    def fake(self):
+        if self == locked:
+            raise OSError(22, "Invalid argument", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fake)
+    report, _ = _scan_json(monkeypatch, capsys, tmp_path)
+    assert _files(report) == {"good"}
+    assert [Path(u["file"]).parent.name for u in report["unreadable_files"]] == ["locked"]
+    assert "Invalid argument" in report["unreadable_files"][0]["error"]
+    cli.main([str(tmp_path), "--no-config", "--no-baseline", "--format", "compact", "--lang", "php"])
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "unreadable file" in ln]
+    assert len(lines) == 1 and "skipped 1" in lines[0]
+    # exit code reflects only the findings of the readable file
+    assert cli.main([str(tmp_path), "--no-config", "--no-baseline", "--format", "json", "--lang", "php"]) == 1
+    (tmp_path / "good" / "a.php").write_text("<?php echo 1;\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main([str(tmp_path), "--no-config", "--no-baseline", "--format", "json", "--lang", "php"]) == 0

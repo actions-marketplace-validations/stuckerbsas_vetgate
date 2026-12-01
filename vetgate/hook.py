@@ -111,7 +111,10 @@ def run() -> int:
     cfg = discover(path)
     if is_excluded(path, cfg):
         return 0
-    findings = scan(path, cfg)
+    try:
+        findings = scan(path, cfg)
+    except OSError:
+        return 0  # unreadable file (antivirus, lock, permissions): nothing to judge, never break the edit
     if path.suffix.lower() == ".sql" and "Migrations" in path.parts:
         # EF / framework migration folders: only the data-loss check here; the schema rules (RLS, keys) judge the
         # model across files and run in full scans, not on one generated migration being edited

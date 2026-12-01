@@ -142,6 +142,15 @@ def _skipped_note(dirs: list[str], limit: int = 5) -> str:
     return f"-- skipped {len(dirs)} worktree / build-copy dir(s): {shown} (see skipped_dirs in --format json)"
 
 
+def _read_error(e: OSError) -> str:
+    return f"{type(e).__name__}: {e.strerror or e}" + (f" (errno {e.errno})" if e.errno is not None else "")
+
+
+def _unreadable_note(items: list[dict], limit: int = 5) -> str:
+    shown = ", ".join(i["file"] for i in items[:limit]) + (f" +{len(items) - limit} more" if len(items) > limit else "")
+    return f"-- skipped {len(items)} unreadable file(s): {shown} (see unreadable_files in --format json)"
+
+
 def run(args) -> tuple[dict, int]:
     from .config import apply_severity, is_excluded
     cfg = load_config(args)
@@ -178,7 +187,7 @@ def run(args) -> tuple[dict, int]:
         dbp = languages.get("db")
         options["db_files"] = [f for f in candidates if f.suffix.lower() == ".sql" and not is_excluded(f, cfg)
                                and (args.include_tests or not dbp.is_test_file(f))]
-    results, skipped, repo_files = [], {}, []
+    results, skipped, repo_files, unreadable = [], {}, [], []
     for f in (sorted(set(candidates)) if focuses != ["deps"] else []):  # deps-only: no code analysis
         lang = languages.for_path(f, langs)
         if lang is None:
@@ -191,7 +200,11 @@ def run(args) -> tuple[dict, int]:
         for x in focuses:
             if x not in lang.FOCUSES and x != "deps":
                 skipped.setdefault(lang.NAME, set()).add(x)
-        source = f.read_bytes()
+        try:
+            source = f.read_bytes()
+        except OSError as e:  # blocked by antivirus, locked, permission denied, cloud placeholder: skip, keep scanning
+            unreadable.append({"file": str(f), "error": _read_error(e)})
+            continue
         findings, syntax_errors = lang.analyze(f, source, active, options)
         findings = core.apply_path_context(f, findings, targets[0] if targets and targets[0].is_dir() else None)
         for fd in findings:
@@ -206,9 +219,10 @@ def run(args) -> tuple[dict, int]:
     if "quality" in focuses and explicit is None and repo_files:
         from .repo import analyze as repo_analyze
         by_file = {r["file"]: r for r in results}
+        sources = {str(f): src for f, _, src in repo_files}
         for fpath, fd in repo_analyze(repo_files, cfg.get("thresholds", {}).get("grab_bag_max")):
             apply_severity([fd], cfg)
-            kept = finalize(Path(fpath), [fd], min_sev, Path(fpath).read_bytes(), set(args.disable))
+            kept = finalize(Path(fpath), [fd], min_sev, sources.get(fpath), set(args.disable))
             if kept and fpath in by_file:
                 by_file[fpath]["findings"].extend(kept)
 
@@ -234,6 +248,7 @@ def run(args) -> tuple[dict, int]:
         "unsupported_focus": {k: sorted(v) for k, v in skipped.items()},
         "results": [r for r in results if r["findings"]],
         "skipped_dirs": sorted(_display_dir(d) for d in core.SKIPPED_DIRS),
+        "unreadable_files": unreadable,
         **base_info,
         **deps_info,
     }
@@ -259,6 +274,8 @@ def main(argv=None) -> int:
             print(f"-- {note}", file=sys.stderr)
     if args.format in ("text", "compact") and report.get("skipped_dirs"):
         print(_skipped_note(report["skipped_dirs"]), file=sys.stderr)
+    if args.format in ("text", "compact") and report.get("unreadable_files"):
+        print(_unreadable_note(report["unreadable_files"]), file=sys.stderr)
     if args.format == "text":
         print(render_text(report["results"]))
         print(f"-- {report['scanned_files']} file(s), {report['total_findings']} finding(s), "

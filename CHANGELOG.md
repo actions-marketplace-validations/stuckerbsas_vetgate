@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+Robustness:
+- A file that cannot be read (antivirus block, lock, permission denied, cloud placeholder: `OSError`) no longer aborts the scan. It is skipped and reported: one `-- skipped N unreadable file(s)` line in text/compact output and `unreadable_files` (`file`, `error`) in `--format json`. Exit codes are unchanged. The hook also lets an unreadable edited file through.
 Findings log (training-data quality):
 - Cases are matched by (repo id, repo-relative path, rule, line hash) instead of the absolute path, so temporary worktrees and the main checkout share one case; old records still load and are migrated by `vetgate feedback`.
 - `fixed` now requires the flagged line to be edited or removed in the checkout it was logged from; a finding that vanished with the line unchanged is `rule_changed` (kept out of the dataset). Old "fixed" labels without that evidence load as `unverified` and are re-checked.
