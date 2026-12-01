@@ -13,10 +13,12 @@ BROAD_CATCH_SILENT_RETURN  medium  catch-all in an auth / token / permission fun
                                    the error is swallowed and the caller cannot tell failure from "no data"
 NOT_IMPLEMENTED_STUB       low     NotImplementedException / throw new Error("not implemented") / an empty function
                                    whose only content is a TODO comment
-GATE_BYPASS                low     the code silences a check: bare @ts-ignore / @ts-nocheck (one with a reason after it,
-                                   `@ts-ignore -- legacy typings`, is accepted), bare eslint-disable,
-                                   bare #pragma warning disable, phpstan / psalm / phpcs blanket ignores, NOSONAR,
-                                   nosemgrep, any vetgate-ignore, git `--no-verify` / HUSKY=0 in code
+GATE_BYPASS                low     the code silences a check: bare @ts-ignore / @ts-nocheck (a reason after it or
+                                   an explaining comment next to it is accepted), block / file wide eslint-disable,
+                                   bare #pragma warning disable, psalm / phpcs blanket ignores, nosemgrep, any
+                                   vetgate-ignore, git `--no-verify` / HUSKY=0 in code. One-line silences with no rule
+                                   named (eslint-disable-line, bare phpstan-ignore-line, NOSONAR) are reported by the
+                                   hook only (options["scope"] == "diff"); vendored / generated files are skipped
 TEST_WEAKENED              low     (test files) skipped / focused tests, always-true assertions, empty test bodies
 
 GATE_BYPASS and TEST_WEAKENED carry `escalate: True`: the post-edit hook shows them once, with cause and fix, when
