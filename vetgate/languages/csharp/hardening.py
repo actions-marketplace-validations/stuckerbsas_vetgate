@@ -212,11 +212,111 @@ def rule_cookie_attrs(node, src: bytes, out: list):
                                  "and use a separate, revocable remember-me token."))
 
 
+# ------------------------------------------------------------------ SECURITY_HEADER_MISSING / SECURITY_HEADER_DISABLED
+PIPELINE_RE = re.compile(r"\bWebApplication\s*\.\s*CreateBuilder\b|\bIApplicationBuilder\b|\bUseRouting\s*\(|"
+                         r"\bUseEndpoints\s*\(|\bMapControllers\s*\(|\bMapRazorPages\s*\(")
+PAGES_RE = re.compile(r"\bAddControllersWithViews\s*\(|\bAddRazorPages\s*\(|\bMapRazorPages\s*\(|"
+                      r"\bMapDefaultControllerRoute\s*\(|\bMapControllerRoute\s*\(|\bAddServerSideBlazor\s*\(|"
+                      r"\bMapBlazorHub\s*\(|\bAddRazorComponents\s*\(")
+XFO_MENTION_RE = re.compile(r"(?i)x-frame-options|frame-ancestors|\bUseXfo\b|nwebsec|XFrameOptions|"
+                            r"Content-Security-Policy|\bUseCsp\b")
+HSTS_MENTION_RE = re.compile(r"(?i)strict-transport-security|\bUseHsts\b|\bAddHsts\b|\bhsts\b|nwebsec|"
+                             r"HttpStrictTransportSecurity")
+HEADER_ADD_NAMES = {"Add", "Append", "AddHeader", "AppendHeader", "SetHeader", "TryAdd", "Set"}
+FRAME_HEADER_RE = re.compile(r"(?i)^x-frame-options$")
+HSTS_HEADER_RE = re.compile(r"(?i)^strict-transport-security$")
+
+
+def _lit(node, src: bytes):
+    if node is None or node.type not in {"string_literal", "verbatim_string_literal"}:
+        return None
+    return node_text(node, src).lstrip("@").strip('"')
+
+
+def _first_call(root, src: bytes, names: set[str]):
+    for n in iter_nodes(root):
+        if n.type == "invocation_expression" and invocation_name(n, src)[1] in names:
+            return n
+    return None
+
+
+def rule_headers_missing(root, src: bytes, code: str, path, out: list):
+    if not PIPELINE_RE.search(code):
+        return
+    plain = re.sub(r"//[^\n]*|/\*.*?\*/", "", code, flags=re.S)
+    if not re.search(r"\bapp\s*\.\s*Use|\bUseRouting\b|\bUseEndpoints\b|\bMap\w+\s*\(", plain):
+        return
+    from ...projectfacts import has_fact
+    if PAGES_RE.search(plain) and not XFO_MENTION_RE.search(plain) and not has_fact(path, "headers_xfo"):
+        anchor = _first_call(root, src, {"UseRouting", "UseEndpoints", "MapRazorPages", "MapControllerRoute",
+                                         "MapDefaultControllerRoute", "UseStaticFiles", "Run"}) or root
+        out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="X-Frame-Options / frame-ancestors never set",
+                      guard="no X-Frame-Options header or CSP frame-ancestors anywhere in the project",
+                      sink="pages rendered by this app",
+                      reason="Without a framing policy any site can embed the pages in an iframe and trick users into "
+                             "clicking (clickjacking). Add an X-Frame-Options: DENY|SAMEORIGIN header or a CSP "
+                             "frame-ancestors directive."))
+    if re.search(r"\bUseHttpsRedirection\s*\(", plain) and not HSTS_MENTION_RE.search(plain) \
+            and not has_fact(path, "headers_hsts"):
+        anchor = _first_call(root, src, {"UseHttpsRedirection"}) or root
+        out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="HTTPS redirect without Strict-Transport-Security",
+                      guard="no UseHsts() or Strict-Transport-Security header anywhere in the project",
+                      sink="first plain-HTTP request of every browser",
+                      reason="A redirect alone leaves the first request open to SSL stripping; HSTS makes browsers "
+                             "go straight to HTTPS. Call app.UseHsts() outside development."))
+
+
+def rule_headers_disabled(node, src: bytes, out: list):
+    t = node.type
+    if t == "assignment_expression":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if left is None or right is None:
+            return
+        ltxt = node_text(left, src)
+        if ltxt.split(".")[-1] == "SuppressXFrameOptionsHeader" and node_text(right, src).strip() == "true":
+            out.append(_f("SECURITY_HEADER_DISABLED", node, "low", source="SuppressXFrameOptionsHeader = true",
+                          guard="antiforgery no longer adds X-Frame-Options", sink="pages with forms",
+                          reason="Antiforgery sets X-Frame-Options: SAMEORIGIN for you; suppressing it is safe only "
+                                 "when a CSP frame-ancestors or another header middleware sets a policy."))
+        elif left.type == "element_access_expression" and re.search(r'(?i)\[\s*"x-frame-options"\s*\]', ltxt):
+            _xfo_value(node, _lit(right, src), out)
+    elif t == "invocation_expression":
+        recv, name = invocation_name(node, src)
+        args = call_arguments(node)
+        if name in HEADER_ADD_NAMES and len(args) >= 2 and FRAME_HEADER_RE.match(_lit(args[0], src) or ""):
+            _xfo_value(node, _lit(args[1], src), out)
+        elif name in {"Remove", "RemoveHeader"} and args and recv.lower().endswith(("headers", "response")):
+            h = _lit(args[0], src) or ""
+            if FRAME_HEADER_RE.match(h) or HSTS_HEADER_RE.match(h):
+                out.append(_f("SECURITY_HEADER_DISABLED", node, "low", source=f"Headers.Remove(\"{h}\")",
+                              guard="security header stripped from the response", sink="HTTP response",
+                              reason="Removing the header turns off a browser protection (clickjacking / HTTPS "
+                                     "enforcement) for every response that passes here."))
+
+
+def _xfo_value(node, value, out: list):
+    v = (value or "").strip().lower()
+    if v == "allowall" or re.fullmatch(r"allow-from\s+\*", v):
+        out.append(_f("SECURITY_HEADER_DISABLED", node, "low", source=f"X-Frame-Options: {value}",
+                      guard="framing allowed from any origin (ALLOWALL is not a valid value, browsers ignore it)",
+                      sink="HTTP response",
+                      reason="The page can be framed by any site. If embedding is intended, list the origins in a CSP "
+                             "frame-ancestors directive instead."))
+
+
 def analyze(root, src: bytes, code: str, path) -> list[dict]:
     out: list[dict] = []
     rule_csrf(root, src, code, path, out)
-    if "Cookie" in code:
-        for n in iter_nodes(root):
-            if n.type == "assignment_expression":
-                rule_cookie_attrs(n, src, out)
+    rule_headers_missing(root, src, code, path, out)
+    cookie = "Cookie" in code
+    headers = any(k in code for k in ("X-Frame-Options", "Strict-Transport-Security", "x-frame-options",
+                                      "SuppressXFrameOptionsHeader"))
+    if not (cookie or headers):
+        return out
+    for n in iter_nodes(root):
+        t = n.type
+        if cookie and t == "assignment_expression":
+            rule_cookie_attrs(n, src, out)
+        if headers and t in {"assignment_expression", "invocation_expression"}:
+            rule_headers_disabled(n, src, out)
     return out

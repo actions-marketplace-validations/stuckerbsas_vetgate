@@ -153,12 +153,100 @@ def rule_cookie_attrs(node, src: bytes, out: list):
                                  "and use a separate, revocable remember-me token."))
 
 
+# ------------------------------------------------------------------ SECURITY_HEADER_MISSING / SECURITY_HEADER_DISABLED
+HELMET_OFF = {"frameguard": "clickjacking protection (X-Frame-Options)", "hsts": "HTTPS enforcement (HSTS)",
+              "noSniff": "MIME sniffing protection"}  # contentSecurityPolicy: false is usually a custom CSP elsewhere
+DEV_GUARD_RE = re.compile(r"(?i)NODE_ENV|isDev|development|isProd|isProduction|process\.env|config\.")
+HTML_EVIDENCE_RE = re.compile(r"\bres\.(?:render|sendFile)\s*\(|\bexpress\.static\s*\(|['\"]view engine['\"]|"
+                              r"\.useStaticAssets\s*\(|\.setViewEngine\s*\(|\.engine\s*\(")
+XFO_RE = re.compile(r"(?i)x-frame-options|frame-ancestors|frameguard|helmet|lusca|xframe")
+HSTS_RE = re.compile(r"(?i)strict-transport-security|\bhsts\b|helmet|lusca")
+
+
+def _first(root, src, pred):
+    for n in iter_nodes(root):
+        if pred(n):
+            return n
+    return None
+
+
+def rule_headers_missing(root, src: bytes, code: str, path, out: list):
+    plain = _strip_comments(code)
+    from ...projectfacts import has_fact
+    is_express = bool(re.search(r"\bexpress\s*\(\s*\)|NestFactory\s*\.\s*create\s*\(", plain))
+    if is_express and HTML_EVIDENCE_RE.search(plain) and not XFO_RE.search(plain) and \
+            not has_fact(path, "headers_xfo"):
+        anchor = _first(root, src, lambda n: n.type == "call_expression" and
+                        re.fullmatch(r"express|NestFactory\.create", node_text(n.child_by_field_name("function"), src) or "")) or root
+        out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="X-Frame-Options / frame-ancestors never set",
+                      guard="no helmet, frameguard or X-Frame-Options header anywhere in the project",
+                      sink="pages served by this app",
+                      reason="Without a framing policy any site can embed the pages in an iframe and trick users into "
+                             "clicking (clickjacking). Use helmet() or set X-Frame-Options / CSP frame-ancestors."))
+    if re.search(r"\bhttps\s*\.\s*createServer\s*\(", plain) and not HSTS_RE.search(plain) and \
+            not has_fact(path, "headers_hsts"):
+        anchor = _first(root, src, lambda n: n.type == "call_expression" and
+                        re.search(r"https\.createServer$", node_text(n.child_by_field_name("function"), src) or "")) or root
+        out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="HTTPS server without Strict-Transport-Security",
+                      guard="no helmet.hsts() or Strict-Transport-Security header anywhere in the project",
+                      sink="first plain-HTTP request of every browser",
+                      reason="An app that terminates TLS itself should tell browsers to stay on HTTPS (HSTS), or "
+                             "SSL stripping works on the first visit. Use helmet() or set the header."))
+
+
+def rule_headers_disabled(node, src: bytes, out: list):
+    if node.type == "pair":
+        key = node_text(node.child_by_field_name("key"), src).strip("'\"")
+        val = node.child_by_field_name("value")
+        if val is None:
+            return
+        parent_call = node.parent.parent if node.parent is not None and node.parent.parent is not None else None
+        if key in HELMET_OFF and node_text(val, src).strip() == "false" and parent_call is not None and \
+                parent_call.type == "arguments" and parent_call.parent is not None and \
+                parent_call.parent.type == "call_expression":
+            recv, name = callee(parent_call.parent, src)
+            if (name == "helmet" and not recv) or (recv == "helmet" and name == "helmet"):
+                cond = node.parent
+                while cond is not None and cond.type not in {"ternary_expression", "if_statement", "program"}:
+                    cond = cond.parent
+                if cond is not None and cond.type != "program" and DEV_GUARD_RE.search(node_text(cond, src)[:200]):
+                    return
+                out.append(_f("SECURITY_HEADER_DISABLED", node, "low", source=f"helmet({{ {key}: false }})",
+                              guard=f"{HELMET_OFF[key]} switched off", sink="HTTP responses",
+                              reason="helmet's default is the safe setting; turning it off removes a browser "
+                                     "protection for every response. Configure it instead of disabling it."))
+    elif node.type == "call_expression":
+        recv, name = callee(node, src)
+        args = call_args(node)
+        if name in {"setHeader", "header", "set", "append", "writeHead"} and len(args) >= 2 and \
+                args[0].type == "string" and re.fullmatch(r"(?i)x-frame-options", literal_text(args[0], src)) and \
+                args[1].type == "string" and re.fullmatch(r"(?i)allowall|allow-from\s+\*", literal_text(args[1], src).strip()):
+            out.append(_f("SECURITY_HEADER_DISABLED", node, "low", source=f"X-Frame-Options: {literal_text(args[1], src)}",
+                          guard="framing allowed from any origin (ALLOWALL is not a valid value, browsers ignore it)",
+                          sink="HTTP response",
+                          reason="The page can be framed by any site. If embedding is intended, list the origins in a "
+                                 "CSP frame-ancestors directive instead."))
+        elif name in {"removeHeader", "unset"} and args and args[0].type == "string" and \
+                re.fullmatch(r"(?i)x-frame-options|strict-transport-security", literal_text(args[0], src)):
+            out.append(_f("SECURITY_HEADER_DISABLED", node, "low", source=f"{name}('{literal_text(args[0], src)}')",
+                          guard="security header stripped from the response", sink="HTTP response",
+                          reason="Removing the header turns off a browser protection (clickjacking / HTTPS "
+                                 "enforcement) for every response that passes here."))
+
+
 def analyze(root, src: bytes, path) -> list[dict]:
     code = src.decode("utf-8", errors="ignore")
     out: list[dict] = []
     rule_csrf(root, src, code, path, out)
-    if re.search(r"(?i)cookie|session", code):
-        for n in iter_nodes(root):
-            if n.type == "pair":
-                rule_cookie_attrs(n, src, out)
+    rule_headers_missing(root, src, code, path, out)
+    cookie = bool(re.search(r"(?i)cookie|session", code))
+    headers = bool(re.search(r"(?i)helmet|x-frame-options|strict-transport-security|removeHeader", code))
+    if not (cookie or headers):
+        return out
+    for n in iter_nodes(root):
+        t = n.type
+        if cookie and t == "pair":
+            rule_cookie_attrs(n, src, out)
+        if headers and t in {"pair", "call_expression"}:
+            rule_headers_disabled(n, src, out)
     return out

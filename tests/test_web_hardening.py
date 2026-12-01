@@ -278,3 +278,59 @@ def test_web_config_flags(tmp_path):
     assert [x["rule"] for x in hdr] == ["SECURITY_HEADER_DISABLED"]
     other, _ = config.analyze(tmp_path / "app.config", text.encode(), ["security"], {})
     assert [x for x in other if x["rule"] == "INSECURE_COOKIE"] == []
+# ------------------------------------------------------------------ security headers
+def test_cs_headers_missing_and_present(tmp_path):
+    pages = ("var builder = WebApplication.CreateBuilder(args); builder.Services.AddControllersWithViews();\n"
+             "var app = builder.Build(); app.UseHttpsRedirection(); app.UseRouting(); app.MapDefaultControllerRoute(); app.Run();\n")
+    f = run(csharp, tmp_path, "Program.cs", pages, {"SECURITY_HEADER_MISSING"})
+    assert len(f) == 2 and {x["severity"] for x in f} == {"low"}
+    hsts = pages.replace("app.UseHttpsRedirection();", "app.UseHsts(); app.UseHttpsRedirection();")
+    assert len(run(csharp, tmp_path, "P2.cs", hsts, {"SECURITY_HEADER_MISSING"})) == 1
+    both = hsts.replace("app.UseRouting();", 'app.Use(async (c, n) => { c.Response.Headers["X-Frame-Options"] = "DENY"; await n(); }); app.UseRouting();')
+    assert run(csharp, tmp_path, "P3.cs", both, {"SECURITY_HEADER_MISSING"}) == []
+    api = ("var builder = WebApplication.CreateBuilder(args); builder.Services.AddControllers();\n"
+           "var app = builder.Build(); app.UseRouting(); app.MapControllers(); app.Run();\n")
+    assert run(csharp, tmp_path, "P4.cs", api, {"SECURITY_HEADER_MISSING"}) == []
+
+
+def test_cs_headers_quiet_when_project_sets_them_elsewhere(tmp_path):
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    (tmp_path / "SecurityHeaders.cs").write_text('class H { void A(HttpContext c) { c.Response.Headers["X-Frame-Options"] = "DENY"; } '
+                                                 'void B(HttpContext c) { c.Response.Headers["Strict-Transport-Security"] = "max-age=1"; } }')
+    pages = ("var builder = WebApplication.CreateBuilder(args); builder.Services.AddRazorPages();\n"
+             "var app = builder.Build(); app.UseHttpsRedirection(); app.UseRouting(); app.MapRazorPages(); app.Run();\n")
+    assert run(csharp, tmp_path, "Program.cs", pages, {"SECURITY_HEADER_MISSING"}) == []
+
+
+def test_js_headers_missing_and_present(tmp_path):
+    html = ("const express = require('express'); const https = require('https');\nconst app = express();\n"
+            "app.get('/', (req, res) => res.render('i'));\nhttps.createServer({}, app).listen(443);\n")
+    f = js(tmp_path, html, "SECURITY_HEADER_MISSING")
+    assert len(f) == 2
+    assert js(tmp_path, html.replace("const app = express();", "const app = express(); app.use(require('helmet')());"),
+              "SECURITY_HEADER_MISSING", name="b.js") == []
+    api = "const express = require('express'); const app = express();\napp.get('/a', (req, res) => res.json({}));\n"
+    assert js(tmp_path, api, "SECURITY_HEADER_MISSING", name="c.js") == []
+
+
+@pytest.mark.parametrize("opts,n", [("frameguard: false", 1), ("hsts: false", 1), ("noSniff: false", 1),
+                                    ("contentSecurityPolicy: false", 0), ("frameguard: { action: 'deny' }", 0),
+                                    ("contentSecurityPolicy: { directives: {} }", 0), ("xssFilter: false", 0),
+                                    ("hidePoweredBy: false", 0)])
+def test_js_helmet_disabled(tmp_path, opts, n):
+    code = f"const helmet = require('helmet'); app.use(helmet({{ {opts} }}));\n"
+    assert len(js(tmp_path, code, "SECURITY_HEADER_DISABLED")) == n
+
+
+def test_js_helmet_dev_switch_quiet(tmp_path):
+    code = "app.use(helmet({ contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false }));\n"
+    assert js(tmp_path, code, "SECURITY_HEADER_DISABLED") == []
+
+
+def test_js_frame_header_calls(tmp_path):
+    bad = "app.get('/', (req, res) => { res.setHeader('X-Frame-Options', 'ALLOWALL'); res.removeHeader('X-Frame-Options'); });\n"
+    ok = "app.get('/', (req, res) => { res.setHeader('X-Frame-Options', 'DENY'); res.removeHeader('X-Powered-By'); });\n"
+    assert len(js(tmp_path, bad, "SECURITY_HEADER_DISABLED")) == 2
+    assert js(tmp_path, ok, "SECURITY_HEADER_DISABLED", name="b.js") == []
+
+

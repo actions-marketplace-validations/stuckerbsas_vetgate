@@ -23,6 +23,7 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] CORS_PERMISSIVE — `*` or reflected origin with credentials
 - [ ] INSECURE_COOKIE — secure/httponly false (medium) or missing (low); SameSite=None, leading-dot domain, long-lived session cookie (low)
 - [ ] CSRF_MISSING — state-changing action / route / form with no CSRF token and no project-wide protection (low; medium for `'*'` exclusions and for an action next to validated siblings)
+- [ ] SECURITY_HEADER_MISSING / SECURITY_HEADER_DISABLED (low) — no X-Frame-Options / HSTS anywhere in the project, or helmet / headers explicitly switched off (C# and Node)
 - [ ] LOG_SENSITIVE_DATA — passwords/tokens written to logs
 - [ ] EXCEPTION_DETAILS_IN_RESPONSE — stack traces returned to client
 - [ ] ENDPOINT_NO_AUTH (low) — state-changing endpoint without auth
