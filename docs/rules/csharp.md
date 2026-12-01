@@ -5,8 +5,10 @@ follows request data into and out of private/static helpers declared in the same
 "Request data" means: `[From*]` string parameters, string parameters of `[Http*]` actions and of
 `app.Map*` minimal-API lambdas, and `Request.Query/Form/Headers/RouteValues/Cookies/Body/Path`. Classic System.Web accessors
 count too: `Request.QueryString`, `Request.Params` (`["x"]` and `.Get("x")`), `Request.ServerVariables`, `Request["x"]`,
-`Request.RawUrl`, `PathInfo`, `Files`, `InputStream`. `ServerVariables` keys the web server fills in itself
-(`REMOTE_ADDR`, `SERVER_NAME`, `HTTPS`, ...) are not request data.
+`Request.RawUrl`, `PathInfo`, `Files`, `InputStream`. Only `ServerVariables` keys the server fixes or that are IP/number-shaped
+(`REMOTE_ADDR`, `LOCAL_ADDR`, `SERVER_PORT`, `HTTPS`, `REQUEST_METHOD`, ...) are not request data; `SERVER_NAME`,
+`REMOTE_HOST`, `AUTH_USER`, `LOGON_USER` and `HTTP_*` still are. A non-HTML `ContentType` silences `Response.Write`
+only if it is set unconditionally before the write.
 Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line or the line above.
 
 ## Focus: security (default gate, blocks at medium+)

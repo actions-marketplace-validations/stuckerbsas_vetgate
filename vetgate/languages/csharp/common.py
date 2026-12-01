@@ -46,11 +46,13 @@ REQUEST_SOURCE_RE = re.compile(
     r"Params|ServerVariables|RawUrl|PathInfo|Files|InputStream|Unvalidated)\b"
     r"|\bRequest\s*\[\s*\""
 )
-# ServerVariables keys that the web server sets itself (not attacker-chosen text).
+# ServerVariables keys that the web server fixes itself or that are IP/number/enum shaped.
+# Client-derived ones (SERVER_NAME, REMOTE_HOST, AUTH_USER, LOGON_USER, HTTP_*, ...) are NOT here.
+_SV_KEYS = (r"REMOTE_ADDR|LOCAL_ADDR|SERVER_PORT|SERVER_PORT_SECURE|HTTPS|REQUEST_METHOD|INSTANCE_ID|"
+            r"GATEWAY_INTERFACE|SERVER_PROTOCOL")
 SERVER_VAR_SAFE_RE = re.compile(
-    r"(?:\[\s*|\.Get\(\s*)\"(?:REMOTE_ADDR|REMOTE_HOST|LOCAL_ADDR|SERVER_NAME|SERVER_PORT|SERVER_PORT_SECURE|"
-    r"SERVER_SOFTWARE|SERVER_PROTOCOL|HTTPS|INSTANCE_ID|APPL_PHYSICAL_PATH|APPL_MD_PATH|AUTH_TYPE|LOGON_USER|"
-    r"AUTH_USER|REQUEST_METHOD|GATEWAY_INTERFACE)\""
+    r"\A\s*(?:[\w.]*\.)?ServerVariables\s*(?:\[\s*\"(?:" + _SV_KEYS + r")\"\s*\]|"
+    r"\.Get\(\s*\"(?:" + _SV_KEYS + r")\"\s*\))\s*\Z"
 )
 # Member accesses that turn a tainted string into a non-injectable value.
 NON_PROPAGATING_MEMBERS = {"Length", "Count", "IsEmpty", "HasValue", "Any", "GetHashCode"}
@@ -701,11 +703,12 @@ class TaintAnalyzer:
     def _safe_server_var(self, expr) -> bool:
         """`Request.ServerVariables["REMOTE_ADDR"]` and other keys the web server fills in itself."""
         node = expr
-        for _ in range(4):
+        for _ in range(3):
             txt = node_text(node, self.src)
             if "ServerVariables" not in txt:
                 return False
-            if SERVER_VAR_SAFE_RE.search(txt):
+            # Only the access that directly wraps ServerVariables counts; never a larger expression.
+            if SERVER_VAR_SAFE_RE.match(txt):
                 return True
             if node.parent is None:
                 return False

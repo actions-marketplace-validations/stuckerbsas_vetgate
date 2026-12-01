@@ -62,6 +62,26 @@ def taint_scope_text(node, src: bytes) -> str:
     return node_text(scope, src) if scope is not None else ""
 
 
+def _non_html_dominates(node, src: bytes) -> bool:
+    """True only if an unconditional non-HTML `ContentType = ...` statement precedes the write
+    in the same block (or an enclosing one), and the method never sets text/html."""
+    if HTML_TYPE_RE.search(taint_scope_text(node, src)):
+        return False
+    cur = node
+    while cur is not None and cur.type not in {"method_declaration", "local_function_statement",
+                                              "lambda_expression", "constructor_declaration",
+                                              "accessor_declaration"}:
+        parent = cur.parent
+        if parent is not None and parent.type == "block":
+            for sib in parent.named_children:
+                if sib.start_byte >= cur.start_byte:
+                    break
+                if sib.type == "expression_statement" and NON_HTML_CT_RE.search(node_text(sib, src)):
+                    return True
+        cur = parent
+    return False
+
+
 def _taint_ctx(node, ctx):
     taint: TaintAnalyzer = ctx["taint"]
     scope = taint.scope_of(node)
@@ -214,8 +234,7 @@ def rule_xss_raw_html(node, src: bytes, ctx: dict, out: list):
             expr, label = args[0], f"{recv.split('.')[-1] + '.' if recv else ''}{name}(..., \"text/html\")"
         elif name == "Write" and args and RESPONSE_WRITE_RE.search(recv.replace(" ", "")):
             # Response.Write(...) is served as text/html unless the method sets another ContentType.
-            sc = taint_scope_text(node, src)
-            if not (NON_HTML_CT_RE.search(sc) and not HTML_TYPE_RE.search(sc)):
+            if not _non_html_dominates(node, src):
                 expr, label = args[0], f"{recv.split('.')[-1] + '.' if recv else ''}Write"
     elif node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")

@@ -32,6 +32,15 @@ def cs_rules(tmp_path, body: str, sev=("high", "medium")) -> set[str]:
     'var n = Request["name"]; Response.Write($"<h1>{n}</h1>");',
     'Response.Write(Request.Cookies["theme"].Value);',
     'Response.Write(Request.ServerVariables["QUERY_STRING"]);',
+    'Response.Write(Request.ServerVariables["SERVER_NAME"]);',
+    'Response.Write(Request.ServerVariables["REMOTE_HOST"]);',
+    'Response.Write(Request.ServerVariables["AUTH_USER"]);',
+    'Response.Write(Request.ServerVariables["LOGON_USER"]);',
+    'Response.Write(Request.ServerVariables["HTTP_REFERER"] + Request.ServerVariables["REMOTE_ADDR"]);',
+    'Response.Write(Request.ServerVariables["REMOTE_ADDR"] + Request.QueryString["x"]);',
+    'if (a) { Response.ContentType = "application/json"; } Response.Write(Request.QueryString["x"]);',
+    'Response.Write(Request.QueryString["x"]); Response.ContentType = "application/json";',
+    'Response.ContentType = "application/json"; Response.ContentType = "text/html"; Response.Write(Request.QueryString["x"]);',
     'var q = Request.Params["q"]; HttpResponse.Write(q);',
 ])
 def test_response_write_flagged(tmp_path, stmt):
@@ -98,7 +107,7 @@ def test_source_reaches_sinks(tmp_path, rule, source):
 
 @pytest.mark.parametrize("source", [
     'Request.ServerVariables["REMOTE_ADDR"]',
-    'Request.ServerVariables.Get("SERVER_NAME")',
+    'Request.ServerVariables.Get("SERVER_PORT")',
     'Request.Params["x"].Length.ToString()',
     'int.Parse(Request.Params["x"]).ToString()',
     'Config.Params["x"]',
