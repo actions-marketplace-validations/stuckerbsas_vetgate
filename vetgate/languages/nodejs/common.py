@@ -48,6 +48,7 @@ STRING_BUILDERS = {"join", "resolve", "format", "concat", "String", "toString", 
                    "toLowerCase", "toUpperCase", "replace", "replaceAll", "slice", "substring", "substr", "split",
                    "decodeURIComponent", "decodeURI", "stringify", "from", "padStart", "padEnd", "normalize",
                    "at", "flat", "map", "filter"}
+UPLOAD_ORIGIN_RE = re.compile(r"'(?:req|request|ctx(?:\.request)?)\.files?\b")  # origin text of an uploaded-file object
 NON_PROPAGATING = {"length", "size"}
 COMPARISON_OPS = {"==", "===", "!=", "!==", "<", ">", "<=", ">=", "&&", "||", "instanceof", "in"}
 
@@ -243,6 +244,10 @@ class TaintAnalyzer:
         self._blocked: set[str] = set()
         self._summaries: dict[tuple, set[int]] = {}
         self._busy: set[tuple] = set()
+        # Call-site seeding: a same-file helper's parameter is tainted when some caller in this file passes
+        # request data in that position ((fn.id, index, mode) -> origin). Single-file: nothing crosses files.
+        self.call_seeds: dict[tuple, str] = {}
+        self._seeds_ready = not self.functions
 
     def scope_of(self, node):
         return enclosing(node, FUNCTION_LIKE)
@@ -313,19 +318,61 @@ class TaintAnalyzer:
         if scope is None:
             return {}
         key = (scope.id, mode)
+        self._ensure_seeds()
         if key in self._cache:
             return self._cache[key]
         parent = self.scope_of(scope)
         taint = dict(self.tainted(parent, mode)) if parent is not None else {}
-        taint.update(self._seed(scope))
+        taint.update(self._seed(scope, mode))
         self._cache[key] = taint
         body = scope.child_by_field_name("body") or scope
         self._propagate(body, taint, mode, self.request_aliases(scope))
         self._cache[key] = taint
         return taint
 
-    def _seed(self, scope) -> dict[str, str]:
+    def _local_callees(self, call) -> list:
+        """Same-file function declarations a call may reach (plain `f(x)` or `this.f(x)`, arity-compatible)."""
+        recv, name = callee(call, self.src)
+        if call.type != "call_expression" or (recv and recv != "this"):
+            return []
+        argc = len(call_args(call))
+        return [m for m in self.functions.get(name, []) if len(self._params(m)) >= argc]
+
+    def _ensure_seeds(self):
+        if self._seeds_ready:
+            return
+        self._seeds_ready = True  # set first: tainted() below re-enters _seed()
+        calls = [n for n in iter_nodes(self.root) if n.type == "call_expression" and self._local_callees(n)]
+        for _ in range(3):  # small fixed point: helper -> helper chains
+            self._cache.clear()
+            seeds: dict[tuple, str] = {}
+            for call in calls:
+                scope = self.scope_of(call)
+                if scope is None:
+                    continue
+                name = callee(call, self.src)[1]
+                args = call_args(call)
+                for mode in ("any", "leading"):
+                    taint, aliases = self.tainted(scope, mode), self.request_aliases(scope)
+                    for m in self._local_callees(call):
+                        for i, a in enumerate(args):
+                            if a.type == "spread_element" or (m.id, i, mode) in seeds:
+                                continue
+                            o = (self.leading_taint(a, taint, aliases) if mode == "leading"
+                                 else self.expr_taint(a, taint, aliases))
+                            if o:
+                                seeds[(m.id, i, mode)] = f"{o} -> passed to {name}() at line {line_of(call)}"
+            if seeds == self.call_seeds:
+                break
+            self.call_seeds = seeds
+        self._cache.clear()
+
+    def _seed(self, scope, mode: str = "any") -> dict[str, str]:
         out = {}
+        for i, prm in enumerate(self._params(scope)):
+            hit = self.call_seeds.get((scope.id, i, mode))
+            if hit and prm.type == "identifier":
+                out[node_text(prm, self.src)] = hit
         # NestJS: @Body() dto, @Query('q') q, @Param('id') id
         if scope.type == "method_definition":
             plist = scope.child_by_field_name("parameters")
@@ -403,7 +450,7 @@ class TaintAnalyzer:
             return self.tainted(scope, mode)
         parent = self.scope_of(scope)
         taint = dict(self.tainted(parent, mode)) if parent is not None else {}
-        taint.update(self._seed(scope))
+        taint.update(self._seed(scope, mode))
         for b in blocked:
             taint.pop(b, None)
         self._blocked = blocked
@@ -434,10 +481,16 @@ class TaintAnalyzer:
             nm = node_text(expr, self.src)
             return None if nm in self._blocked else taint.get(nm)
         if t in {"member_expression", "subscript_expression"}:
+            prop = expr.child_by_field_name("property")
+            if t == "member_expression" and prop is not None and node_text(prop, self.src) == "path":
+                # multer / express-fileupload store uploads at a server-generated path; only the client names
+                # (originalname, name, filename of the form field) are attacker-controlled
+                up = self.expr_taint(expr.child_by_field_name("object"), taint, aliases)
+                if up and UPLOAD_ORIGIN_RE.search(up):
+                    return None
             src_hit = self.source_of(expr, aliases)
             if src_hit:
                 return src_hit
-            prop = expr.child_by_field_name("property")
             if prop is not None and node_text(prop, self.src) in NON_PROPAGATING:
                 return None
             obj = expr.child_by_field_name("object")

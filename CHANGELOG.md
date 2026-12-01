@@ -9,6 +9,11 @@ Stabilization (calibration + labeled sets; general patterns, no per-repo rules):
 - `INSECURE_RANDOM` is not reported in seeder / seed-data / dev-tool code (a `Seeder`, `seeds`, `seed-data`, `dev-tools` folder, or a `*Seeder.*` / `seed.*` file): generated demo data is not a token or secret context. Same idea as test code, applied only to this rule (`vetgate.core.apply_path_context`, also used by the hook).
 - `HARDCODED_SECRET` under `demo/`, `examples/` or `samples/` folders (relative to the scanned root) is still reported, but at `low`.
 - PHP `INSECURE_DESERIALIZATION`: `unserialize()` whose result is cast to a number before any other use (`(int)`, `intval`, `floatval`, `settype($v, 'int')`, `$v += 0`, `$v + 0`) is `low` instead of `high`; the unserialize itself still shows. On the SARD PHP VTS set this removes 678 of 1828 flagged good cases (809 -> 806 bad cases kept).
+Same-file helper taint (as documented):
+- Node: a helper's parameter is tainted when a caller in the same file passes request data in that position (any chain depth), so sinks inside helpers (`fs.readFileSync(path.join(DOCS, slug))`, `fetch(u)`) are reported.
+- Node: `req.file.path` / `req.files[..].path` (multer's server-generated upload path) is no longer request data, directly or through a helper (`deleteSingleFile(req.file)` -> `fs.unlink(file.path)`); `originalname` and other client names stay tainted. PROTOTYPE_POLLUTION no longer treats other destructured lodash functions (`omit`, `isString`) as merge sinks.
+- C#: SQL text assembled by a private helper with `StringBuilder` (constructor / `Append*` / `Insert`) and returned via `sb.ToString()` is followed to the raw SQL sink; `LDAP_INJ` recognises the search object by its type (`new DirectorySearcher(..)` or a typed parameter), not only by variable name.
+
 Recall pass on non-web rules (from a blind labeled set):
 - `DISPOSABLE_NOT_DISPOSED` (C#): a disposable disposed later in the method, stored in a field or handed off is quiet; factory results (`File.Open*`, `HttpClient` calls) and `Dispose()` calls are tracked by name.
 - `SELF_RECURSION` (PHP): arrow functions / closures count as part of their method (no false alarm).

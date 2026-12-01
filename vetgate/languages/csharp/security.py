@@ -566,6 +566,29 @@ class _SqlFlowTracer:
     def _method_of(self, node):
         return enclosing(node, {"method_declaration", "local_function_statement"})
 
+    SB_APPENDERS = {"Append", "AppendLine", "AppendFormat", "Insert"}
+
+    def _builder_parts(self, method, ident: str, ctor, before: int):
+        """Dynamic fragments appended to the StringBuilder local `ident` (constructor argument and chained or
+        separate Append/AppendLine/AppendFormat/Insert calls before `before`); None unless it assembles SQL text."""
+        args = list(call_arguments(ctor))
+        for inv in iter_nodes(method):
+            if inv.type != "invocation_expression" or inv.start_byte >= before:
+                continue
+            fn, recv = inv.child_by_field_name("function"), None
+            if fn is not None and fn.type == "member_access_expression" and \
+                    node_text(fn.child_by_field_name("name"), self.src) in self.SB_APPENDERS:
+                recv = fn.child_by_field_name("expression")
+            while recv is not None and recv.type == "invocation_expression":  # sb.Append(a).Append(b)
+                rfn = recv.child_by_field_name("function")
+                recv = rfn.child_by_field_name("expression") if rfn is not None and rfn.type == "member_access_expression" else None
+            if recv is not None and recv.type == "identifier" and node_text(recv, self.src) == ident:
+                args.extend(call_arguments(inv))
+        if not any(SQL_KEYWORD_RE.search(node_text(a, self.src)) for a in args):
+            return None
+        parts = [p for a in args for p in dynamic_parts(a, self.consts, self.src) if not re.search(r"Sql$", p.strip())]
+        return parts if parts and not _all_parts_safe(parts) else None
+
     def resolve(self, expr, depth: int):
         if expr is None or depth > self.MAX_DEPTH:
             return None
@@ -587,6 +610,10 @@ class _SqlFlowTracer:
                     dn = d.child_by_field_name("name")
                     if dn is not None and node_text(dn, self.src) == ident and d.start_byte < expr.start_byte:
                         vals = [c for c in d.children if c.is_named and c.id != dn.id]
+                        if vals and vals[-1].type == "object_creation_expression" and                                 node_text(vals[-1].child_by_field_name("type"), self.src).split(".")[-1] == "StringBuilder":
+                            parts = self._builder_parts(method, ident, vals[-1], expr.start_byte)
+                            mn = method.child_by_field_name("name")
+                            return (parts, f"{node_text(mn, self.src)}() line {line_of(d)}") if parts else None
                         if vals:
                             return self.resolve(vals[-1], depth + 1)
             for i, prm in enumerate(self.ta._params(method)):  # parameter fed by same-file callers
@@ -600,6 +627,9 @@ class _SqlFlowTracer:
                                 return hit
             return None
         if expr.type == "invocation_expression":
+            fn = expr.child_by_field_name("function")
+            if fn is not None and fn.type == "member_access_expression" and                     node_text(fn.child_by_field_name("name"), self.src) == "ToString" and not call_arguments(expr):
+                return self.resolve(fn.child_by_field_name("expression"), depth + 1)  # sb.ToString()
             for m in self.ta._local_callees(expr):
                 body = m.child_by_field_name("body") or next(
                     (c for c in m.children if c.type == "arrow_expression_clause"), None)

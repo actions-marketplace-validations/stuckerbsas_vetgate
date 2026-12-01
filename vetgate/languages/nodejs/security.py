@@ -438,7 +438,8 @@ def rule_proto_pollution(node, ctx: Ctx, out):
     if node.type == "call_expression":
         recv, name = callee(node, ctx.src)
         r = recv.split(".")[-1]
-        if name not in MERGE_FNS and not (not recv and name in ctx.lodash_fns):
+        # a bare call counts only for merge-like names: `{ omit, isString } = require('lodash')` are not sinks
+        if name not in MERGE_FNS:
             return
         if recv and r not in ctx.lodash_ns | {"_", "lodash", "$", "jQuery", "deepmerge", "Hoek", "hoek"}:
             return

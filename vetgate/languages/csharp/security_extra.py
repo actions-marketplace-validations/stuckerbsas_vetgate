@@ -40,14 +40,42 @@ def _taint(node, ctx, expr):
     return taint.expr_taint(expr, taint.tainted(scope))
 
 
+LDAP_SEARCH_TYPES = {"DirectorySearcher", "SearchRequest"}
+
+
+def _is_ldap_search_var(node, name: str, src: bytes) -> bool:
+    """`name` is a local/parameter of a directory-search type (declared type or `new DirectorySearcher(...)`)."""
+    scope = enclosing(node, {"method_declaration", "local_function_statement", "constructor_declaration",
+                             "lambda_expression"})
+    for d in iter_nodes(scope if scope is not None else node):
+        if d.type == "variable_declarator":
+            dn = d.child_by_field_name("name")
+            decl = d.parent
+            tnode = decl.child_by_field_name("type") if decl is not None and decl.type == "variable_declaration" else None
+            ttxt = node_text(tnode, src) if tnode is not None else ""
+            itxt = node_text(d, src)  # `s = new DirectorySearcher(root)`
+        elif d.type == "parameter":
+            dn = d.child_by_field_name("name")
+            ttxt = node_text(d.child_by_field_name("type"), src) if d.child_by_field_name("type") is not None else ""
+            itxt = ""
+        else:
+            continue
+        if dn is not None and node_text(dn, src) == name and re.search(
+                r"\b(?:" + "|".join(LDAP_SEARCH_TYPES) + r")\b", ttxt + " " + itxt):
+            return True
+    return False
+
+
 def rule_ldap(node, src: bytes, ctx: dict, out: list):
     expr = None
     if node.type == "assignment_expression":
         left = node.child_by_field_name("left")
         if left is not None and left.type == "member_access_expression":
             lname = node_text(left.child_by_field_name("name"), src)
-            recv = node_text(left.child_by_field_name("expression"), src).lower()
-            if lname == "Filter" and any(k in recv for k in ("search", "ds", "ldap", "query")):
+            recv_raw = node_text(left.child_by_field_name("expression"), src)
+            recv = recv_raw.lower()
+            if lname == "Filter" and (any(k in recv for k in ("search", "ds", "ldap", "query"))
+                                      or _is_ldap_search_var(node, recv_raw, src)):
                 expr = node.child_by_field_name("right")
         elif left is not None and node_text(left, src) == "Filter" and node.parent is not None \
                 and node.parent.type == "initializer_expression":

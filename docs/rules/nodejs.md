@@ -4,6 +4,10 @@ Taint sources: `req/request/ctx` `.query .body .params .headers .cookies ...` in
 Next.js route handlers, NestJS `@Body/@Query/@Param`, and `location.*` / `URLSearchParams` in the browser.
 Propagation: locals, destructuring, template strings, string builders, same-file helpers. Guards
 (`isAllowed*`, `validate*`, allowlists, `path.basename`, coercion with `Number/String/parseInt`) stop propagation.
+Same-file helpers also receive taint: a helper's parameter is tainted when a caller in the file passes request data in
+that position (any chain depth), so sinks inside helpers are reported. `req.file.path` / `req.files[...].path` (the
+server-generated multer location) is not request data, directly or through a helper; client names such as
+`req.file.originalname` stay tainted.
 
 | Rule | Severity | Fires on |
 |---|---|---|
