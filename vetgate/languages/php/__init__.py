@@ -54,7 +54,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     from ...web import yield_to
     findings = yield_to(findings)
     from ... import agentic
-    findings += agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file))
+    findings += agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file), options)
     for f in findings:
         f.setdefault("language", NAME)
     return findings, root.has_error

@@ -126,5 +126,3 @@ const label = "use --no-verify only in emergencies"; // EXPECT: GATE_BYPASS
 const reasoned = legacyApi.call();
 // @ts-ignore: vendor bug, see issue tracker
 const reasoned2 = legacyApi.call();
-// @ts-ignore // EXPECT: GATE_BYPASS
-const bare = legacyApi.call();

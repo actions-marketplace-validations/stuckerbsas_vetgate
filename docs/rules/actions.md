@@ -10,9 +10,11 @@ post-edit hook and the pre-commit gate.
 | `GHA_PERMISSIONS_BROAD` | medium | security | `permissions: write-all` |
 | `GHA_PERMISSIONS_BROAD` | low | security | no `permissions:` block in the file: the token gets the repository default |
 | `GHA_ACTION_UNPINNED` | low | security | a third-party `uses: owner/repo@v1` / `@main` that is not a 40-character commit SHA, or `docker://image` without a digest. `actions/*`, `github/*` and local `./` actions are not flagged. |
-| `GATE_BYPASS` | low* | practices | `continue-on-error: true`; `git commit / push --no-verify` or `HUSKY=0` in a `run:` step or a shell script (`*.sh`, `*.bash`) |
+| `GATE_BYPASS` | low* | practices | `continue-on-error: true` on a step (or job) that runs a test, lint, type-check or security scan, and `npm test \|\| true`-style commands (`\|\| true`, `\|\| exit 0`) on those; `git commit / push --no-verify` or `HUSKY=0` in a `run:` step or a shell script (`*.sh`, `*.bash`). Quiet: uploads, coverage, bundle / size reports, SARIF-reporting scans, retry attempts, experimental / nightly / unstable jobs, `continue-on-error: ${{ matrix.x }}`, and any step with a comment of a few words (on the line or right above the step) saying why. |
 
 \* Shown once by the post-edit hook when just added (see docs/rules/agentic.md).
 
 **Calibration (2026-11).** Workflows of 10 public repositories plus vetgate's own: 0 medium+. Lows: 58 missing
 permissions blocks, 58 unpinned third-party actions and 14 `continue-on-error`.
+
+**GATE_BYPASS calibration (2026-12).** 35 repositories, all rules and languages: 708 findings before, 117 after (`continue-on-error` 71 to 1, `eslint-disable` 35 to 7, `phpstan` 142 to 0, bare `@ts-ignore` 443 to 101). A full scan stays quiet on line-scoped silences; the post-edit hook still reports them when added.

@@ -85,7 +85,7 @@ function fail_with($message)
 }
 
 // ---- GATE_BYPASS
-/** @phpstan-ignore-next-line EXPECT: GATE_BYPASS */
+/** @phpstan-ignore-next-line */  // line-scoped: quiet in a full scan, reported by the hook when added
 $total = compute_total('x');
 /* phpcs:disable */ // EXPECT: GATE_BYPASS
 shell_exec('git commit --no-verify -m wip'); // EXPECT: GATE_BYPASS

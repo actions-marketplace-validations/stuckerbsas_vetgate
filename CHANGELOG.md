@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+GATE_BYPASS noise (calibration on 35 repositories; the rule stays tuned for edits, not for existing code):
+- Line-scoped silences with no rule named (`eslint-disable-line` / `-next-line`, bare `@phpstan-ignore-line`, `NOSONAR`) are reported only by the post-edit hook when just added (`options["scope"] == "diff"`); a full scan is quiet. File / block wide silences (`/* eslint-disable */`, `@ts-nocheck`, blanket phpcs / psalm, bare pragma) and bare `@ts-ignore` still fire.
+- A silence with an explaining comment right above or below, `@phpstan-ignore <identifier>`, and anything in vendored / generated files (path or header marker) is no longer reported. Bare `@ts-ignore` in test files is not reported. A full scan reports one bare `@ts-ignore` per file.
+- Actions: `continue-on-error: true` fires only on a step / job that runs a test, lint, type-check or security scan; uploads, coverage / bundle reports, SARIF scans, retry attempts, experimental / nightly jobs and commented steps are quiet. New: a test / lint / scan command ending in `|| true` / `|| exit 0`.
 Robustness:
 - A file that cannot be read (antivirus block, lock, permission denied, cloud placeholder: `OSError`) no longer aborts the scan. It is skipped and reported: one `-- skipped N unreadable file(s)` line in text/compact output and `unreadable_files` (`file`, `error`) in `--format json`. Exit codes are unchanged. The hook also lets an unreadable edited file through.
 Findings log (training-data quality):
