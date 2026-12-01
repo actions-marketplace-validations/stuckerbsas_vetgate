@@ -86,4 +86,12 @@ export async function redeemCouponAtomic(code: string, userId: string) {
   return r.count === 1;
 }
 
+export async function redeemCouponRaw(pool, code: string) {
+  const { rows } = await pool.query("SELECT id, used, discount FROM coupons WHERE code = $1", [code]);
+  const c = rows[0];
+  if (!c || c.used) throw new Error("invalid coupon");
+  await pool.query("UPDATE coupons SET used = true WHERE id = $1", [c.id]); // EXPECT: COUPON_REUSE_RACE
+  return c.discount;
+}
+
 export default router;

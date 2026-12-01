@@ -195,6 +195,18 @@ class EnvFileTests(unittest.TestCase):
         self._write(".env.local", "# vetgate-ignore: ENV_FILE_NOT_GITIGNORED\nPORT=3000\n")
         self.assertNotIn((".env.local", "ENV_FILE_NOT_GITIGNORED", "medium"), _rules(_run_cli(self.tmp)))
 
+    def test_gitignore_gap_with_relative_scan_path(self):
+        import os
+        self._write(".gitignore", ".env\n")
+        self._write(".env", "PORT=3000\n")
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp.parent)
+            got = _rules(_run_cli(Path(self.tmp.name)))
+        finally:
+            os.chdir(cwd)
+        self.assertIn((".gitignore", "ENV_GITIGNORE_GAP", "low"), got)
+
     @unittest.skipUnless(HAS_GIT, "git not installed")
     def test_git_repo_tracked_and_ignored(self):
         def git(*a):

@@ -79,6 +79,7 @@ CREATE TABLE pg_contacts (
     ipv6          inet,
     role_ids      varchar(500), -- EXPECT: DB_LIST_IN_COLUMN
     member_ids    uuid[],
+    recipient_emails varchar(2000), -- EXPECT: DB_LIST_IN_COLUMN
     password      varchar(100), -- EXPECT: DB_PLAINTEXT_SENSITIVE_COLUMN
     password_hash text,
     password_plain text, -- EXPECT: DB_PLAINTEXT_SENSITIVE_COLUMN

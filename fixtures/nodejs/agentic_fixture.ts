@@ -114,10 +114,17 @@ export function fail(message: string) {
 }
 
 // ---- GATE_BYPASS
-// @ts-ignore EXPECT: GATE_BYPASS
+// @ts-ignore // EXPECT: GATE_BYPASS
 const total: number = computeTotal("x");
 /* eslint-disable */ // EXPECT: GATE_BYPASS
 // eslint-disable-next-line no-console
 console.log(total);
 execSync("git commit --no-verify -m wip"); // EXPECT: GATE_BYPASS
 const label = "use --no-verify only in emergencies"; // EXPECT: GATE_BYPASS
+
+// @ts-ignore -- upstream typings lack this overload
+const reasoned = legacyApi.call();
+// @ts-ignore: vendor bug, see issue tracker
+const reasoned2 = legacyApi.call();
+// @ts-ignore // EXPECT: GATE_BYPASS
+const bare = legacyApi.call();

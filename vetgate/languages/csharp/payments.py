@@ -55,24 +55,29 @@ def units(root, src: bytes, path=None) -> tuple[list[Unit], str]:
     file_text = masked.decode("utf-8", errors="ignore")
     stem = path.stem if path is not None else ""
     groups: dict[str, str] = {}  # method group name -> route passed to Map*
+    prefixes = dict(re.findall(r"\b(\w+)\s*=\s*[\w.]+\s*\.\s*MapGroup\s*\(\s*(\"[^\"]*\")", file_text))  # g = app.MapGroup("/admin")
     out: list[Unit] = []
     for n in iter_nodes(root):
         if n.type != "invocation_expression":
             continue
-        _, name = invocation_name(n, src)
+        recv, name = invocation_name(n, src)
         if name not in MAP_METHODS:
             continue
         args = call_arguments(n)
         if not args:
             continue
         route = node_text(args[0], src)
+        if prefixes.get((recv or "").strip()):
+            route = f"{prefixes[recv.strip()]} {route}"  # group prefix: g.MapGet("/stats") under MapGroup("/admin")
         for a in args[1:]:
             if a.type == "lambda_expression":
                 body = a
                 roots, money = _params(a.child_by_field_name("parameters"), src)
+                lam_body = a.child_by_field_name("body")  # guard = route + lambda signature, not what the body does
+                head_end = lam_body.start_byte if lam_body is not None else n.end_byte
                 out.append(Unit(name=name, context=f"{route} {stem}", text=slice_unit(masked, body),
                                 line=body.start_point[0] + 1, endpoint=True, roots=roots | {"Request", "HttpContext"},
-                                money=money, guard_text=node_text(n, src)[:300]))
+                                money=money, guard_text=src[n.start_byte:head_end].decode('utf-8', errors='ignore')[:300]))
             elif a.type in {"identifier", "member_access_expression"}:
                 groups[node_text(a, src).split(".")[-1]] = route
     for n in iter_nodes(root):
@@ -102,4 +107,4 @@ def units(root, src: bytes, path=None) -> tuple[list[Unit], str]:
 def analyze(root, src: bytes, path=None) -> list[dict]:
     us, file_text = units(root, src, path)
     from ...web import analyze_units as web_units
-    return analyze_units(us, file_text, MODULE) + web_units(us, file_text, "csharp", MODULE)
+    return analyze_units(us, file_text, MODULE) + web_units(us, file_text, "csharp", MODULE, path=path)

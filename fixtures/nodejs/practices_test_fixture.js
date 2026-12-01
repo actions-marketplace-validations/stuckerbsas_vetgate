@@ -1,4 +1,4 @@
-// FIXTURE-RULES: DEBUG_CONSOLE_OUTPUT, SYNC_IO_IN_HANDLER, PROMISE_WITHOUT_CATCH, PROCESS_EXIT_IN_HANDLER, DEPRECATED_BUFFER_CTOR, ASYNC_PROMISE_EXECUTOR, EMPTY_CATCH_BLOCK, SECURITY_BYPASS_TODO
+// FIXTURE-RULES: SELF_RECURSION, DEBUG_CONSOLE_OUTPUT, SYNC_IO_IN_HANDLER, PROMISE_WITHOUT_CATCH, PROCESS_EXIT_IN_HANDLER, DEPRECATED_BUFFER_CTOR, ASYNC_PROMISE_EXECUTOR, EMPTY_CATCH_BLOCK, SECURITY_BYPASS_TODO
 const fs = require("fs");
 
 app.get("/report", (req, res) => {
@@ -8,6 +8,19 @@ app.get("/report", (req, res) => {
   if (req.query.stop) process.exit(1); // EXPECT: PROCESS_EXIT_IN_HANDLER
   res.send(tpl);
 });
+
+function shutdownRoute(req, res) {
+  if (req.query.now) process.exit(0); // EXPECT: PROCESS_EXIT_IN_HANDLER
+  res.end();
+}
+const walkTree = (node) => {
+  if (!node.children) return 0;
+  return 1 + walkTree(node.children[0]); // EXPECT: SELF_RECURSION
+};
+// a callback handed to another function is not reported as self-recursion
+const visitAll = (node) => {
+  node.children.forEach((c) => visitAll(c));
+};
 
 const buf = new Buffer(10); // EXPECT: DEPRECATED_BUFFER_CTOR
 const p = new Promise(async (resolve) => resolve(1)); // EXPECT: ASYNC_PROMISE_EXECUTOR

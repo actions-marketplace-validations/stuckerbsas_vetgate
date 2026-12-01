@@ -61,3 +61,11 @@ export function noLlm(req) {
   const cmd = req.body.cmd;
   el.innerHTML = cmd;
 }
+
+export async function allowListedAction(task: string) {
+  const resp = await generateText({ model, prompt: task });
+  const parsed = JSON.parse(resp.text);
+  const allowed = { status: ["git", ["status"]], log: ["git", ["log", "-5"]] };
+  const spec = allowed[parsed.action];
+  if (spec) execFile(spec[0], spec[1]);
+}

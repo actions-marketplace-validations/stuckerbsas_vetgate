@@ -24,7 +24,7 @@ CREATED_RE = re.compile(r"^(?:created|inserted)(?:_?(?:at|on|date|utc|time))?$")
 OPTIONAL_FK = re.compile(r"^(?:parent|previous|prev|replaced|superseded|last|default|approved|reviewed|assigned|deleted|"
                          r"modified|updated|resolved|closed|merged|canceled|cancelled|revoked|primary|current|latest|"
                          r"source|target|related|linked|original|reference)_|_by(?:_id)?$")
-LIST_NAME = re.compile(r"(?:_ids|_list|_csv)$|^(?:tags|categories|roles|emails|phones|recipients|keywords|labels)$")
+LIST_NAME = re.compile(r"(?:_ids|_list|_csv)$|(?:^|_)(?:tags|categories|roles|emails|phones|recipients|keywords|labels|permissions)$")
 REPEAT_RE = re.compile(r"^(.*?[a-z])_?(\d{1,2})$")
 SCRATCH_TABLE = re.compile(r"(?:^|_)(?:tmp|temp|staging|stage|bak|backup|old|scratch)(?:_|$|\d)")
 WRITE_PRIVS = re.compile(r"(?i)\b(ALL|INSERT|UPDATE|DELETE|TRUNCATE|CONTROL|ALTER|CREATE|REFERENCES|TAKE\s+OWNERSHIP)\b")

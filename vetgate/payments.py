@@ -691,6 +691,24 @@ def coupon_reuse_race(unit: Unit, file_text: str, module: str) -> list[dict]:
                  and not re.match(r"\s*['\"]", rhs)):
             if lhs not in KEYWORDS:
                 cvars.add(lhs)
+    # raw-SQL drivers: `const { rows } = await pool.query('SELECT .. FROM coupons ..')` holds the rows, and
+    # `const c = rows[0]` (or result.rows[0] / rows.first()) is the coupon the checks and writes talk about
+    for m in DESTRUCT_RE.finditer(text):
+        rhs = _rhs(text, m.end())
+        if COUPON_RHS_RE.search(rhs) and LOOKUP_CALL_RE.search(rhs) and "(" in rhs:
+            for part in m.group(1).split(","):
+                name = part.split(":")[-1].split("=")[0].strip()
+                if re.fullmatch(r"[A-Za-z_]\w*", name):
+                    cvars.add(name)
+    for _ in range(2):
+        for m in ASSIGN_RE.finditer(text):
+            lhs = m.group("lhs")
+            rhs = _rhs(text, m.end()).strip()
+            if lhs in KEYWORDS or lhs in cvars or m.group("op") != "=":
+                continue
+            if any(re.fullmatch(rf"(?:await\s+)?{re.escape(cv)}(?:\.rows)?(?:\?\.|\.)?(?:\[\s*0\s*\]|first\(\)|at\(\s*0\s*\))\s*(?:\?\?.*|\|\|.*)?",
+                               rhs) for cv in list(cvars)):
+                cvars.add(lhs)
     out = []
     guarded = bool(RACE_GUARD_RE.search(text) or RACE_GUARD_RE.search(file_text))
     per_user = bool(USER_RE.search(text))

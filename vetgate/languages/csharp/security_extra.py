@@ -121,6 +121,9 @@ def rule_regex(node, src: bytes, ctx: dict, out: list):
         ))
 
 
+CSRF_COOKIE_RE = re.compile(r"(?i)csrf|xsrf|antiforgery")
+
+
 def rule_cookie(node, src: bytes, ctx: dict, out: list):
     if node.type != "assignment_expression":
         return
@@ -130,18 +133,32 @@ def rule_cookie(node, src: bytes, ctx: dict, out: list):
         return
     lname = node_text(left, src).split(".")[-1].strip()
     rtxt = node_text(right, src).replace(" ", "")
-    if lname not in {"Secure", "HttpOnly"} or rtxt != "false":
+    if lname == "SecurePolicy" and rtxt.endswith("CookieSecurePolicy.None"):
+        lname = "Secure"  # CookieSecurePolicy.None sends the cookie over plain HTTP too
+    elif lname not in {"Secure", "HttpOnly"} or rtxt != "false":
         return
     holder = enclosing(node, {"object_creation_expression"})
     htype = holder.child_by_field_name("type") if holder is not None else None
     htxt = node_text(htype, src).split(".")[-1] if htype is not None else ""
     recv = node_text(left, src).lower()
-    if htxt not in {"CookieOptions", "CookieBuilder", "HttpCookie", "Cookie"} and "cookie" not in recv:
+    scope = enclosing(node, {"lambda_expression", "method_declaration", "local_function_statement",
+                             "constructor_declaration"})
+    scope_txt = node_text(scope, src) if scope is not None else ""
+    root = node_text(left, src).split(".")[0].strip()
+    var_is_options = bool(re.search(rf"\b(?:CookieOptions|CookieBuilder|HttpCookie)\s+{re.escape(root)}\b", scope_txt)) or \
+        bool(re.search(rf"\b{re.escape(root)}\s*=\s*new\s+(?:CookieOptions|CookieBuilder|HttpCookie)\b", scope_txt))
+    if htxt not in {"CookieOptions", "CookieBuilder", "HttpCookie", "Cookie"} and "cookie" not in recv and \
+            not var_is_options:
         return
+    call = enclosing(node, {"invocation_expression"}) if holder is not None else None
     stmt = enclosing(node, {"expression_statement", "local_declaration_statement", "lambda_expression",
                             "method_declaration"})
-    context = " ".join(filter(None, [enclosing_member_name(node, src), node_text(stmt, src) if stmt is not None else ""]))
-    if lname == "HttpOnly" and not AUTH_COOKIE_CONTEXT_RE.search(context):
+    # Cookie options set on a variable or in an AddCookie(...) lambda: the cookie name is on another line,
+    # so read the whole function.
+    wide = scope_txt if (holder is None and scope is not None) else ""
+    context = " ".join(filter(None, [enclosing_member_name(node, src), node_text(stmt, src) if stmt is not None else "",
+                                     node_text(call, src) if call is not None else "", wide]))
+    if lname == "HttpOnly" and (CSRF_COOKIE_RE.search(context) or not AUTH_COOKIE_CONTEXT_RE.search(context)):
         return  # e.g. CSRF/preferences cookies intentionally readable by JS
     out.append(make_finding(
         "INSECURE_COOKIE", line_of(node), severity=RULE_SEVERITY["INSECURE_COOKIE"],

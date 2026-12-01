@@ -39,3 +39,9 @@ app.get("/export/my-orders", requireAuth, async (req, res) => {
   const rows = await Order.findAll({ where: { userId: req.user.id }, limit: 1000 });
   res.send(toCsv(rows));
 });
+
+export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const s = await getSession(req);
+  if (!s) return new Response("no", { status: 401 });
+  return Response.json(await prisma.invoice.findUnique({ where: { id: params.id } })); // EXPECT: IDOR_UNSCOPED_LOOKUP
+}

@@ -3,10 +3,10 @@ import re
 
 from ...core import make_finding, short
 from ..nodejs.security import (CONN_URI_RE, CSS_SELECTOR_RE, NOT_SENSITIVE_RE, PLACEHOLDER_RE, PROVIDER_PATTERNS,
-                               RANDOM_BENIGN_RE, RANDOM_SECURITY_RE, SECRET_KEY_RE, SENSITIVE_NAME_RE,
-                               SQL_KEYWORD_RE)
-from .common import (CALL_TYPES, FUNCTION_LIKE, TaintAnalyzer, call_args, call_name, concat_parts, enclosing,
-                     iter_nodes, line_of, node_text, string_value)
+                               RANDOM_BENIGN_RE, RANDOM_SECURITY_RE, SECRET_KEY_RE, SECRET_SUFFIX_RE, SENSITIVE_NAME_RE,
+                               SQL_KEYWORD_RE, _looks_secret)
+from .common import (CALL_TYPES, CAST_KILL_RE, FUNCTION_LIKE, TaintAnalyzer, call_args, call_name, concat_parts,
+                     enclosing, iter_nodes, line_of, node_text, scope_nodes, string_value, var_name)
 
 MODULE = "php-security"
 
@@ -214,14 +214,91 @@ def _xss_expr(ctx, n, sink, out):
                              "with htmlspecialchars($v, ENT_QUOTES) or a template engine that auto-escapes."))
 
 
+NUMERIC_FUNCS = {"intval", "floatval", "doubleval", "boolval", "is_numeric", "is_int", "is_float", "ctype_digit"}
+ARITH_OPS = {"+", "-", "*", "/", "%", "**"}
+ARITH_ASSIGN_OPS = {"+=", "-=", "*=", "/=", "%=", "**="}
+NUMERIC_SETTYPE = {"int", "integer", "float", "double", "bool", "boolean"}
+
+
+def _numeric_cast(node, src) -> bool:
+    return node.type == "cast_expression" and bool(CAST_KILL_RE.match(node_text(node, src)))
+
+
+def _numeric_only(ctx, call) -> bool:
+    """The unserialize() result is reduced to int / float / bool before anything reads it: `(int) unserialize(..)`,
+    `$v = unserialize(..); $v = (int) $v;`, intval / floatval / settype($v, 'int'). Such a value cannot carry an
+    injection payload into any sink (SQL, HTML, shell...), unlike one that was merely escaped for a single context.
+    The object-injection risk of unserialize() itself remains, which is why the rule stays on at low."""
+    src = ctx.src
+    p = call.parent
+    if p is not None and _numeric_cast(p, src):
+        return True
+    if p is None or p.type != "assignment_expression" or p.child_by_field_name("right") is None or             p.child_by_field_name("right").id != call.id:
+        return False
+    var = var_name(p.child_by_field_name("left"), src)
+    stmt = p.parent
+    sc = enclosing(call, FUNCTION_LIKE - {"arrow_function"})
+    if var is None or stmt is None or stmt.type != "expression_statement":
+        return False
+    seen = False
+    for v in scope_nodes(sc if sc is not None else ctx.root):
+        if v.type != "variable_name" or v.start_byte < stmt.end_byte or node_text(v, src) != var:
+            continue
+        verdict = _numeric_read(v, var, src)
+        if verdict is None:
+            return False
+        seen = True
+        if verdict == "stop":
+            return True
+    return seen
+
+
+def _numeric_read(v, var, src) -> str | None:
+    """'stop' (the variable now holds a number / is overwritten), 'ok' (read as a number only), None (any other use)."""
+    p = v.parent
+    if p is not None and p.type == "parenthesized_expression":
+        p = p.parent
+    if p is None:
+        return None
+    if _numeric_cast(p, src):
+        a = p.parent
+        return "stop" if a is not None and a.type == "assignment_expression" and             var_name(a.child_by_field_name("left"), src) == var else "ok"
+    if p.type == "augmented_assignment_expression" and p.child_by_field_name("left") is not None and             p.child_by_field_name("left").id == v.id:
+        op = p.child_by_field_name("operator")
+        return "stop" if op is not None and op.type in ARITH_ASSIGN_OPS else None  # `$v += 0` coerces to a number
+    if p.type == "binary_expression":  # `$v + 0`, `$v * 1`: arithmetic always yields a number
+        op = p.child_by_field_name("operator")
+        if op is not None and op.type in ARITH_OPS:
+            a = p.parent
+            return "stop" if a is not None and a.type == "assignment_expression" and                 var_name(a.child_by_field_name("left"), src) == var else "ok"
+        return None
+    if p.type == "argument":
+        call = p.parent.parent if p.parent is not None else None
+        if call is not None and call.type == "function_call_expression":
+            name = call_name(call, src)[1].lower()
+            args = call_args(call)
+            if name in NUMERIC_FUNCS:
+                a = call.parent
+                return "stop" if a is not None and a.type == "assignment_expression" and                     var_name(a.child_by_field_name("left"), src) == var else "ok"
+            if name == "settype" and len(args) > 1 and args[0].id == v.id and                     (string_value(args[1], src) or "").lower() in NUMERIC_SETTYPE:
+                return "stop"
+        return None
+    if p.type == "assignment_expression" and p.child_by_field_name("left") is not None and             p.child_by_field_name("left").id == v.id:
+        right = p.child_by_field_name("right")
+        return "ok" if right is not None and var in node_text(right, src) else None  # overwritten: not provably numeric
+    return None
+
+
 def _deser(ctx, n, name, args, out):
     if n.type == "function_call_expression" and name == "unserialize" and args:
         if len(args) > 1 and re.search(r"allowed_classes['\"]\s*=>\s*(?:false|\[)", ctx.text(args[1])):
             return
         src = ctx.t.taint_of(args[0])
         if src:
-            out.append(_f("INSECURE_DESERIALIZATION", n, "high", source=src,
-                          guard="no ['allowed_classes' => false]", sink="unserialize()",
+            numeric = _numeric_only(ctx, n)
+            out.append(_f("INSECURE_DESERIALIZATION", n, "low" if numeric else "high", source=src,
+                          guard=("result is cast to a number before any use (objects are still instantiated)"
+                                 if numeric else "no ['allowed_classes' => false]"), sink="unserialize()",
                           reason="unserialize() of request data instantiates arbitrary classes (POP gadget chains "
                                  "reach code execution). Use json_decode() or pass ['allowed_classes' => false]."))
 
@@ -283,8 +360,9 @@ def _secret(ctx, n, name, value, out):
             not re.search(r"[A-Za-z0-9]{6,}", val) or CSS_SELECTOR_RE.fullmatch(val):
         return  # translation string, constant name, masked placeholder or a page-object CSS selector
     bare = name.lstrip("$").split("->")[-1]
-    if SECRET_KEY_RE.match(bare) and len(val) >= 8 and " " not in val and not PLACEHOLDER_RE.match(val) and \
-            not re.match(r"(?i)^(?:env|getenv|\$|%|\{)", val):
+    exact = SECRET_KEY_RE.match(bare)
+    if (exact or (SECRET_SUFFIX_RE.match(bare) and _looks_secret(val))) and len(val) >= 8 and " " not in val and \
+            not PLACEHOLDER_RE.match(val) and not re.match(r"(?i)^(?:env|getenv|\$|%|\{)", val):
         out.append(_secret_f(n, f"{bare} literal"))
 
 
@@ -365,6 +443,20 @@ def _trace(ctx, n, name, out):
     if not is_resp and stmt is not None and re.search(r"\bresponse\(\)|->json\(|new\s+JsonResponse|new\s+Response",
                                                        ctx.text(stmt)):
         is_resp = True
+    if not is_resp and stmt is not None and stmt.type == "expression_statement" and \
+            re.match(r"\s*(?:print_r|var_dump|var_export)\s*\(", ctx.text(stmt)) and \
+            not re.search(r"\btrue\s*\)\s*;?\s*$", ctx.text(stmt)):
+        is_resp = True  # dumped straight to the output
+    if not is_resp and stmt is not None and stmt.type == "return_statement":
+        fn = enclosing(n, FUNCTION_LIKE)
+        owner = enclosing(n, {"class_declaration"})
+        head = ctx.text(fn)[:120] if fn is not None else ""
+        if re.search(r"(?i)\b(?:render|respond|toResponse|handle|report)\w*\s*\(", head) and \
+                (owner is None or re.search(r"(?i)handler|exception|error", ctx.text(owner)[:150])):
+            is_resp = True  # exception handler returning the trace to the framework renderer
+    fn_all = enclosing(n, FUNCTION_LIKE)
+    if is_resp and fn_all is not None and re.search(r"(?i)errors?[./]debug|debug\w*(?:page|view|render)", ctx.text(fn_all)):
+        is_resp = False  # a debug page (`view('errors.debug')`) is shown only when debugging is on
     if is_resp and not DEV_GUARD_RE.search(ctx.text(enclosing(n, {"if_statement"}) or n)):
         out.append(_f("EXCEPTION_DETAILS_IN_RESPONSE", n, "medium", source=f"$e->{name}()",
                       guard="stack trace sent to the client", sink="HTTP response",

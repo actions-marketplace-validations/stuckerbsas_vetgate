@@ -96,6 +96,8 @@ git diff --name-only | vetgate --files-from -
 
 Exit code: `0` clean, `1` findings at or above the threshold, `2` error.
 
+Path context (relative to the scanned folder): `INSECURE_RANDOM` is not reported in seeder / seed-data / dev-tool code, and `HARDCODED_SECRET` under `demo/`, `examples/`, `samples/` is reported at `low`.
+
 Suppress one finding: `// vetgate-ignore: RULE -- reason` on the line or the line above.
 
 ## Configuration

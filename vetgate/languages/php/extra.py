@@ -193,7 +193,10 @@ def _cookie_pair(n, src, out):
         return
     holder = enclosing(n, {"function_call_expression", "return_statement", "assignment_expression"})
     ctxt = node_text(holder, src) if holder is not None else ""
-    if not re.search(r"(?i)cookie|session", ctxt):
+    arr = enclosing(n, {"array_creation_expression"})  # 'secure' beside http_only / same_site: cookie settings
+    siblings = node_text(arr, src) if arr is not None else ""
+    if not re.search(r"(?i)cookie|session", ctxt) and \
+            not re.search(r"(?i)['\"](?:http_?only|same_?site)['\"]", siblings):
         return
     if holder is not None and holder.type == "function_call_expression":
         return  # setcookie/session_set_cookie_params are handled by _cookie

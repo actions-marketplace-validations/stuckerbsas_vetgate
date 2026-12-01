@@ -45,7 +45,7 @@ Files: `.php`, `.phtml`. `vendor/` is skipped (and, below a scanned directory, `
 | SSRF | high | `curl_init`, `curl_setopt(CURLOPT_URL)`, `file_get_contents('http://' . $x)`, Guzzle/`Http::get` with request data leading | fixed scheme + host |
 | OPEN_REDIRECT | medium | `header('Location: ' . $x)`, `redirect($x)`, `redirect()->to/away`, `Redirect::to`, `wp_redirect`, `new RedirectResponse` | relative paths, `wp_safe_redirect` |
 | XSS_RAW_HTML | high | `echo`, `print`, `<?= ?>`, `printf`, `exit($x)`, Blade `{!! request(...) !!}` | `htmlspecialchars`, `e()`, `esc_html` |
-| INSECURE_DESERIALIZATION | high | `unserialize()` of request data | `['allowed_classes' => false]`, `json_decode` |
+| INSECURE_DESERIALIZATION | high | `unserialize()` of request data (`low` when the result is cast to int / float / bool, `intval`, `settype` or `+ 0` before any other use) | `['allowed_classes' => false]`, `json_decode` |
 | XXE | medium | `libxml_disable_entity_loader(false)`, `LIBXML_NOENT` | default flags |
 | HARDCODED_SECRET | high | secret-named variables, properties, constants, array keys and `define()` with a literal; provider key formats; DB URIs with a password | `getenv()`, `env()`, placeholders; translation files |
 | WEAK_CRYPTO | medium | `md5`/`sha1` of a password | `password_hash`; legacy checks inside `hash_equals` or stretching loops |

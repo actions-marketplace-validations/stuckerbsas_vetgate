@@ -53,6 +53,56 @@ def _owned_by_using_or_escape(creation) -> bool:
     return True
 
 
+_STORE_METHODS = {"Add", "AddRange", "Push", "Enqueue", "TryAdd", "Register", "Attach", "Track", "Insert", "Set",
+                  "Append", "Wrap", "Use", "Store", "AddOrUpdate", "TryAddDisposable", "RegisterForDispose"}
+
+
+def _handed_off_or_disposed(ident, src: bytes) -> bool:
+    """One later use of the local: Dispose/Close, `using (x)`, returned/stored/assigned as-is, wrapped in a new object
+    (the wrapper owns it) or given to a storing call. Reading from it (`x.ToArray()`, `x.IsSuccessStatusCode`) or
+    passing it to a plain helper (`Serialize(d, x)`) keeps ownership with the method."""
+    p = ident.parent
+    if p is None:
+        return False
+    if p.type == "member_access_expression":
+        member = p.child_by_field_name("name")
+        return member is not None and node_text(member, src) in {"Dispose", "DisposeAsync", "Close", "ConfigureAwait"}             and p.parent is not None and p.parent.type == "invocation_expression"
+    if p.type in {"conditional_access_expression", "element_access_expression", "invocation_expression"}:
+        return False
+    cur, child = p, ident
+    while cur is not None and cur.type in {"parenthesized_expression", "cast_expression", "await_expression",
+                                          "postfix_unary_expression", "prefix_unary_expression"}:
+        child, cur = cur, cur.parent
+    if cur is None:
+        return False
+    if cur.type in {"return_statement", "arrow_expression_clause", "yield_statement", "using_statement",
+                    "initializer_expression", "anonymous_object_creation_expression", "lambda_expression",
+                    "equals_value_clause", "tuple_expression"}:
+        return True
+    if cur.type == "assignment_expression":
+        return True
+    if cur.type == "argument":
+        al = cur.parent
+        call = al.parent if al is not None else None
+        if call is None:
+            return True
+        if call.type in {"object_creation_expression", "implicit_object_creation_expression"}:
+            ct = call.child_by_field_name("type")
+            cname = node_text(ct, src).split(".")[-1].split("<")[0] if ct is not None else ""
+            return not cname.endswith(("Command", "DataAdapter"))  # a command borrows its connection, a stream wrapper owns
+        if call.type == "invocation_expression":
+            fn = call.child_by_field_name("function")
+            mname = node_text(fn, src).split(".")[-1].split("<")[0] if fn is not None else ""
+            top = call.parent
+            while top is not None and top.type in {"await_expression", "parenthesized_expression"}:
+                top = top.parent
+            if top is not None and top.type == "expression_statement":
+                return mname in _STORE_METHODS
+            return True  # result is used (returned, assigned, nested): ownership may move with it
+        return True
+    return False
+
+
 def _disposed_later(creation, src: bytes) -> bool:
     """The local is disposed, returned, stored or handed off later in the method (ownership moves)."""
     decl = enclosing(creation, {"variable_declarator"})
@@ -63,12 +113,60 @@ def _disposed_later(creation, src: bytes) -> bool:
     name_node = decl.child_by_field_name("name")
     if name_node is None:
         return True
-    name = re.escape(node_text(name_node, src))
-    rest = src[decl.end_byte:method.end_byte].decode("utf-8", errors="ignore")
-    return bool(re.search(
-        rf"using\s*\(\s*(?:var\s+\w+\s*=\s*)?{name}\b|\b{name}\s*\.\s*(?:Dispose|DisposeAsync|Close)\s*\(|"
-        rf"\breturn\s+{name}\b|[(,]\s*{name}\s*[,)]|=\s*{name}\s*;|=>\s*{name}\b|\b{name}\s*\.\s*ConfigureAwait",
-        rest))
+    name = node_text(name_node, src)
+    for n in iter_nodes(method):
+        if n.type == "identifier" and n.start_byte >= decl.end_byte and node_text(n, src) == name                 and _handed_off_or_disposed(n, src):
+            return True
+    return False
+
+
+_HTTP_CALLS = {"GetAsync", "PostAsync", "PutAsync", "DeleteAsync", "PatchAsync", "SendAsync"}
+_FILE_OPENERS = {"OpenRead", "OpenWrite", "Open", "Create", "OpenText", "CreateText", "AppendText"}
+
+
+def _is_http_client(recv: str, src: bytes) -> bool:
+    """The receiver is an HttpClient: named like one, or declared / created as one in this file (an SMS, e-mail or search
+    `client.SendAsync(..)` returns a plain response object, not an HttpResponseMessage)."""
+    tail = recv.split(".")[-1].lstrip("_")
+    if not tail:
+        return False
+    if re.search(r"http", tail, re.I):
+        return True
+    text = src.decode("utf-8", errors="ignore")
+    t = re.escape(tail)
+    return bool(re.search(r"HttpClient\s+_?" + t + r"|_?" + t + r"\s*=[^;]*(?:CreateClient|new\s+HttpClient)\(", text))
+
+
+def _factory_made_disposable(declarator, src: bytes) -> bool:
+    """`HttpResponseMessage r = await http.GetAsync(..)`, `var r = await _client.SendAsync(..)`, `var fs = File.OpenRead(..)`
+    in a plain local (no `using`): the call hands the caller an IDisposable it must dispose."""
+    decl = declarator.parent
+    stmt = decl.parent if decl is not None else None
+    if stmt is None or stmt.type != "local_declaration_statement":
+        return False
+    if any(c.type in {"using", "await"} for c in stmt.children):
+        return False
+    name_node = declarator.child_by_field_name("name")
+    val = [c for c in declarator.children if c.is_named and c is not name_node]
+    if not val:
+        return False
+    e = val[-1]
+    if e.type == "equals_value_clause":
+        inner = [c for c in e.children if c.is_named]
+        e = inner[-1] if inner else None
+    while e is not None and e.type in {"await_expression", "parenthesized_expression"}:
+        inner = [c for c in e.children if c.is_named]
+        e = inner[-1] if inner else None
+    if e is None or e.type != "invocation_expression":
+        return False
+    recv, name = invocation_name(e, src)
+    if recv.split(".")[-1] == "File" and name in _FILE_OPENERS:
+        return True
+    if name in _HTTP_CALLS and _is_http_client(recv, src):
+        t = decl.child_by_field_name("type")
+        ttxt = node_text(t, src) if t is not None else ""
+        return ttxt in {"var", "HttpResponseMessage"}
+    return False
 
 
 def analyze_more(root, src: bytes) -> list[dict]:
@@ -103,6 +201,16 @@ def analyze_more(root, src: bytes) -> list[dict]:
                     sink="handles, sockets, connections",
                     reason=("Undisposed connections/streams leak until GC finalization (connection-pool exhaustion, "
                             "locked files). Declare it with `using var` / `await using var`."),
+                ))
+        elif t == "variable_declarator":
+            if _factory_made_disposable(n, src) and not _disposed_later(n.children[-1], src):
+                out.append(make_finding(
+                    "DISPOSABLE_NOT_DISPOSED", line_of(n),
+                    source="IDisposable returned by a call stored in a local without using",
+                    guard="IDisposable not wrapped in using / await using",
+                    sink="handles, sockets, connections",
+                    reason=("Undisposed responses/streams hold sockets and handles until GC finalization. "
+                            "Declare it with `using var` / `await using var`."),
                 ))
         elif t == "invocation_expression":
             recv, name = invocation_name(n, src)

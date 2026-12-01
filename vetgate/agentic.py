@@ -13,7 +13,8 @@ BROAD_CATCH_SILENT_RETURN  medium  catch-all in an auth / token / permission fun
                                    the error is swallowed and the caller cannot tell failure from "no data"
 NOT_IMPLEMENTED_STUB       low     NotImplementedException / throw new Error("not implemented") / an empty function
                                    whose only content is a TODO comment
-GATE_BYPASS                low     the code silences a check: @ts-ignore, @ts-nocheck, bare eslint-disable,
+GATE_BYPASS                low     the code silences a check: bare @ts-ignore / @ts-nocheck (one with a reason after it,
+                                   `@ts-ignore -- legacy typings`, is accepted), bare eslint-disable,
                                    bare #pragma warning disable, phpstan / psalm / phpcs blanket ignores, NOSONAR,
                                    nosemgrep, any vetgate-ignore, git `--no-verify` / HUSKY=0 in code
 TEST_WEAKENED              low     (test files) skipped / focused tests, always-true assertions, empty test bodies
@@ -384,7 +385,8 @@ def _not_implemented(root, src, masked, lang, module):
 # ------------------------------------------------------------------ GATE_BYPASS
 
 GATE_COMMENT_RES = [
-    (re.compile(r"@ts-(?:ignore|nocheck)\b"), "TypeScript check disabled"),
+    # a reason after the directive (`@ts-ignore -- legacy typings`, `@ts-ignore: vendor bug`) makes it a documented ignore
+    (re.compile(r"@ts-(?:ignore|nocheck)\b(?!\s*(?:[-:–—]+\s*)?[A-Za-z(\[].{7,})"), "TypeScript check disabled"),
     (re.compile(r"eslint-disable(?:-next-line|-line)?\s*(?:\*/\s*)?$"), "eslint disabled for every rule"),
     (re.compile(r"@phpstan-ignore(?:-line|-next-line)?\b"), "phpstan error ignored"),
     (re.compile(r"(?i)@psalm-suppress\s+all\b"), "psalm disabled"),
@@ -518,14 +520,16 @@ def is_test_path(path: Path, is_test_file) -> bool:
 def _llm_sinks(root, src: bytes, masked: bytes, lang: str, module: str) -> list[dict]:
     """LLM_OUTPUT_TO_SINK (vetgate/llm.py) on every outermost function (nested ones are part of its text), only in
     files that use an LLM SDK."""
-    from .llm import LLM_CALL_RE, SDK_MARKER_RE, analyze_function
-    if not SDK_MARKER_RE.search(src.decode("utf-8", errors="ignore"))             or not LLM_CALL_RE.search(masked.decode("utf-8", errors="ignore")):
+    from .llm import SDK_MARKER_RE, analyze_function, llm_call_re
+    call_re = llm_call_re(masked.decode("utf-8", errors="ignore"))
+    if not SDK_MARKER_RE.search(src.decode("utf-8", errors="ignore"))             or not call_re.search(masked.decode("utf-8", errors="ignore")):
         return []
     out = []
     for fn in _walk(root, FUNCTION_TYPES[lang]):
         if enclosing_fn(fn, lang) is None:
             out += analyze_function(masked[fn.start_byte:fn.end_byte].decode("utf-8", errors="ignore"), _line(fn),
-                                    module, src[fn.start_byte:fn.end_byte].decode("utf-8", errors="ignore"))
+                                    module, src[fn.start_byte:fn.end_byte].decode("utf-8", errors="ignore"),
+                                    call_re)
     return out
 
 

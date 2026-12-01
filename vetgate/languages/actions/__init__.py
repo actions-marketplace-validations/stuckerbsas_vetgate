@@ -10,7 +10,9 @@ GHA_PERMISSIONS_BROAD  medium  `permissions: write-all`
                        low     no `permissions:` block anywhere: the token gets the repository default (often write)
 GHA_ACTION_UNPINNED    low     third-party `uses: owner/repo@tag-or-branch` (not a 40-char commit SHA), docker image
                                without a digest; first-party `actions/*` and `github/*` and local `./` actions are fine
-GATE_BYPASS            low     `continue-on-error: true` (a failing step no longer fails the job); escalated by the hook
+GATE_BYPASS            low     `continue-on-error: true` (a failing step no longer fails the job); `git commit / push
+                               --no-verify` or HUSKY=0 in a `run:` step or a shell script (*.sh, *.bash); escalated by
+                               the hook
 """
 import re
 from pathlib import Path
@@ -18,7 +20,8 @@ from pathlib import Path
 from ...core import make_finding, short
 
 NAME = "actions"
-EXTENSIONS = {".yml", ".yaml"}
+EXTENSIONS = {".yml", ".yaml", ".sh", ".bash"}
+SHELL_SUFFIXES = {".sh", ".bash"}
 MATCH_BY_NAME = True
 FOCUSES = {"security": "actions-security", "practices": "actions-practices"}
 MAX_BYTES = 1_000_000
@@ -27,6 +30,8 @@ MAX_BYTES = 1_000_000
 def accepts(path: Path) -> bool:
     if path.suffix.lower() not in EXTENSIONS:
         return False
+    if path.suffix.lower() in SHELL_SUFFIXES:
+        return True  # only the git-hook bypass check runs on shell scripts
     parent = path.parent
     if parent.name == "workflows" and parent.parent.name == ".github":
         return True
@@ -58,6 +63,8 @@ PR_FETCH_RE = re.compile(r"(?i)\bgh\s+pr\s+checkout\b|\bgit\s+(?:fetch|checkout|
 TRIGGER_RE = re.compile(r"\b(?:pull_request_target|workflow_run)\b")
 PERM_BLOCK_RE = re.compile(r"^\s*permissions\s*:")
 WRITE_ALL_RE = re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")
+HOOK_SKIP_RE = re.compile(r"\bgit\s+(?:-\w+\s+\S+\s+)*(?:commit|push|merge|rebase|cherry-pick|am|revert)\b[^|;&]*\s--no-verify\b|"
+                          r"\bHUSKY\s*=\s*0\b|\bHUSKY_SKIP_HOOKS\b")
 CONTINUE_RE = re.compile(r"^\s*(?:-\s+)?continue-on-error\s*:\s*['\"]?true\b")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FIRST_PARTY = ("actions/", "github/")
@@ -105,11 +112,27 @@ def _script_lines(lines: list[str]):
         i = j
 
 
+def _hook_skip(n: int, line: str) -> dict:
+    return _f("GATE_BYPASS", n, "low", source=short(line.strip(), 80),
+              guard="git hooks skipped: the commit / push checks do not run", sink="CI gate",
+              reason="Fix what the hook reports instead of bypassing it.",
+              module="actions-practices", escalate=True, language=NAME)
+
+
+def _shell_gate_bypass(lines: list[str], focuses: list[str]) -> list[dict]:
+    if "practices" not in focuses:
+        return []
+    return [_hook_skip(i, ln) for i, ln in enumerate(lines, start=1)
+            if not ln.lstrip().startswith("#") and HOOK_SKIP_RE.search(ln.split(" #")[0])]
+
+
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
     if len(source) > MAX_BYTES:
         return [], False
     text = source.decode("utf-8", errors="ignore")
     lines = text.splitlines()
+    if path.suffix.lower() in SHELL_SUFFIXES:
+        return _shell_gate_bypass(lines, focuses), False
     code = [_yaml_code(ln) for ln in lines]
     out: list[dict] = []
     if "security" in focuses:
@@ -175,6 +198,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
                 sink="every job of the workflow",
                 reason="Add a top-level permissions: block (contents: read) and widen it per job."))
     if "practices" in focuses:
+        out += [_hook_skip(n, ln) for n, ln in _script_lines(lines)
+                if not ln.lstrip().startswith("#") and HOOK_SKIP_RE.search(_yaml_code(ln))]
         for i, c in enumerate(code, start=1):
             if CONTINUE_RE.match(c):
                 out.append(_f(

@@ -9,6 +9,7 @@ from ...core import make_finding
 from ...thresholds import get as threshold
 from .common import CALL_TYPES, FUNCTION_LIKE, call_args, call_name, enclosing, iter_nodes, line_of, node_text
 
+_CLOSURES = {"arrow_function", "anonymous_function", "anonymous_function_creation_expression"}  # callbacks belong to their parent
 DEBUG_FUNCS = {"var_dump", "print_r", "var_export", "dd", "dump", "debug_zval_dump", "ddd", "debug_print_backtrace"}
 
 
@@ -25,7 +26,7 @@ def _self_call(fn, src: bytes):
         return None
     name = node_text(name_n, src)
     for c in iter_nodes(body):
-        if c.type not in CALL_TYPES or enclosing(c, FUNCTION_LIKE - {"arrow_function"}).id != fn.id:
+        if c.type not in CALL_TYPES or enclosing(c, FUNCTION_LIKE - _CLOSURES).id != fn.id:
             continue
         recv, cname = call_name(c, src)
         if cname != name:

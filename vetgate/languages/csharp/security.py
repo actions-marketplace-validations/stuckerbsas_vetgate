@@ -6,7 +6,7 @@ import re
 
 from . import security_extra, security_web
 from .common import (
-    HTTP_ATTR_NAMES, STRING_NODES, TaintAnalyzer, call_arguments, collect_const_names,
+    FUNCTION_LIKE, HTTP_ATTR_NAMES, REQUEST_SOURCE_RE, SAFE_TYPE_RE, STRING_NODES, TaintAnalyzer, call_arguments, collect_const_names,
     dynamic_parts, enclosing, enclosing_member_name, extract_attribute_names, invocation_name,
     is_string_building, iter_nodes, line_of, make_finding, node_text, short,
 )
@@ -31,7 +31,7 @@ AUTH_ATTR_NAMES = {"Authorize", "AuthorizeAttribute", "AllowAnonymous", "AllowAn
 SECRET_PATTERNS = [
     ("Google API key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
     ("GitHub personal access token", re.compile(r"ghp_[0-9A-Za-z]{36}")),
-    ("OpenAI-style secret key", re.compile(r"(?<![0-9A-Za-z_\-])sk-(?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{20,}")),
+    ("OpenAI-style secret key", re.compile(r"(?<![0-9A-Za-z_\-])sk-(?:(?:proj|svcacct|admin|ant-api\d+)-)?(?=[0-9A-Za-z_\-]*[0-9])[0-9A-Za-z_\-]{20,}")),
     ("PEM private key", re.compile(r"-----BEGIN (?![A-Z ]*(?:FAKE|EXAMPLE|DUMMY|TEST))[A-Z ]*PRIVATE KEY-----(?:\\n|\\r|\s)*[A-Za-z0-9+/=]{40,}")),
     ("connection string password", re.compile(
         r"(?:^|;)\s*(?:Password|Pwd)\s*=\s*(?!field\b|parameter\b|missing\b|required\b|empty\b)[^;\"'\s]{6,}",
@@ -531,7 +531,7 @@ def _all_parts_safe(parts: list[str]) -> bool:
 
 def _sql_detail(source: list[str], guard: str) -> dict:
     uniq = list(dict.fromkeys(s for s in source if s))
-    return {"source": ", ".join(uniq[:5]) or None, "guard": guard, "_parts": uniq}
+    return {"source": ", ".join(uniq[:5]) or None, "guard": guard, "_parts": uniq, "_all": uniq}
 
 
 class _SqlFlowTracer:
@@ -780,11 +780,169 @@ def run_sql_taint(code: str, include_dapper: bool = False, regex_code: str | Non
     if not any(h in low_code for h in SINK_HINTS) and not (include_dapper and any(h in low_code for h in DAPPER_HINTS)):
         return []
     sql_hits = find_dynamic_sql_lines(regex_code or code, include_dapper=include_dapper, root=root, src=src)
-    return [
-        make_finding("SQL_INJ", ln, confidence=0.9, source=d["source"], guard=d["guard"],
-                     sink="SQL command execution", reason=SQL_REASON)
-        for ln, d in sql_hits.items()
-    ]
+    flow = _SqlFlow(TaintAnalyzer(root, src), src) if root is not None and src is not None else None
+    out = []
+    for ln, d in sql_hits.items():
+        origin = _sql_request_origin(root, flow, ln, d.get("_all") or []) if flow is not None else "unknown"
+        if origin:
+            out.append(make_finding("SQL_INJ", ln, confidence=0.9, source=d["source"], guard=d["guard"],
+                                    sink="SQL command execution", reason=SQL_REASON))
+        else:  # only constants / locals with no request data reach the text: a smell, not an injection
+            out.append(make_finding("SQL_INJ", ln, severity="low", confidence=0.5, source=d["source"],
+                                    guard=d["guard"] + "; built only from constants/locals, no request data or string parameter",
+                                    sink="SQL command execution", reason=SQL_REASON))
+    return out
+
+
+def _innermost_scope(root, line: int):
+    best = None
+    for n in iter_nodes(root):
+        if n.type in FUNCTION_LIKE and n.start_point[0] + 1 <= line <= n.end_point[0] + 1:
+            if best is None or n.start_byte >= best.start_byte:
+                best = n
+    return best
+
+
+
+_EXTRA_SAFE_TYPES = {"sbyte", "ushort", "Int16", "UInt16", "UInt32", "UInt64", "Single", "Byte", "DateOnly", "TimeOnly",
+                     "CancellationToken", "System.Guid", "System.DateTime", "Guid", "int", "long"}
+
+
+def _is_private(method, src: bytes) -> bool:
+    if method.type == "local_function_statement":
+        return True
+    mods = {node_text(c, src) for c in method.children if c.type == "modifier"}
+    return not mods & {"public", "protected", "internal"}
+
+
+_TEST_DATA_ATTR_RE = re.compile(r"\b(?:Theory|InlineData|MemberData|ClassData|TestCase|TestCaseSource|DataRow|DataTestMethod)\b")
+
+
+def _has_test_data_attrs(method, src: bytes) -> bool:
+    return any(c.type == "attribute_list" and _TEST_DATA_ATTR_RE.search(node_text(c, src)) for c in method.children)
+
+
+class _SqlFlow:
+    """Per-file view of which parameters may carry outside input (see `taint`)."""
+
+    def __init__(self, ta, src: bytes):
+        self.ta, self.src = ta, src
+        self.cache: dict[int, dict[str, str]] = {}
+        self.busy: set[int] = set()  # scopes being computed: reaching one again means recursion
+        self.callers: dict[int, list] = {}
+        self.enums = {node_text(n.child_by_field_name("name"), src) for n in iter_nodes(ta.root)
+                      if n.type == "enum_declaration" and n.child_by_field_name("name") is not None}
+        for n in iter_nodes(ta.root):
+            if n.type == "invocation_expression":
+                for m in ta._local_callees(n):
+                    self.callers.setdefault(m.id, []).append(n)
+
+    def safe_type(self, ptxt: str) -> bool:
+        """Provably non-injectable parameter type: numbers, bool, Guid, date/time, same-file enums (nullable and
+        collections of those). Anything else (strings, DTOs, objects, unknown types) may carry outside text."""
+        base = ptxt.rstrip("?")
+        m = re.fullmatch(r"(?:List|IList|IEnumerable|ICollection|IReadOnlyList|IReadOnlyCollection|HashSet|Nullable)<(.+)>", base)
+        if m:
+            base = m.group(1).rstrip("?")
+        base = re.sub(r"\[\]$", "", base)
+        return bool(SAFE_TYPE_RE.match(base) or base in _EXTRA_SAFE_TYPES or base in self.enums)
+
+    def param_from_input(self, method, idx: int) -> bool:
+        """A text parameter may carry outside input: the method is reachable from other files, or some
+        same-file caller passes request data or a value that is itself such a parameter."""
+        if _has_test_data_attrs(method, self.src):
+            return False  # test parameters come from attribute literals / data sources
+        if not _is_private(method, self.src):
+            return True
+        for inv in self.callers.get(method.id, []):
+            args = call_arguments(inv)
+            if idx >= len(args):
+                continue
+            caller = self.ta.scope_of(inv)
+            if caller is None or caller.id in self.busy:
+                return True  # top level or recursion: do not claim it is safe
+            if self.ta.expr_taint(args[idx], self.taint(caller)):
+                return True
+        return False
+
+    def taint(self, scope) -> dict[str, str]:
+        """Request taint plus text-typed parameters that may carry outside input.
+
+        A string parameter of a public/internal method is data from a caller the analysis cannot see (often
+        another file), so it counts as possible input. A private helper's parameter counts only when a
+        same-file caller passes such data. Constants, literals and non-text values (Guid, int) are safe.
+        """
+        if scope.id in self.cache:
+            return self.cache[scope.id]
+        ta, src = self.ta, self.src
+        self.busy.add(scope.id)
+        chain, sc = [], scope
+        while sc is not None:
+            chain.append(sc)
+            sc = ta.scope_of(sc)
+        taint: dict[str, str] = {}
+        for sc in reversed(chain):
+            if sc.type not in {"method_declaration", "local_function_statement", "constructor_declaration"}:
+                continue
+            nm = sc.child_by_field_name("name")
+            owner = node_text(nm, src) if nm is not None else "method"
+            for i, prm in enumerate(ta._params(sc)):
+                pn, pt = prm.child_by_field_name("name"), prm.child_by_field_name("type")
+                if pn is None or pt is None:
+                    continue
+                ptxt = re.sub(r"\b(?:System\.)?String\b", "string", node_text(pt, src).replace(" ", ""))
+                if not self.safe_type(ptxt) and self.param_from_input(sc, i):
+                    taint[node_text(pn, src)] = f"text parameter '{node_text(pn, src)}' of {owner}()"
+        taint.update(ta.tainted(scope))
+        ta._propagate(scope.child_by_field_name("body") or scope, taint, "any")
+        self.busy.discard(scope.id)
+        self.cache[scope.id] = taint
+        return taint
+
+    def taint_in(self, scope, texts: set[str], found: set[str]) -> str | None:
+        taint = self.taint(scope)
+        for n in iter_nodes(scope):
+            if n.is_named and n.type not in STRING_NODES:
+                t = node_text(n, self.src).strip()
+                if t in texts:
+                    found.add(t)
+                    o = self.ta.expr_taint(n, taint)
+                    if o:
+                        return o
+        return None
+
+
+def _sql_request_origin(root, flow, line: int, parts: list[str]) -> str | None:
+    """Origin if any dynamic SQL part carries HTTP request data (same-file taint), else None."""
+    texts, lines = set(), {line}
+    for p in parts:
+        m = re.search(r"line (\d+)\)?$", p)
+        if p.startswith("(") and m:
+            lines.add(int(m.group(1)))
+            continue
+        if REQUEST_SOURCE_RE.search(p):
+            return f"HTTP request data '{short(p, 60)}'"
+        t = re.sub(r"\.ToString\(\)$", "", p.strip())
+        if t and not re.fullmatch(r"\{*\d+\}*", t):  # {{0}} placeholders are not values
+            texts.add(t)
+    found: set[str] = set()
+    for ln in lines:
+        scope = _innermost_scope(root, ln)
+        if scope is None:
+            continue
+        o = flow.taint_in(scope, texts, found)
+        if o:
+            return o
+    missing = texts - found  # text built in another helper (call-site seeded): look in every scope of the file
+    if missing:
+        seen: set[str] = set()
+        for scope in (n for n in iter_nodes(root) if n.type in FUNCTION_LIKE):
+            o = flow.taint_in(scope, missing, seen)
+            if o:
+                return o
+        if missing - seen:  # a part this lookup cannot place in the tree: do not claim it is safe
+            return "unresolved dynamic SQL part"
+    return None
 
 
 def analyze(root, src: bytes, code: str, *, include_dapper: bool = False, **_) -> list[dict]:

@@ -10,7 +10,7 @@ post-edit hook and the pre-commit gate.
 | `GHA_PERMISSIONS_BROAD` | medium | security | `permissions: write-all` |
 | `GHA_PERMISSIONS_BROAD` | low | security | no `permissions:` block in the file: the token gets the repository default |
 | `GHA_ACTION_UNPINNED` | low | security | a third-party `uses: owner/repo@v1` / `@main` that is not a 40-character commit SHA, or `docker://image` without a digest. `actions/*`, `github/*` and local `./` actions are not flagged. |
-| `GATE_BYPASS` | low* | practices | `continue-on-error: true` |
+| `GATE_BYPASS` | low* | practices | `continue-on-error: true`; `git commit / push --no-verify` or `HUSKY=0` in a `run:` step or a shell script (`*.sh`, `*.bash`) |
 
 \* Shown once by the post-edit hook when just added (see docs/rules/agentic.md).
 

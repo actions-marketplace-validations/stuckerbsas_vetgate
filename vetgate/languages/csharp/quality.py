@@ -103,8 +103,8 @@ def analyze(root, src: bytes, code: str, thresholds: dict | None = None, **_) ->
         if t in {"method_declaration", "local_function_statement"}:
             name_node = n.child_by_field_name("name")
             mname = node_text(name_node, src) if name_node is not None else "?"
-            header = node_text(n, src).split("{", 1)[0]
             body = n.child_by_field_name("body")
+            header = node_text(n, src).split("{", 1)[0]
             # entry points only: an ordinary async method's caller can still handle the exception
             if re.search(r"\basync\b", header) and body is not None and body.type == "block" and _unguarded(body):
                 kind = _entry_point(n, src, mname, groups)

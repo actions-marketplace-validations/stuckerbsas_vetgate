@@ -329,6 +329,63 @@ def rule_insecure_random(node, src: bytes, ctx: dict, out: list):
     ))
 
 
+RANDOM_DRAWS = {"Next", "NextBytes", "NextInt64", "NextDouble", "NextSingle"}
+
+
+def _random_members(cls, src: bytes) -> set[str]:
+    """Names of fields/properties of this class that hold a System.Random (`private readonly Random _rng = new();`)."""
+    names: set[str] = set()
+    body = cls.child_by_field_name("body")
+    for m in (body.children if body is not None else []):
+        txt = node_text(m, src)
+        if m.type == "field_declaration":
+            decl = next((c for c in m.children if c.type == "variable_declaration"), None)
+            t = decl.child_by_field_name("type") if decl is not None else None
+            typed = t is not None and node_text(t, src).split(".")[-1] == "Random"
+            for d in (decl.children if decl is not None else []):
+                if d.type == "variable_declarator":
+                    nm = d.child_by_field_name("name") or d.children[0]
+                    if typed or re.search(r"\bnew\s+Random\b|\bRandom\.Shared\b", node_text(d, src)):
+                        names.add(node_text(nm, src))
+        elif m.type == "property_declaration":
+            t = m.child_by_field_name("type")
+            nm = m.child_by_field_name("name")
+            if nm is not None and ((t is not None and node_text(t, src).split(".")[-1] == "Random")
+                                   or re.search(r"=>?\s*(?:new\s+Random\b|Random\.Shared\b)", txt)):
+                names.add(node_text(nm, src))
+    return names
+
+
+def rule_insecure_random_member(node, src: bytes, ctx: dict, out: list):
+    """`_rng.Next(..)` where `_rng` is a Random field, drawn inside a token/secret-named member (the `new Random()`
+    is declared elsewhere, so rule_insecure_random never sees the security context)."""
+    recv, name = invocation_name(node, src)
+    if name not in RANDOM_DRAWS or not recv or "." in recv.replace("this.", ""):
+        return
+    cls = enclosing(node, {"class_declaration", "struct_declaration"})
+    if cls is None:
+        return
+    cache = ctx.setdefault("_random_members", {})
+    members = cache.get(cls.id)
+    if members is None:
+        members = cache[cls.id] = _random_members(cls, src)
+    if recv.replace("this.", "") not in members:
+        return
+    stmt = enclosing(node, {"local_declaration_statement", "expression_statement", "return_statement",
+                            "arrow_expression_clause"})
+    context = " ".join(filter(None, [enclosing_member_name(node, src), node_text(stmt, src) if stmt is not None else ""]))
+    if RANDOM_BENIGN_RE.search(context) or not RANDOM_SECURITY_RE.search(context):
+        return
+    out.append(make_finding(
+        "INSECURE_RANDOM", line_of(node), severity=RULE_SEVERITY["INSECURE_RANDOM"],
+        source=f"System.Random ({recv}.{name}) in '{short(enclosing_member_name(node, src) or 'member', 40)}'",
+        guard="non-cryptographic PRNG used for a secret/token value",
+        sink="security token / secret generation",
+        reason=("System.Random output is predictable from a few samples, so generated tokens, codes or passwords "
+                "can be guessed. Use RandomNumberGenerator.GetBytes / GetInt32."),
+    ))
+
+
 def rule_cors_permissive(node, src: bytes, ctx: dict, out: list):
     if node.type != "invocation_expression":
         return
@@ -372,6 +429,8 @@ def run(node, src: bytes, ctx: dict, out: list, hints: dict):
             rule_insecure_random(node, src, ctx, out)
     if t == "object_creation_expression" and hints["random"]:
         rule_insecure_random(node, src, ctx, out)
+    if t == "invocation_expression" and hints["random"]:
+        rule_insecure_random_member(node, src, ctx, out)
     if t == "invocation_expression" and hints["cors"]:
         rule_cors_permissive(node, src, ctx, out)
 

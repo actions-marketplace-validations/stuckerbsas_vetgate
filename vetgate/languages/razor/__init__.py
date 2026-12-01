@@ -18,6 +18,7 @@ SAFE_ARG_RE = re.compile(
     r"^\s*(?:@?\"[^\"]*\"|(?:string\.Format\(\s*)?(?:[\w.]*\.)?T\(|Url\.\w+\(|Html\.(?:Action|Partial|ActionLink|RouteLink)|'[^']*'|nameof\(|Localizer\[|L\[|T\[|_localizer|Resources?\.|SharedResources|"
     r"Json\.Serialize\(|JsonSerializer\.Serialize\(|JsonConvert\.SerializeObject\(|Html\.Encode|HtmlEncoder|"
     r"[\w.]*[Ss]anitiz\w*\(|[\w.]*[Ee]ncode\w*\(|string\.Empty|\"\"|null)")
+MONEY_ARG_RE = re.compile(r"^[\w.?]*\.\w*(?:Price|Total|Tax|Discount|Amount|Subtotal|Fee)\w*$")  # server-formatted money
 REQUEST_RE = re.compile(r"\b(?:Request|Context\.Request|HttpContext\.Request|ViewContext\.HttpContext\.Request|"
                         r"Query|Form|RouteData|QueryString)\b")
 
@@ -47,7 +48,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     for m in RAW_START_RE.finditer(text):
         cast = "MarkupString)" in m.group(0).replace(" ", "")
         arg = _arg_after(text, m.end(), cast).strip()
-        if not arg or SAFE_ARG_RE.match(arg):
+        if not arg or SAFE_ARG_RE.match(arg) or MONEY_ARG_RE.match(arg):
             continue
         line = next(i for i in range(len(line_starts) - 1, -1, -1) if line_starts[i] <= m.start()) + 1
         from_request = bool(REQUEST_RE.search(arg))

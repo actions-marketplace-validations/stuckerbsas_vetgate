@@ -213,6 +213,49 @@ def finalize(path: Path, findings: list[dict], min_severity: str, source: bytes 
     return kept
 
 
+# ------------------------------------------------------------------ path context
+
+# Directory names that mark code which never runs in front of users' secrets or tokens.
+SEED_DIR_RE = re.compile(r"(?i)^(?:seeders?|seeds?|seed[-_.]?data|dev[-_.]?tools?|devtools?)$")
+SEED_FILE_RE = re.compile(r"(?i)(?:seeders?|seed[-_.]?data)\.\w+$|^seed\.\w+$")
+DEMO_DIR_RE = re.compile(r"(?i)^(?:demos?|examples?|samples?)$")
+SEED_NOISE_RULES = {"INSECURE_RANDOM"}  # data generators draw random values that are not secrets or tokens
+DEMO_DOWNGRADE_RULES = {"HARDCODED_SECRET"}  # sample keys in demo code: still shown, but not a release blocker
+
+
+def path_parts(path: Path, base: Path | None = None) -> tuple[str, ...]:
+    """Directory parts of `path` relative to the scan root (or the cwd), so that a `demo` folder above the scanned
+    project does not count. Falls back to no directories at all."""
+    for root in (base, Path.cwd()):
+        if root is None:
+            continue
+        try:
+            return path.resolve().relative_to(root.resolve()).parts[:-1]
+        except (ValueError, OSError):
+            continue
+    return ()
+
+
+def apply_path_context(path: Path, findings: list[dict], base: Path | None = None) -> list[dict]:
+    """Seeder / seed-data / dev-tool code is treated like test code for INSECURE_RANDOM (dropped); findings of
+    DEMO_DOWNGRADE_RULES under demo / example / sample directories are kept but reported at low."""
+    if not findings:
+        return findings
+    dirs = path_parts(path, base)
+    seed = any(SEED_DIR_RE.match(d) for d in dirs) or bool(SEED_FILE_RE.search(path.name))
+    demo = any(DEMO_DIR_RE.match(d) for d in dirs)
+    if not (seed or demo):
+        return findings
+    out = []
+    for f in findings:
+        if seed and f["rule"] in SEED_NOISE_RULES:
+            continue
+        if demo and f["rule"] in DEMO_DOWNGRADE_RULES and SEVERITY_RANK[f["severity"]] > SEVERITY_RANK["low"]:
+            f = {**f, "severity": "low"}
+        out.append(f)
+    return out
+
+
 # ------------------------------------------------------------------ file selection
 
 def _git(cwd: Path, *args: str) -> str:

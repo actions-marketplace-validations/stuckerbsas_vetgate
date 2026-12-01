@@ -192,6 +192,7 @@ def run(args) -> tuple[dict, int]:
                 skipped.setdefault(lang.NAME, set()).add(x)
         source = f.read_bytes()
         findings, syntax_errors = lang.analyze(f, source, active, options)
+        findings = core.apply_path_context(f, findings, targets[0] if targets and targets[0].is_dir() else None)
         for fd in findings:
             fd.setdefault("language", lang.NAME)
         apply_severity(findings, cfg)

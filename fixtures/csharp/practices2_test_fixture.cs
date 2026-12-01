@@ -32,6 +32,42 @@ public sealed class Practices2Variants : ControllerBase
         return 1;
     }
 
+    // 2b. disposed later, handed off, or owned by a field: not reported
+    private Stream _kept;
+    public void Keep(string path)
+    {
+        var s = File.OpenRead(path);
+        _kept = s;
+    }
+    public int DisposedExplicitly(string cs)
+    {
+        var conn = new SqlConnection(cs);
+        conn.Open();
+        conn.Dispose();
+        return 1;
+    }
+    public Stream HandedBack(string path)
+    {
+        var s = File.OpenRead(path);
+        return s;
+    }
+    public void LeaksFile(string path)
+    {
+        var f = File.OpenRead(path); // EXPECT: DISPOSABLE_NOT_DISPOSED
+        f.ReadByte();
+    }
+    public async Task<string> LeaksResponse(HttpClient http, string url)
+    {
+        var r = await http.GetAsync(url); // EXPECT: DISPOSABLE_NOT_DISPOSED
+        return await r.Content.ReadAsStringAsync();
+    }
+    // a non-HTTP client's SendAsync returns a plain result object, nothing to dispose
+    public async Task<bool> SmsOk(SmsClient smsClient)
+    {
+        var r = await smsClient.SendAsync("1", "hi");
+        return r.Ok;
+    }
+
     // 3. Count() > 0
     public bool HasItems(IEnumerable<int> xs) => xs.Count() > 0; // EXPECT: COUNT_INSTEAD_OF_ANY
 

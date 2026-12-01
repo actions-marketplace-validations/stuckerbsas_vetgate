@@ -56,7 +56,7 @@ SANITIZERS = {"intval", "floatval", "boolval", "abs", "absint", "count", "strlen
 SANITIZER_NAME_RE = re.compile(r"(?i)^(?:sanitiz|validat|escape|esc_|encode|clean|safe|whitelist|allowlist|quote)")
 VALIDATOR_NAME_RE = re.compile(r"(?i)^(?:wp_)?(?:check|valid|verify|is_valid|is_allowed|is_safe|assert_valid)")
 VALIDATORS = {"in_array", "is_numeric", "ctype_digit", "ctype_alnum", "ctype_alpha", "ctype_xdigit", "preg_match",
-              "filter_var", "array_key_exists", "is_int", "is_integer", "checkdate", "array_search"}
+              "filter_var", "array_key_exists", "is_int", "is_integer", "checkdate", "array_search", "settype"}
 CAST_KILL_RE = re.compile(r"(?i)^\(\s*(?:int|integer|float|double|bool|boolean)\s*\)")
 
 
@@ -201,6 +201,15 @@ def _own_host(txt: str) -> bool:
     return bool(re.match(r"""^\$_SERVER\[\s*['"](?:SERVER_NAME|HTTP_HOST)['"]\s*\]$""", txt.strip()))
 
 
+# Branching constructs: node type -> child types that start an alternative branch. A clean assignment in one
+# alternative must not erase taint set by another, so the env is reset at each alternative and joined at the end.
+BRANCH_ALTS = {
+    "if_statement": {"else_if_clause", "else_clause"},
+    "switch_block": {"case_statement", "default_statement"},
+    "try_statement": {"catch_clause", "finally_clause"},
+}
+
+
 class TaintAnalyzer:
     """Flow-ordered taint per scope. `env_at(node)` is the tainted-variable set when node is reached."""
 
@@ -209,8 +218,16 @@ class TaintAnalyzer:
         self._snap: dict[int, frozenset] = {}
         self._scope_of: dict[int, int] = {}
         self._validated_reads = self._validated_subscripts(root)
-        for sc in scopes(root):
-            self._run(sc)
+        # Same-file getters: (kind, lower name) -> origin, for functions / methods that return request data.
+        self._getters: dict[tuple[str, str], str] = {}
+        fns = [sc for sc in scopes(root) if sc.type in {"function_definition", "method_declaration"}]
+        for _ in range(3):  # small fixed point: getter -> getter chains
+            for sc in scopes(root):
+                self._run(sc)
+            found = self._find_getters(fns)
+            if found == self._getters:
+                break
+            self._getters = found
 
     # ---------------------------------------------------------- sources
     def is_source(self, n) -> str | None:
@@ -310,6 +327,9 @@ class TaintAnalyzer:
                     r = self.tainted(a, env)
                     if r:
                         return r
+            g = self._getters.get(("fn" if t == "function_call_expression" else "method", low))
+            if g and name not in REQUEST_METHODS:
+                return g
             return None
         return None
 
@@ -477,7 +497,7 @@ class TaintAnalyzer:
         for n in scope_nodes(sc):
             if n.type in CALL_TYPES:
                 if self._is_validator(n):
-                    for a in call_args(n)[:2]:
+                    for a in call_args(n)[:3]:
                         if a.type == "variable_name":
                             out.add(node_text(a, self.src))
             elif n.type == "binary_expression":
@@ -496,6 +516,25 @@ class TaintAnalyzer:
                             out.add(node_text(c, self.src))
         return out
 
+    def _find_getters(self, fns) -> dict[tuple[str, str], str]:
+        out: dict[tuple[str, str], str] = {}
+        for sc in fns:
+            nm = sc.child_by_field_name("name")
+            if nm is None:
+                continue
+            name = node_text(nm, self.src)
+            if name in REQUEST_METHODS or name.lower() in SANITIZERS or SANITIZER_NAME_RE.match(name):
+                continue
+            for n in scope_nodes(sc):
+                if n.type == "return_statement" and n.named_children and n.id in self._snap:
+                    self._cur_scope = self._scope_of.get(n.id, sc.id)
+                    r = self.tainted(n.named_children[0], self._snap[n.id])
+                    if r:
+                        kind = "fn" if sc.type == "function_definition" else "method"
+                        out.setdefault((kind, name.lower()), f"{r} -> returned by {name}()")
+                        break
+        return out
+
     def _run(self, sc):
         src = self.src
         validated = self._validated(sc)
@@ -505,8 +544,27 @@ class TaintAnalyzer:
         self._cur_scope = sc.id
         sid = sc.id
         for _ in range(2):  # second pass approximates loops
+            ctxs: list[dict] = []  # open if / switch / try: env before it, union of finished branch ends
             for n in scope_nodes(sc):
+                while ctxs and n.start_byte >= ctxs[-1]["end"]:
+                    c = ctxs.pop()
+                    if c["alt"]:
+                        env |= c["acc"]
+                        if not c["closed"]:
+                            env |= c["pre"]
+                if ctxs and n.parent is not None and n.parent.id == ctxs[-1]["id"] and                         n.type in BRANCH_ALTS[ctxs[-1]["kind"]]:
+                    c = ctxs[-1]
+                    c["acc"] |= env
+                    c["alt"] = True
+                    if c["kind"] != "try_statement":
+                        env.clear()
+                        env |= c["pre"]
+                    if n.type in {"else_clause", "default_statement"}:
+                        c["closed"] = True
                 self._snap[n.id] = frozenset(env)
+                if n.type in BRANCH_ALTS:
+                    ctxs.append({"id": n.id, "kind": n.type, "end": n.end_byte, "pre": set(env),
+                                 "acc": set(), "alt": False, "closed": False})
                 self._scope_of[n.id] = sid
                 if n.type in {"assignment_expression", "augmented_assignment_expression"}:
                     left = n.child_by_field_name("left")
@@ -521,6 +579,10 @@ class TaintAnalyzer:
                         continue
                     r = self.tainted(right, env)
                     if n.type == "augmented_assignment_expression":
+                        aop = n.child_by_field_name("operator")
+                        if aop is not None and aop.type in {"+=", "-=", "*=", "/=", "%=", "**="}:
+                            env.discard(nm)  # arithmetic always yields a number
+                            continue
                         if r and nm not in validated:
                             env.add(nm)
                         continue
@@ -538,6 +600,12 @@ class TaintAnalyzer:
                             for v in iter_nodes(c):
                                 if v.type == "variable_name" and node_text(v, src) not in validated:
                                     env.add(node_text(v, src))
+            while ctxs:
+                c = ctxs.pop()
+                if c["alt"]:
+                    env |= c["acc"]
+                    if not c["closed"]:
+                        env |= c["pre"]
         # call-site parameter seeding is not done: helpers only see their own sources
 
     def env_at(self, node) -> frozenset:

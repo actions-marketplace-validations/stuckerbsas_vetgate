@@ -147,6 +147,16 @@ public sealed class WebVariantsController : Controller
     public string SafeResetToken() => RandomNumberGenerator.GetInt32(100000, 999999).ToString();
 
     public TimeSpan SafeRetryJitter() => TimeSpan.FromMilliseconds(new Random().Next(50, 250));
+
+    // a shared Random field drawn in a token-named member
+    private readonly Random _rng = new Random();
+
+    public string NewApiToken()
+    {
+        return _rng.Next(100000, 999999).ToString(); // EXPECT: INSECURE_RANDOM
+    }
+
+    public int NextShuffleIndex(int n) => _rng.Next(n);
 }
 
 public static class AuthSetup

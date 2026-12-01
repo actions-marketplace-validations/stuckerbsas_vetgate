@@ -30,7 +30,18 @@ Deterministic, offline, one function at a time, single file.
 - The four low rules above are heuristics: low severity, shown once by the hook. `IDOR_UNSCOPED_LOOKUP` and
   `UNBOUNDED_EXPORT` stay quiet on admin or public routes; `AUTH_NO_RATE_LIMIT` stays quiet on form pages
   (`showLoginForm`), when a limiter package is declared (`express-rate-limit`...), on Laravel throttles /
-  password broker, and on ASP.NET `PasswordSignInAsync` with lockout on.
+  password broker, on ASP.NET `PasswordSignInAsync` with lockout on, and when the repo mounts a limiter globally
+  (`UseRateLimiter` / `AddRateLimiter`, `app.use(rateLimit(...))`, Laravel `throttle` middleware, nginx `limit_req`;
+  found by `vetgate/globallimit.py`, one cached walk of the non-test sources per project root).
+
+## Recall notes
+
+- `MASS_ASSIGNMENT_ROLE` also follows `const { role } = req.body`, `$role = $request->input('role')` and `forceFill($request->all())`; a write to a user record outside any sign-up / profile context is low.
+- `ADMIN_ROUTE_NO_ROLE` counts a login-only guard (`[Authorize]`, `UseGuards(JwtGuard)`, `middleware('auth')`, `IsGranted('IS_AUTHENTICATED_FULLY')`) on an admin controller, `MapGroup` or route group as missing a role; a policy name or a role argument is a role check.
+- `AUTH_NO_RATE_LIMIT`: a handler that compares a password, hash or reset token is a login whatever its name.
+- `UNBOUNDED_EXPORT`: `content-disposition: attachment` and `streamDownload` mark an export; `stream` / `StreamDownload` alone do not bound it.
+- `AUTH_NO_RATE_LIMIT` is quiet for files under `strategies/`, `middleware/`, `guards/` and `policies/` (they verify a presented token; they do not take credentials).
+- `MASS_ASSIGNMENT_ROLE` does not treat `level` as a role; a controller whose name only suggests users / members counts as a create context only when the handler writes to a user record. `EXCEPTION_DETAILS_IN_RESPONSE` ignores PHP debug-page renderers (`view('errors.debug')`).
 
 ## Overlaps
 
@@ -58,4 +69,4 @@ deliberately vulnerable app (uploads in DVWA `low.php`, Vulnerable-Web-Applicati
 the sign-up body in vulnerable-node). The real-world apps (Ghost, strapi, cal.com, n8n, BookStack, monica, koel,
 symfony/demo, Sylius, woocommerce, nopCommerce, eShop, OrchardCore, jellyfin, bitwarden, Umbraco) have 0 at
 medium or above. The low heuristics report 58 hits, mostly `AUTH_NO_RATE_LIMIT` where the limiter is set
-globally (see Limits). DVWA `medium.php` trusts the client MIME type and is missed.
+globally (now detected repo-wide, see Limits). DVWA `medium.php` trusts the client MIME type and is missed.

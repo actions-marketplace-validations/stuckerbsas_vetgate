@@ -1,7 +1,7 @@
 """nodejs debug / quality / practices rules (all low; reported, never blocking)."""
 import re
 
-from .common import FUNCTION_LIKE, callee, call_args, enclosing, iter_nodes, line_of, make_finding, node_text
+from .common import NEXT_HANDLER_NAMES, FUNCTION_LIKE, callee, call_args, enclosing, iter_nodes, line_of, make_finding, node_text
 
 SYNC_FS = {"readFileSync", "writeFileSync", "appendFileSync", "existsSync", "readdirSync", "statSync",
            "mkdirSync", "unlinkSync", "copyFileSync", "execSync", "spawnSync"}
@@ -13,9 +13,38 @@ def _f(rule, node, module, **kw):
     return f
 
 
+_REQ_PARAMS = {"req", "request", "ctx", "context"}
+_RES_PARAMS = {"res", "response", "reply", "next"}
+_NEST_ROUTE_DECORATORS = {"Get", "Post", "Put", "Patch", "Delete", "All", "Head", "Options"}
+
+
+def _is_request_function(fn, src: bytes) -> bool:
+    """A function that is a request handler by shape: Next.js `export function POST()`, Nest `@Get()` method, or the
+    (req, res[, next]) / (request, reply) / (ctx, next) signature of Express, Fastify and Koa handlers and middleware."""
+    name = _fn_name(fn, src)
+    if name in NEXT_HANDLER_NAMES:
+        return True
+    if fn.type == "method_definition" and any(
+            c.type == "decorator" and re.match(r"@(\w+)", node_text(c, src)) and
+            re.match(r"@(\w+)", node_text(c, src)).group(1) in _NEST_ROUTE_DECORATORS for c in fn.children):
+        return True
+    plist = fn.child_by_field_name("parameters")
+    if plist is None:
+        return False
+    names = []
+    for c in plist.children:
+        if c.type == "required_parameter" or c.type == "optional_parameter":
+            c = c.child_by_field_name("pattern") or c
+        if c.type == "identifier":
+            names.append(node_text(c, src))
+    return len(names) >= 2 and names[0] in _REQ_PARAMS and names[1] in _RES_PARAMS
+
+
 def _in_handler(node, src: bytes) -> bool:
     fn = enclosing(node, FUNCTION_LIKE)
     while fn is not None:
+        if _is_request_function(fn, src):
+            return True
         p = fn.parent
         if p is not None and p.type == "arguments" and p.parent is not None and p.parent.type == "call_expression":
             recv, name = callee(p.parent, src)

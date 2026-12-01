@@ -38,6 +38,7 @@ jobs:
       - uses: docker://alpine:3.20 # EXPECT: GHA_ACTION_UNPINNED
       - run: npm test
         continue-on-error: true # EXPECT: GATE_BYPASS
+      - run: git commit -m "wip" --no-verify # EXPECT: GATE_BYPASS
       - run: echo "${{ github.sha }} ${{ github.event.issue.number }}"
       - run: |
           if [ "${{ startsWith(github.head_ref, 'release/') }}" = "true" ]; then echo release; fi

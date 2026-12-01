@@ -31,10 +31,14 @@ MERGE_FNS = {"merge", "mergeWith", "defaultsDeep", "set", "setWith", "extend", "
 LOG_RECEIVERS_RE = re.compile(r"(?i)^(?:console|logger|log|this\.logger|this\.log|pino|winston|fastify\.log|req\.log)$")
 LOG_METHODS = {"log", "info", "warn", "error", "debug", "trace", "fatal", "verbose"}
 SENSITIVE_NAME_RE = re.compile(r"(?i)^(?:.*_)?(?:password|passwd|pwd|secret|client_?secret|api_?key|access_?token|"
-                               r"refresh_?token|id_?token|token|private_?key|connection_?string|otp|jwt)$")
+                               r"refresh_?token|id_?token|token|private_?key|connection_?string|otp|jwt|"
+                               r"authorization)$|(?-i:^[A-Za-z0-9]*"
+                               r"(?:Password|Passwd|Secret|ApiKey|PrivateKey|AccessToken|RefreshToken|ConnectionString)$)")
 NOT_SENSITIVE_RE = re.compile(r"(?i)id$|count|length|type|expir|name$|url$|header|provider|policy|status|path|hash$")
 SECRET_KEY_RE = re.compile(r"(?i)^(?:secret|client_?secret|jwt_?secret|session_?secret|api_?key|apikey|password|"
                            r"private_?key|access_?token|auth_?token|signing_?key|token_?secret|cookie_?secret)$")
+SECRET_SUFFIX_RE = re.compile(r"(?i)^[a-z0-9_.$]*?(?:secret|password|passwd|api_?key|private_?key|access_?token|"
+                              r"auth_?token|api_?token|signing_?key)$")  # prefixed: dbPassword, stripeWebhookSecret
 PLACEHOLDER_RE = re.compile(
     r"(?i)^(?:|\s+|<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|changeme|change_me|your[-_ ].*|xxx+|\*+|replace.*|todo|tbd|"
     r"secret|password|example.*|placeholder|dummy|sample|test|keyboard cat|default|none|null|undefined|"
@@ -50,6 +54,7 @@ PROVIDER_PATTERNS = [
     ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("Slack token", re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}")),
     ("Stripe secret key", re.compile(r"sk_live_[0-9A-Za-z]{16,}")),
+    ("Stripe webhook secret", re.compile(r"(?<![0-9A-Za-z_])whsec_[0-9A-Za-z]{16,}")),
     ("PEM private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\[rn]|\s)*[A-Za-z0-9+/=]{40,}")),
 ]
 CONN_URI_RE = re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql)://"
@@ -415,11 +420,18 @@ def rule_dom_xss(node, ctx: Ctx, out):
                 re.search(r"(?i)DOMPurify|sanitize|xss\(|escape", node_text(v, ctx.src)[:60]):
             return
     origin = ctx.taint.taint_at(node, value)
+    if not origin and NUMERIC_VALUE_RE.match(node_text(value, ctx.src).strip()):
+        return  # a count / length / index written into the DOM cannot carry markup
     out.append(_f("XSS_RAW_HTML", node, "high" if origin else "low", confidence=1.0 if origin else 0.5,
                   source=origin or f"value '{short(node_text(value, ctx.src), 50)}'",
                   guard=f"{label} bypasses HTML escaping", sink=f"DOM ({label})",
                   reason=("URL/request data rendered as markup runs attacker scripts." if origin else
                           "Raw HTML from props/state/API data is stored XSS if it ever contains user input; sanitize it (DOMPurify) or render text.")))
+
+
+NUMERIC_VALUE_RE = re.compile(r"^(?:Number|parseInt|parseFloat)\([^()]*\)$|"
+                              r"^[\w.?]*(?:\.length|[Cc]ount|[Ll]ineCount|[Ii]ndex)(?:\([^()]*\))?$|"
+                              r"^[\w.]*(?:[Cc]ount|[Ll]ength)\w*\((?:[^()]|\([^()]*\))*\)$")
 
 
 def rule_proto_pollution(node, ctx: Ctx, out):
@@ -590,19 +602,49 @@ def rule_jwt(node, ctx: Ctx, out):
                                  "session data). Load the key from env / a secret store and rotate it."))
 
 
+def _handler_error_param(node, ctx: Ctx):
+    """Name of the error parameter of Express error middleware `(err, req, res, next)` or of a Nest
+    exception filter's `catch(exception, host)`; None for any other function."""
+    if node.type not in {"arrow_function", "function_expression", "function", "function_declaration", "method_definition"}:
+        return None
+    params = node.child_by_field_name("parameters")
+    if params is None:
+        return None
+    plist = [c for c in params.named_children if c.type not in {"comment", "decorator"}]
+    if not plist:
+        return None
+    first = plist[0]
+    if first.type == "required_parameter":
+        first = first.child_by_field_name("pattern") or first
+    if first.type != "identifier":
+        return None
+    if len(plist) == 4 and node.type != "method_definition":
+        return node_text(first, ctx.src)
+    if node.type == "method_definition" and len(plist) == 2:
+        nm = node.child_by_field_name("name")
+        cls = enclosing(node, {"class_declaration", "class"})
+        if nm is not None and node_text(nm, ctx.src) == "catch" and cls is not None and                 re.search(r"@Catch\b|ExceptionFilter", node_text(cls, ctx.src)[:400]):
+            return node_text(first, ctx.src)
+    return None
+
+
 def rule_exception_leak(node, ctx: Ctx, out):
-    if node.type != "catch_clause":
-        return
-    param = node.child_by_field_name("parameter")
-    body = node.child_by_field_name("body")
-    if param is None or body is None or param.type != "identifier":
-        return
-    ename = node_text(param, ctx.src)
+    if node.type == "catch_clause":
+        param = node.child_by_field_name("parameter")
+        body = node.child_by_field_name("body")
+        if param is None or body is None or param.type != "identifier":
+            return
+        ename = node_text(param, ctx.src)
+    else:
+        ename = _handler_error_param(node, ctx)
+        body = node.child_by_field_name("body")
+        if ename is None or body is None:
+            return
     for n in iter_nodes(body, FUNCTION_LIKE):
         if n.type != "call_expression":
             continue
         recv, name = callee(n, ctx.src)
-        if not (name in {"send", "json", "end", "write"} and re.search(r"\b(?:res|response|reply)\b", recv)) and \
+        if not (name in {"send", "json", "end", "write"} and re.search(r"\b(?:res|response|reply)\b|getResponse\s*\(", recv)) and \
                 not (name == "json" and recv in {"Response", "NextResponse"}):
             continue
         txt = node_text(n.child_by_field_name("arguments"), ctx.src)
@@ -643,7 +685,7 @@ def rule_secrets(node, ctx: Ctx, out):
         key = node_text(p.child_by_field_name("name"), ctx.src)
     elif p is not None and p.type == "assignment_expression":
         key = node_text(p.child_by_field_name("left"), ctx.src).split(".")[-1]
-    if key and SECRET_KEY_RE.match(key) and _looks_secret(val) and not _in_example(node, ctx) and not ctx.is_i18n:
+    if key and (SECRET_KEY_RE.match(key) or SECRET_SUFFIX_RE.match(key)) and _looks_secret(val) and not _in_example(node, ctx) and not ctx.is_i18n:
         out.append(_secret(node, f"literal assigned to '{key}'", ctx))
 
 
@@ -655,6 +697,11 @@ def _looks_secret(val: str) -> bool:
         return False
     if re.fullmatch(r"[a-z]+(?:[_.-][a-z]+)*", val) or re.fullmatch(r"[A-Z]+(?:_[A-Z]+)*", val):
         return False  # column / field / constant names: access_token, client_secret, TOKEN_PLACEHOLDER
+    if re.search(r"(?i)(?:^|[_.-])(?:test|demo|fake|mock|sample|local)(?:[_.-]|$)", val) or re.search(r"[_.-]$", val):
+        return False  # test credentials and key prefixes ('n8n_api_')
+    parts = re.split(r"[_.-]", val)
+    if len(parts) >= 2 and all(re.fullmatch(r"[A-Za-z]+\d?[A-Za-z]*", x) and len(x) <= 12 for x in parts):
+        return False  # readable identifier / env var name ('N8N_LICENSE_ACTIVATION_KEY'), not random material
     if not val.isascii() or not re.search(r"\d", val):
         return False  # UI labels and translations ('Contraseña', 'API-Schlüssel') have no digits
     return True
@@ -756,7 +803,8 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             rule_props(n, ctx, out)
         elif t == "jsx_attribute":
             rule_dom_xss(n, ctx, out)
-        elif t == "catch_clause":
+        elif t == "catch_clause" or t in {"arrow_function", "function_expression", "function", "function_declaration",
+                                          "method_definition"}:
             rule_exception_leak(n, ctx, out)
         elif t in STRING_NODES:
             rule_secrets(n, ctx, out)

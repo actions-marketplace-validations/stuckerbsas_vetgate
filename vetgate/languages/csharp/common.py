@@ -270,6 +270,33 @@ def is_string_building(expr, const_names: set[str], source_bytes: bytes) -> bool
     return False
 
 
+def _branch_slots(node) -> dict[int, int]:
+    """Branch containers above `node` -> id of the alternative holding it (if consequence/alternative,
+    switch section, try body / catch / finally)."""
+    out: dict[int, int] = {}
+    child, p = node, node.parent
+    while p is not None:
+        t = p.type
+        if t == "if_statement":
+            cond = p.child_by_field_name("condition")
+            if cond is None or cond.id != child.id:
+                out[p.id] = child.id
+        elif t == "switch_body" and child.type == "switch_section":
+            out[p.id] = child.id
+        elif t == "try_statement" and child.type in {"block", "catch_clause", "finally_clause"}:
+            out[p.id] = child.id
+        child, p = p, p.parent
+    return out
+
+
+def _in_sibling_branches(a, b) -> bool:
+    """True when nodes a and b sit in different alternatives of one if / switch / try."""
+    sa = _branch_slots(a)
+    if not sa:
+        return False
+    return any(k in sa and sa[k] != v for k, v in _branch_slots(b).items())
+
+
 # --------------------------------------------------------------------------------------
 # Intra-procedural taint
 # --------------------------------------------------------------------------------------
@@ -299,6 +326,8 @@ class TaintAnalyzer:
         self._seeds_ready = not self.methods
         self._summaries: dict[int, set[int]] = {}
         self._summary_busy: set[int] = set()
+        self._src_summaries: dict[tuple, str | None] = {}
+        self._src_busy: set[tuple] = set()
 
     # ---------------------------------------------------------------- same-file helpers
     @staticmethod
@@ -331,6 +360,7 @@ class TaintAnalyzer:
         invocations = [n for n in iter_nodes(self.root) if n.type == "invocation_expression" and self._local_callees(n)]
         for _ in range(3):  # small fixed point: helper -> helper chains
             self._cache.clear()
+            self._src_summaries.clear()
             seeds: dict[tuple, str] = {}
             for inv in invocations:
                 scope = self.scope_of(inv)
@@ -348,6 +378,7 @@ class TaintAnalyzer:
                 break
             self.call_seeds = seeds
         self._cache.clear()
+        self._src_summaries.clear()
 
     def returns_param(self, method) -> set[int]:
         """Indexes of parameters whose data can reach this method's return value."""
@@ -403,6 +434,7 @@ class TaintAnalyzer:
         return taint
 
     def _propagate(self, body, taint: dict, mode: str):
+        sites: dict[str, object] = {}  # name -> node that last tainted it (for branch-union decisions)
         for n in iter_nodes(body, FUNCTION_LIKE):
             if n is not body and n.type in FUNCTION_LIKE:
                 continue
@@ -411,24 +443,59 @@ class TaintAnalyzer:
                 vals = [c for c in n.children if c.is_named and c is not name and c.type != "bracketed_argument_list"]
                 if name is None or not vals:
                     continue
-                self._assign(taint, node_text(name, self.src), vals[-1], mode)
+                self._assign(taint, node_text(name, self.src), vals[-1], mode, n, sites)
             elif n.type == "assignment_expression":
                 left = n.child_by_field_name("left")
                 right = n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
-                    self._assign(taint, node_text(left, self.src), right, mode)
+                    self._assign(taint, node_text(left, self.src), right, mode, n, sites)
             elif n.type == "foreach_statement":
                 left = n.child_by_field_name("left")
                 right = n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
-                    self._assign(taint, node_text(left, self.src), right, "any")
+                    self._assign(taint, node_text(left, self.src), right, "any", n, sites)
 
-    def _assign(self, taint: dict, name: str, value, mode: str = "any"):
+    def _assign(self, taint: dict, name: str, value, mode: str = "any", node=None, sites: dict | None = None):
         origin = self.leading_taint(value, taint) if mode == "leading" else self.expr_taint(value, taint)
         if origin:
             taint[name] = origin
+            if sites is not None:
+                sites[name] = node
         else:
+            # A clean assignment in one branch (else / other case / catch) must not erase taint another
+            # branch of the same if / switch / try may have set: taint is the union over branches.
+            site = sites.get(name) if sites is not None else None
+            if site is not None and node is not None and name in taint and _in_sibling_branches(site, node):
+                return
             taint.pop(name, None)
+            if sites is not None:
+                sites.pop(name, None)
+
+    def returns_source(self, method, mode: str = "any") -> str | None:
+        """Origin if this same-file method returns request data (a getter such as `private string GetInput()`)."""
+        key = (method.id, mode)
+        if key in self._src_summaries:
+            return self._src_summaries[key]
+        if key in self._src_busy:
+            return None
+        self._src_busy.add(key)
+        out = None
+        body = method.child_by_field_name("body") or next(
+            (c for c in method.children if c.type == "arrow_expression_clause"), None)
+        if body is not None:
+            taint = self.tainted(method, mode)
+            rets = [body] if body.type == "arrow_expression_clause" else [
+                r for r in iter_nodes(body, FUNCTION_LIKE) if r.type == "return_statement"]
+            for r in rets:
+                vals = [c for c in r.children if c.is_named]
+                if not vals:
+                    continue
+                out = self.leading_taint(vals[-1], taint) if mode == "leading" else self.expr_taint(vals[-1], taint)
+                if out:
+                    break
+        self._src_busy.discard(key)
+        self._src_summaries[key] = out
+        return out
 
     def leading_taint(self, expr, taint: dict[str, str]) -> str | None:
         """Origin if tainted data controls the beginning of expr's string value (e.g. a URL's scheme/host)."""
@@ -483,6 +550,9 @@ class TaintAnalyzer:
                         hit = self.leading_taint(args[i], taint)
                         if hit:
                             return f"{hit} -> returned by {name}()"
+                src = self.returns_source(m, "leading")
+                if src:
+                    return f"{src} -> returned by {name}()"
             return None
         return None
 
@@ -570,6 +640,9 @@ class TaintAnalyzer:
                         hit = self.expr_taint(args[i], taint)
                         if hit:
                             return f"{hit} -> returned by {name}()"
+                src = self.returns_source(m)
+                if src:
+                    return f"{src} -> returned by {name}()"
             return None
         if t == "element_access_expression":
             if REQUEST_SOURCE_RE.search(txt):

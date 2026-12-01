@@ -58,6 +58,8 @@ HTML_CALLS = re.compile(r"Html\.Raw|HtmlString|insertAdjacentHTML|document\.writ
 ASSIGN_SINK_RE = re.compile(r"\.(?:innerHTML|outerHTML)\s*[+]?=\s*(?P<rhs>.+)$|dangerouslySetInnerHTML\s*=\s*"
                             r"\{\{\s*__html\s*:\s*(?P<jsx>[^}]+)\}\}")
 NAME_RE = re.compile(r"\$?[A-Za-z_]\w*")
+# `table[parsed.action]`: the model only picks a key; the value comes from a table written in the code (allow-list)
+TABLE_LOOKUP_RE = re.compile(r"^\s*(?:await\s+)?(?P<base>\$?[A-Za-z_]\w*)\s*\[[^\]]+\]\s*(?:(?:\?\?|\|\|)[^\[]*)?;?\s*$")
 
 
 def _names(lhs: str) -> set[str]:
@@ -102,9 +104,23 @@ def _dangerous_text(line: str, raw: str, m: re.Match, kind: str) -> str:
     return args[0]
 
 
-def analyze_function(body_text: str, first_line: int, module: str, raw_text: str | None = None) -> list[dict]:
+CLIENT_DECL_RE = re.compile(r"(\$?[A-Za-z_]\w*)\s*(?::[^=]+)?=\s*new\s+(?:Anthropic|AnthropicBedrock|AnthropicVertex)\b")
+
+
+def llm_call_re(file_text: str) -> re.Pattern:
+    """LLM_CALL_RE plus `.messages.create(` on variables the file builds with `new Anthropic(...)` (any name: `client`,
+    `ai`...): the generic pattern only trusts receivers whose name says anthropic / claude / llm."""
+    names = {m.group(1).lstrip("$") for m in CLIENT_DECL_RE.finditer(file_text)}
+    if not names:
+        return LLM_CALL_RE
+    alt = "|".join(re.escape(n) for n in sorted(names))
+    return re.compile(LLM_CALL_RE.pattern + rf"|(?<![\w.])(?:this\.)?(?:{alt})(?:\.beta)?\.messages\.(?:create|stream)\s*\(")
+
+
+def analyze_function(body_text: str, first_line: int, module: str, raw_text: str | None = None,
+                     call_re: re.Pattern = LLM_CALL_RE) -> list[dict]:
     """`body_text`: masked function text, `raw_text`: the same text unmasked; returns LLM_OUTPUT_TO_SINK findings."""
-    if not LLM_CALL_RE.search(body_text):
+    if not call_re.search(body_text):
         return []
     lines = body_text.splitlines()
     raw_lines = (raw_text or body_text).splitlines()
@@ -117,7 +133,10 @@ def analyze_function(body_text: str, first_line: int, module: str, raw_text: str
             rhs = m.group("rhs")
             if VALIDATED_RE.search(rhs):
                 continue
-            if LLM_CALL_RE.search(rhs) or _mentions(rhs, tainted):
+            tl = TABLE_LOOKUP_RE.match(rhs)
+            if tl and tl.group("base") not in tainted and not call_re.search(rhs):
+                continue
+            if call_re.search(rhs) or _mentions(rhs, tainted):
                 tainted |= _names(m.group("lhs").strip())
     if not tainted:
         return []

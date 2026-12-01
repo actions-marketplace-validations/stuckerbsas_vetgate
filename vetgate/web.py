@@ -20,6 +20,7 @@ place (`yield_to`): one finding per problem, the next one shows after the first 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from .core import make_finding, short
 from .payments import Tracker, Unit, tokens
@@ -28,7 +29,7 @@ from .payments import Tracker, Unit, tokens
 
 ROLE_FIELDS = {"role", "roles", "rolename", "roleid", "roleids", "userrole", "userroles", "usertype", "accounttype",
                "accesslevel", "isadmin", "admin", "issuperuser", "superuser", "issuperadmin", "superadmin", "isstaff",
-               "staff", "permissions", "permission", "privileges", "privilege", "isowner", "ismoderator", "level"}
+               "staff", "permissions", "permission", "privileges", "privilege", "isowner", "ismoderator"}
 REGISTER_RE = re.compile(r"\b(?:register\w*|registration|signup|sign up|create (?:user|account)|"
                          r"new (?:user|account)|onboard\w*)\b")
 PROFILE_RE = re.compile(r"\b(?:profile|me|my account|update (?:user|me|profile|account)|edit (?:user|profile|account)|"
@@ -51,7 +52,8 @@ BODY_BIND = {
     "php": re.compile(
         r"\b\w*(?:User|Account|Member)\w*\s*::\s*(?P<force>force)?(?:create|firstOrCreate|updateOrCreate|insert)\s*\(\s*"
         r"(?:\$request->(?:all|input|post)\(\s*\)|\$_POST\b)|"
-        r"\$\w*(?:user|account|member)\w*\s*->\s*(?P<force2>force)?(?:fill|update)\s*\(\s*"
+        r"(?:\$\w*(?:user|account|member)\w*|\$request\s*->\s*user\s*\(\s*\)|(?:auth\s*\(\s*\)|Auth\s*::)\s*"
+        r"(?:->\s*)?user\s*\(\s*\))\s*->\s*(?P<force2>force)?(?:fill|update)\s*\(\s*"
         r"(?:\$request->(?:all|input|post)\(\s*\)|\$_POST\b)", re.I),
 }
 CS_ENTITY_PARAM_RE = re.compile(r"\(\s*(?:\[FromBody\]\s*)?(?:(?:Application|App|Identity)?User|Account|Member)\s+"
@@ -68,7 +70,26 @@ WRITE_AFTER_FILTER_RE = re.compile(r"(?i)update|save|\bset\b|\$set|fill|create|i
 def _filter_read(before: str) -> bool:
     """The read sits in a query filter (where / find), not in the values written after it."""
     ms = list(FILTER_BEFORE_RE.finditer(before))
-    return bool(ms) and not WRITE_AFTER_FILTER_RE.search(before[ms[-1].start():])
+    if not ms or WRITE_AFTER_FILTER_RE.search(before[ms[-1].start():]):
+        return False
+    depth = 0
+    for ch in before[ms[-1].end():]:  # `where: { id: x }, data: { role: <here>`: the where clause is already closed
+        depth += ch in "{([" 
+        depth -= ch in "})]"
+        if depth < 0:
+            return False
+        if depth == 0 and ch in "})]":
+            return False
+    return True
+
+
+CREATE_VERBS = {"create", "add", "store", "insert", "post", "new", "save"}
+USER_WORDS = {"user", "users", "account", "accounts", "member", "members"}
+USER_WRITE_RE = re.compile(r"(?i)\b(?:\w*\.)?(?:user|users|account|accounts|member|members)\w*\s*\.\s*"
+                           r"(?:create|add\w*|update\w*|upsert|insert\w*|findByIdAndUpdate|findOneAndUpdate|build|save)\s*\(|"
+                           r"\b(?:User|Account|Member)\w*\s*::\s*(?:create|update\w*|insert|firstOrCreate)\s*\(|"
+                           r"\b\w*(?:user|account|member)\w*\s*->\s*(?:fill|update|save|forceFill)\s*\(|"
+                           r"\bnew\s+(?:\w*User|Account|Member)\b")  # the write goes to a user record
 
 
 def _context_level(unit: Unit) -> str | None:
@@ -77,6 +98,9 @@ def _context_level(unit: Unit) -> str | None:
         return "register"
     if PROFILE_RE.search(ctx):
         return "profile"
+    toks = tokens(unit.name)
+    if toks and toks[0] in CREATE_VERBS and USER_WORDS & set(tokens(unit.context)):
+        return "create" if USER_WRITE_RE.search(unit.text) else None  # POST /users -> Create(...) in a users controller
     return None
 
 
@@ -84,29 +108,45 @@ def mass_assignment_role(unit: Unit, lang: str, module: str) -> list[dict]:
     if not unit.endpoint:
         return []
     level = _context_level(unit)
-    if level is None or ADMIN_RE.search(unit.name + " " + unit.context + " " + unit.guard_text):
+    if ADMIN_RE.search(unit.name + " " + unit.context + " " + unit.guard_text):
         return []
     lines = unit.text.split("\n")
     tr = Tracker(unit)
     hits, checked = [], False
     for i, ln in enumerate(lines):
-        for _, start, segs, end, _ in tr.chains(ln):
-            if not segs or not _role_field(segs[-1]):
+        for r, start, segs, end, _ in tr.chains(ln):
+            if segs:
+                field = segs[-1]
+            elif _role_field(r) and WRITE_LINE_RE.search(ln[:start]):
+                field = r  # `const { role } = req.body` ... User.create({ ..., role })
+            else:
+                continue
+            if not _role_field(field):
                 continue
             if _filter_read(ln[:start]):
                 continue
             if CHECK_LINE_RE.search(ln):
                 checked = True
-            elif WRITE_LINE_RE.search(ln[end:]) or WRITE_LINE_RE.search(ln[:start]):
+            elif not segs or WRITE_LINE_RE.search(ln[end:]) or WRITE_LINE_RE.search(ln[:start]):
+                if level is None and not USER_WRITE_RE.search(" ".join(lines[max(0, i - 3):i + 2])):
+                    continue  # no sign-up / profile context: only a write to a user record counts
                 hits.append((i, ln[start:end].strip()))
+    # a local copy of the role (`$role = $request->input('role')`) compared or allow-listed on a later line
+    for ln in lines:
+        if CHECK_LINE_RE.search(ln) and not re.match(r"\s*(?:const|let|var)\b", ln):
+            for m in re.finditer(r"\$?\b(\w+)\b", ln):
+                if _role_field(m.group(1)) and m.group(1) in tr.roots:
+                    checked = True
+    if level is None and not hits:
+        return []
     out = []
     if hits and not checked and not ADMIN_CHECK_RE.search(unit.text):
         i, expr = hits[0]
-        sev = "high" if level == "register" else "medium"
+        sev = "high" if level == "register" else ("low" if level is None else "medium")
         out.append(_mass(unit, i, expr, sev, module, "a role / admin flag read from the request is stored"))
         return out
     bind = BODY_BIND.get(lang)
-    if bind is not None:
+    if bind is not None and level is not None:
         for i, ln in enumerate(lines):
             m = bind.search(ln)
             if not m:
@@ -118,7 +158,7 @@ def mass_assignment_role(unit: Unit, lang: str, module: str) -> list[dict]:
             out.append(_mass(unit, i, m.group(0).strip(), "low" if soft else "medium", module,
                              "the whole request body is bound to the user record"))
             return out
-    if lang == "csharp":
+    if lang == "csharp" and level is not None:
         head = unit.text[:600]
         m = CS_ENTITY_PARAM_RE.search(head)
         if m:
@@ -152,7 +192,7 @@ CS_UPLOAD_RE = re.compile(r"\bIFormFile\b|\.Form\.Files\b|\bIFormFileCollection\
 SAVE_RE = re.compile(
     r"move_uploaded_file\s*\(|->move\s*\(|->storeAs\s*\(|->storePubliclyAs\s*\(|"
     r"File\.(?:Create|WriteAllBytes\w*|OpenWrite|Move|Copy)\s*\(|new\s+FileStream\s*\(|\.SaveAs\w*\s*\(|"
-    r"\.mv\s*\(|\b(?:fs\w*\.)?(?:writeFile\w*|createWriteStream|rename\w*|copyFile\w*)\s*\(|"
+    r"file_put_contents\s*\(|\.mv\s*\(|\b(?:fs\w*\.)?(?:writeFile\w*|createWriteStream|rename\w*|copyFile\w*)\s*\(|"
     r"\b(?:cb|callback|done)\s*\(\s*null\s*,")
 ALLOW_RE = re.compile(
     r"(?i)allowed|whitelist|allow_?list|permitted|accepted_?(?:types|ext\w*)|valid_?(?:types|ext\w*)|"
@@ -176,6 +216,7 @@ def unsafe_file_upload(unit: Unit, file_text: str, lang: str, module: str) -> li
         name_re = CS_CLIENT_NAME_RE
     if lang == "nodejs":  # const f = req.files.avatar; ... f.name
         fvars = re.findall(r"(\w+)\s*=\s*[\w.]*\.files\s*(?:\.\w+|\[[^\]\n]+\])\s*;?\s*$", text, re.M)
+        fvars += re.findall(r"(\w+)\s*=\s*\w*[fF]orm\w*\.get\s*\(\s*['\"]\w+['\"]\s*\)", text)  # formData().get('file')
         if fvars:
             name_re = re.compile(name_re.pattern + "|" + "|".join(r"\b" + re.escape(v) + r"\.name\b" for v in fvars))
     if not name_re.search(text) or not SAVE_RE.search(text) or ALLOW_RE.search(text):
@@ -237,6 +278,13 @@ WEBSHELL = {
          "assembly loaded from an embedded base64 payload"),
     ],
 }
+# decoded into a variable first, executed on a later line: (variable regex, executor template with {v})
+DECODED_VAR = {
+    "nodejs": (re.compile(r"\b(\w+)\s*=\s*(?:await\s+)?(?:Buffer\.from\s*\([^;]*?['\"]base64['\"]|atob\s*\()"),
+               r"(?<![\w.])(?:eval|Function|new\s+Function|vm\.run\w+)\s*\(\s*{v}\b"),
+    "csharp": (re.compile(r"\b(\w+)\s*=\s*Convert\.FromBase64String\s*\("),
+               r"\bAssembly\.(?:Load|UnsafeLoadFrom)\s*\(\s*{v}\b"),
+}
 PHP_DECODED_VAR_RE = re.compile(r"(\$\w+)\s*=\s*@?\s*(?:" + PHP_DECODE + r"\s*\(\s*@?\s*)+")
 
 
@@ -269,6 +317,13 @@ def webshell(text: str, lang: str, module: str) -> list[dict]:
             if ex:
                 pos = m.end() + ex.start()
                 add(pos, "decoded payload executed", text[pos:pos + 80])
+    dv = DECODED_VAR.get(lang)
+    if dv is not None:
+        for m in dv[0].finditer(text):
+            ex = re.search(dv[1].replace("{v}", re.escape(m.group(1))), text[m.end():])
+            if ex:
+                pos = m.end() + ex.start()
+                add(pos, "decoded payload executed", text[pos:pos + 80])
     return out
 
 
@@ -279,11 +334,12 @@ def webshell(text: str, lang: str, module: str) -> list[dict]:
 AUTH_RE = re.compile(r"(?i)\bAuthorize\b|authenticat|requireAuth|requireLogin|isAuthenticated|ensureLoggedIn|passport|"
                      r"\bjwt\b|verifyToken|\bprotect\b|withAuth|AuthGuard|UseGuards|->middleware\(\s*\[?\s*['\"]auth|"
                      r"middleware\(\s*\[?\s*['\"]auth|\bAuth::|\bauth\(\)|getServerSession|currentUser|req\.user\b|"
-                     r"User\.Identity|ClaimsPrincipal|\$_SESSION|IsGranted|clerk|supabase\.auth|lucia")
+                     r"User\.Identity|ClaimsPrincipal|\$_SESSION|IsGranted|clerk|supabase\.auth|lucia|RequireAuthorization|getSession\b")
 ROLE_RE = re.compile(r"Roles\s*=|Policy\s*=|RequireRole|IsInRole|hasRole|hasAnyRole|RolesGuard|@Roles|requireRole|"
                      r"checkRole|[Rr]equire_?[Aa]dmin|isAdmin|is_admin|ensureAdmin|adminOnly|onlyAdmin|AdminGuard|"
-                     r"AdminMiddleware|AdminPolicy|\bcan:|->can\s*\(|Gate::|\bauthorize\s*\(|@PreAuthorize|"
-                     r"\brole\s*[!=]==?|\.roles?\s*(?:[!=]==?|\.includes|\.some)|IsGranted|denyAccessUnlessGranted|"
+                     r"AdminMiddleware|AdminPolicy|\bcan:|\brole:|->can\s*\(|Gate::|\bauthorize\s*\(|@PreAuthorize|"
+                     r"\brole\s*[!=]==?|\.roles?\s*(?:[!=]==?|\.includes|\.some)|IsGranted\s*\(\s*['\"](?!IS_AUTHENTICATED|PUBLIC_ACCESS)|"
+                     r"denyAccessUnlessGranted|RequireAuthorization\s*\(\s*[\"\w]|\[Authorize\s*\(\s*\"|"
                      r"ROLE_|permission|Permission|HasClaim|RequireClaim|superuser|is_staff|isStaff|"
                      r"\[Authorize\s*<|\w+Requirement\b")  # ASP.NET policy requirement attributes
 ADMIN_WORDS = {"admin", "administrator", "backoffice", "staff", "superadmin"}
@@ -309,6 +365,22 @@ def _first_code_line(unit: Unit) -> int:
     return 0
 
 
+CS_ADMIN_CLASS_RE = re.compile(r"\[Authorize(?:\s*\(\s*\))?\][^{;]*?\bclass\s+(?P<cls>\w*Admin\w*)\s*(?:<[^>]*>)?\s*:\s*"
+                               r"(?:\w+\.)*(?:Controller|ControllerBase)\b")
+PHP_GROUP_RE = re.compile(r"\bRoute\s*::[^;{]*?->\s*group\s*\(|\bRoute\s*::\s*group\s*\(\s*\[[^\]]*\]")
+PHP_ADMIN_PREFIX_RE = re.compile(r"""prefix\s*\(\s*['"]/?admin|['"]prefix['"]\s*=>\s*['"]/?admin|->name\s*\(\s*['"]admin\.""",
+                                 re.I)
+
+
+def _php_admin_groups(file_text: str):
+    """Laravel route groups under an admin prefix behind `auth` middleware only."""
+    for m in PHP_GROUP_RE.finditer(file_text):
+        chain = m.group(0)
+        if PHP_ADMIN_PREFIX_RE.search(chain) and re.search(r"""middleware\s*\(\s*\[?\s*['"]auth|['"]middleware['"]\s*=>"""
+                                                           r"""\s*\[?\s*['"]auth""", chain) and not ROLE_RE.search(chain):
+            yield file_text.count("\n", 0, m.start()) + 1, "admin route group"
+
+
 def admin_route_no_role(units: list[Unit], file_text: str, lang: str, module: str) -> list[dict]:
     """Admin endpoints that require a login but no role: any signed-in user reaches them."""
     if ROLE_RE.search(file_text):
@@ -321,12 +393,28 @@ def admin_route_no_role(units: list[Unit], file_text: str, lang: str, module: st
     for u in units:
         if not u.endpoint:
             continue
-        where = u.context if lang != "nodejs" else u.context.split(" ")[0] + " " + u.name
+        nest = lang == "nodejs" and u.context.startswith("@")  # decorators + class name / decorators + file
+        where = u.context.rsplit(" ", 1)[0] if nest else \
+            u.context if lang != "nodejs" else u.context.split(" ")[0] + " " + u.name
         if not ADMIN_WORDS & set(tokens(where)):
             continue
-        if not AUTH_RE.search(u.guard_text + " " + (file_text if lang == "csharp" else "")):
+        if not AUTH_RE.search(u.guard_text + " " + (u.context if nest else "") +
+                              (" " + file_text if lang in {"csharp", "php"} else "")):
             continue  # no login at all: ENDPOINT_NO_AUTH covers it
         hits.append(u)
+    if lang == "csharp" and not hits:  # conventionally routed actions: [Authorize] class AdminXController : Controller
+        m = CS_ADMIN_CLASS_RE.search(file_text)
+        if m:
+            line = file_text.count("\n", 0, m.start("cls")) + 1
+            return [_low("ADMIN_ROUTE_NO_ROLE", line, f"admin controller '{m.group('cls')}'",
+                         "login required, but no role / policy check", "admin endpoint",
+                         "Require an admin role or policy on the controller (any signed-in user can use it now).",
+                         module)]
+    if lang == "php" and not hits:
+        for line, label in _php_admin_groups(file_text):
+            return [_low("ADMIN_ROUTE_NO_ROLE", line, label, "login required, but no role / policy check",
+                         "admin endpoint", "Require an admin role or policy on the route group (any signed-in user "
+                         "can call it now).", module)]
     if not hits:
         return []
     u = hits[0]
@@ -342,7 +430,7 @@ LOOKUP_RE = {
                          r"\.(?:First|FirstOrDefault|Single|SingleOrDefault|Where)(?:Async)?\s*\(\s*(\w+)\s*=>\s*\2\."
                          r"\w*Id\s*==\s*(?P<b>" + ID_NAME + r")\s*\)"),
     "nodejs": re.compile(r"\.(?:findById|findByPk|findOne|findUnique|findFirst|findOneBy|get)\s*\(\s*"
-                         r"(?:\{\s*(?:where\s*:\s*\{\s*)?_?id\s*:\s*)?(?P<a>(?:\w+\.)*" + ID_NAME + r")\s*[,)}]"),
+                         r"(?:\{\s*(?:where\s*:\s*\{\s*)?(?:_?id\s*:\s*)?)?(?P<a>(?:\w+\.)*" + ID_NAME + r")\s*[,)}]"),
     "php": re.compile(r"(?:::|->)(?:find|findOrFail|findOrNew|firstWhere)\s*\(\s*(?P<a>\$" + ID_NAME + r"|"
                       r"\$request->(?:input|route|get|query)\(\s*['\"]" + ID_NAME + r"['\"]\s*\)|"
                       r"\$_(?:GET|POST|REQUEST)\[\s*['\"]" + ID_NAME + r"['\"]\s*\])"),
@@ -350,7 +438,7 @@ LOOKUP_RE = {
 OWNER_RE = re.compile(r"(?i)user_?id\b|owner|tenant|organi[sz]ation_?id|\borg_?id|account_?id|company_?id|createdBy|"
                       r"author_?id|customer_?id|member_?id|req\.user|request->user\(|\$request->user\b|auth\(\)|"
                       r"Auth::|FindFirst|GetUserId|CurrentUser|User\.Identity|ClaimTypes|\bauthorize\s*\(|"
-                      r"\bauthorize\w*Async|Gate::|->can\s*\(|policy|\bsession\b|\$_SESSION|IsOwner|belongsTo|"
+                      r"\bauthorize\w*Async|Gate::|->can\s*\(|policy|\bsession\s*\??\.|\$_SESSION|IsOwner|belongsTo|"
                       r"getServerSession|ctx\.state\.user|\bme\b")
 PUBLIC_WORDS = {"product", "products", "category", "categories", "catalog", "article", "articles", "post", "posts",
                 "page", "pages", "blog", "tag", "tags", "country", "countries", "currency", "language", "public",
@@ -362,6 +450,10 @@ def _route_param(arg: str, unit: Unit, lang: str) -> bool:
     if lang == "nodejs":
         if re.match(r"\w+\.(?:params|query|body)\.", arg):
             return arg.split(".")[0] in unit.roots or arg.split(".")[0] in {"req", "request", "ctx"}
+        if arg.startswith("params.") and ("params" in unit.roots or re.search(r"[,(]\s*\{\s*params\b", unit.text[:300])):
+            return True  # Next route handler: (req, { params })
+        if re.search(r"@(?:Param|Query)\s*\([^)]*\)\s*(?:readonly\s+)?" + re.escape(arg) + r"\b", unit.text):
+            return True  # Nest: @Param('id') id
         return bool(re.search(r"\{[^}]*\b" + re.escape(arg) + r"\b[^}]*\}\s*=\s*(?:req|request|ctx)\.(?:params|query)\b"
                               r"|\b" + re.escape(arg) + r"\s*=\s*(?:req|request|ctx)\.(?:params|query)\.", unit.text))
     if lang == "php":
@@ -398,8 +490,12 @@ def idor_unscoped_lookup(unit: Unit, file_text: str, lang: str, module: str) -> 
 
 
 LOGIN_RE = re.compile(r"\b(?:login|log in|signin|sign in|authenticate|forgot\w*|reset password|password reset|"
-                      r"otp|verify (?:otp|code)|two factor|2fa|mfa)\b")
-SECRET_IN_RE = re.compile(r"(?i)password|passwd|\bpwd\b|\botp\b|\bcode\b|\bpin\b")
+                      r"otp|verify (?:otp|code)|two factor|2fa|mfa|reset)\b")
+SECRET_IN_RE = re.compile(r"(?i)password|passwd|\bpwd\b|\botp\b|\bcode\b|\bpin\b|\btoken\b")
+# a handler that verifies a password / token is a login endpoint whatever it is called (Next `POST`, `handle`)
+CRED_CHECK_RE = re.compile(r"\b(?:bcrypt\w*\.compare\w*|argon2\.verify|scrypt\w*\.verify|password_verify|verify_password|"
+                           r"check_password|wp_check_password|Hash::check|CheckPasswordAsync|"
+                           r"(?:PasswordHasher|passwordHasher)\.VerifyHashedPassword|checkPassword|comparePassword)\s*\(")
 LIMIT_RE = re.compile(r"(?i)rate_?limit|ratelimit|throttl|limiter|slow_?down|brute|EnableRateLimiting|"
                       r"lockoutOnFailure\s*:\s*true|tooManyAttempts|RateLimiter|AccessFailed|MaxFailedAccessAttempts|"
                       r"captcha|ThrottlesLogins|\bLoginRequest\s+\$|attempts|ResetsPasswords|SendsPasswordResetEmails|"
@@ -407,10 +503,14 @@ LIMIT_RE = re.compile(r"(?i)rate_?limit|ratelimit|throttl|limiter|slow_?down|bru
 LIMIT_PACKAGES = {"express-rate-limit", "rate-limiter-flexible", "@nestjs/throttler", "express-slow-down",
                   "express-brute", "@fastify/rate-limit", "@upstash/ratelimit", "next-rate-limit", "limiter",
                   "hono-rate-limiter", "koa-ratelimit", "express-limiter"}
+FORM_PAGE_NAME_RE = re.compile(r"(?i)(?:show|send|get|view|render|display)[A-Z_]")
+FORM_PAGE_SUFFIX_RE = re.compile(r"(?:[a-z](?:View|Page|Form)|^Configuration)$")
+FORM_PAGE_CTX_RE = re.compile(r"(?:^|[\/\s])(?:Render|Show|Display)\w*(?:Page|Form|View)\w*(?:$|\s)")  # Render...PageAction
 LOCKOUT_OFF_RE = re.compile(r"\bPasswordSignInAsync\s*\([^;]*?(?:lockoutOnFailure\s*:\s*false|,\s*false\s*\)\s*;?)")
 
 
-def auth_no_rate_limit(unit: Unit, file_text: str, lang: str, module: str, declared: set | None) -> list[dict]:
+def auth_no_rate_limit(unit: Unit, file_text: str, lang: str, module: str, declared: set | None,
+                       path=None) -> list[dict]:
     if not unit.endpoint:
         return []
     lines = unit.text.split("\n")
@@ -421,16 +521,21 @@ def auth_no_rate_limit(unit: Unit, file_text: str, lang: str, module: str, decla
                              "login", "Pass lockoutOnFailure: true so repeated wrong passwords lock the account.",
                              module)]
     words = " ".join(tokens(unit.name + " " + unit.context))
-    if re.match(r"(?i)(?:show|send|get|view|render|display)[A-Z_]", unit.name):
+    if FORM_PAGE_NAME_RE.match(unit.name) or FORM_PAGE_SUFFIX_RE.search(unit.name) or FORM_PAGE_CTX_RE.search(unit.context):
         return []  # a form page or a response helper, not the endpoint that checks the secret
-    if not LOGIN_RE.search(words) or not SECRET_IN_RE.search(unit.text):
+    if not (LOGIN_RE.search(words) or CRED_CHECK_RE.search(unit.text)) or not SECRET_IN_RE.search(unit.text):
         return []
     if LIMIT_RE.search(file_text + " " + unit.guard_text):
         return []
     if lang == "nodejs" and declared and declared & LIMIT_PACKAGES:
         return []  # a limiter package is installed: it is usually mounted globally, in another file
+    if path is not None and re.search(r"(?i)(?:^|/)(?:strateg\w*|middlewares?|guards?|policies)/", Path(str(path)).as_posix()):
+        return []  # an auth strategy / middleware verifies a presented token; it is not the endpoint that takes credentials
     if lang == "csharp" and "PasswordSignInAsync" in unit.text:
         return []  # Identity lockout applies
+    from .globallimit import has_global_limiter
+    if has_global_limiter(path):
+        return []  # a limiter is mounted for the whole app (middleware, route group, reverse proxy)
     i = _first_code_line(unit)
     return [_low("AUTH_NO_RATE_LIMIT", unit.line + i, f"login endpoint '{_label(unit)}'",
                  "no rate limit, throttle or lockout visible", "login / password reset",
@@ -443,11 +548,13 @@ UNBOUNDED_RE = re.compile(r"\.ToList(?:Async)?\s*\(\s*\)|\.findAll\s*\(\s*\)|\.f
                           r"\.findMany\s*\(\s*\)|::all\s*\(\s*\)|->get\s*\(\s*\)|"
                           r"(?i:SELECT\s+\*\s+FROM\s+\w+\s*['\"`])")
 BOUND_RE = re.compile(r"(?i)\btake\b|\bskip\b|\blimit\b|paginat|\bpage|chunk|cursor|lazy|\bfirst\s*:|\bwhere\b|"
-                      r"\bfilter\b|between|\bfrom\s*:|\bsince\b|\bdate|\btop\b|batch|stream")
+                      r"\bfilter\b|between|\bfrom\s*:|\bsince\b|\bdate|\btop\b|batch|stream(?!Download)")
+DOWNLOAD_RE = re.compile(r"(?i)content-disposition|text/csv|\.csv['\"`]|\.xlsx['\"`]|\btoCsv\b")  # a download whatever the handler is called
 
 
 def unbounded_export(unit: Unit, lang: str, module: str) -> list[dict]:
-    if not unit.endpoint or not EXPORT_WORDS & set(tokens(unit.name + " " + unit.context)):
+    if not unit.endpoint or not (EXPORT_WORDS & set(tokens(unit.name + " " + unit.context)) or
+                                 DOWNLOAD_RE.search(unit.text)):
         return []
     if BOUND_RE.search(unit.text) or ROLE_RE.search(unit.guard_text):
         return []
@@ -461,13 +568,13 @@ def unbounded_export(unit: Unit, lang: str, module: str) -> list[dict]:
 
 
 def analyze_units(units: list[Unit], file_text: str, lang: str, module: str,
-                  declared: set | None = None) -> list[dict]:
+                  declared: set | None = None, path=None) -> list[dict]:
     out: list[dict] = admin_route_no_role(units, file_text, lang, module)
     for u in units:
         out += mass_assignment_role(u, lang, module)
         out += unsafe_file_upload(u, file_text, lang, module)
         out += idor_unscoped_lookup(u, file_text, lang, module)
-        out += auth_no_rate_limit(u, file_text, lang, module, declared)
+        out += auth_no_rate_limit(u, file_text, lang, module, declared, path)
         out += unbounded_export(u, lang, module)
     seen: set[str] = set()  # heuristics: one per rule and file, the hook shows it once
     kept = []

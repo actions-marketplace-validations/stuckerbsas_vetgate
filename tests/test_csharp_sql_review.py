@@ -37,5 +37,85 @@ class CsharpSqlReviewTests(unittest.TestCase):
         self.assertIn(5, lines)
 
 
+def sql_sev(body: str) -> dict[int, str]:
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "C.cs"
+        p.write_text(HEAD + body + "}\n", encoding="utf-8")
+        findings, _ = csharp.analyze(p, p.read_bytes(), ["security"], {})
+        return {f["line"]: f["severity"] for f in findings if f["rule"] == "SQL_INJ"}
+
+
+class CsharpSqlSeverityTests(unittest.TestCase):
+    """SQL_INJ is high only when the SQL text can carry outside input; constant-only text is low."""
+
+    def test_constant_only_interpolation_is_low(self):
+        sev = sql_sev(
+            "  public void A() {\n"
+            "    var table = \"users\";\n"
+            "    db.Database.ExecuteSqlRaw($\"DELETE FROM {table}\");\n"
+            "  }\n")
+        self.assertEqual(list(sev.values()), ["low"])
+
+    def test_public_method_string_param_is_high(self):
+        sev = sql_sev("  public void A(string t) { db.Database.ExecuteSqlRaw($\"DELETE FROM {t}\"); }\n")
+        self.assertEqual(list(sev.values()), ["high"])
+
+    def test_private_helper_called_only_with_literals_is_low(self):
+        sev = sql_sev(
+            "  private void Del(string t) { db.Database.ExecuteSqlRaw($\"DELETE FROM {t}\"); }\n"
+            "  public void A() { Del(\"users\"); Del(\"orders\"); }\n")
+        self.assertEqual(list(sev.values()), ["low"])
+
+    def test_private_helper_called_with_request_data_is_high(self):
+        sev = sql_sev(
+            "  private void Del(string t) { db.Database.ExecuteSqlRaw($\"DELETE FROM {t}\"); }\n"
+            "  public void A() { Del(Request.Query[\"t\"]); }\n")
+        self.assertEqual(list(sev.values()), ["high"])
+
+    def test_recursive_private_helper_stays_high(self):
+        sev = sql_sev(
+            "  private void Del(string t, int n) { db.Database.ExecuteSqlRaw($\"DELETE FROM {t}\"); if (n > 0) Del(t, n - 1); }\n"
+            "  public void A() { Del(\"users\", 2); }\n")
+        self.assertEqual(list(sev.values()), ["high"])
+
+    def test_theory_inlinedata_param_is_low(self):
+        sev = sql_sev(
+            "  [Theory]\n  [InlineData(\"users\")]\n"
+            "  public void A(string t) { db.Database.ExecuteSqlRaw($\"DELETE FROM {t}\"); }\n")
+        self.assertEqual(list(sev.values()), ["low"])
+
+    def test_dto_member_concat_in_public_method_is_high(self):
+        sev = sql_sev(
+            "  public void Find(UserFilter f, SqlConnection c) { new SqlCommand(\"SELECT * FROM u WHERE n = '\" + f.Name + \"'\", c); }\n")
+        self.assertEqual(list(sev.values()), ["high"])
+
+    def test_nested_member_concat_in_public_method_is_high(self):
+        sev = sql_sev(
+            "  public void Find(UserFilter f, SqlConnection c) { new SqlCommand(\"SELECT * FROM u WHERE n = '\" + f.Inner.X + \"'\", c); }\n")
+        self.assertEqual(list(sev.values()), ["high"])
+
+    def test_int_and_guid_params_stay_low(self):
+        for typ in ("int", "Guid", "int?", "long"):
+            sev = sql_sev(f"  public void A({typ} id, SqlConnection c) {{ new SqlCommand(\"SELECT * FROM u WHERE id = \" + id, c); }}\n")
+            self.assertEqual(list(sev.values()), ["low"], typ)
+
+    def test_same_file_enum_param_stays_low(self):
+        sev = sql_sev(
+            "  enum Kind { A, B }\n"
+            "  public void A(Kind k, SqlConnection c) { new SqlCommand(\"SELECT * FROM u WHERE k = \" + k, c); }\n")
+        self.assertEqual(list(sev.values()), ["low"])
+
+    def test_constant_only_concat_stays_low(self):
+        sev = sql_sev(
+            "  public void A(UserFilter f, SqlConnection c) { var t = \"users\"; new SqlCommand(\"SELECT * FROM \" + t, c); }\n")
+        self.assertNotIn("high", sev.values())
+
+    def test_private_helper_fed_a_dto_member_is_high(self):
+        sev = sql_sev(
+            "  private void Run(string t, SqlConnection c) { new SqlCommand(\"SELECT * FROM u WHERE n = '\" + t + \"'\", c); }\n"
+            "  public void A(UserFilter f, SqlConnection c) { Run(f.Name, c); }\n")
+        self.assertEqual(list(sev.values()), ["high"])
+
+
 if __name__ == "__main__":
     unittest.main()

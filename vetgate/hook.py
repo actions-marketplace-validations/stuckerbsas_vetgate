@@ -71,6 +71,8 @@ def scan(path: Path, cfg: dict) -> list[dict]:
     active = list(lang.FOCUSES) if "all" in focus else [x for x in lang.FOCUSES if x in focus]
     source = path.read_bytes()
     findings, _ = lang.analyze(path, source, active, {"thresholds": cfg.get("thresholds", {})})
+    from .core import apply_path_context
+    findings = apply_path_context(path, findings)
     findings = finalize(path, apply_severity(findings, cfg), "low", source, set(cfg.get("disable", [])),
                         strict_ignores=bool(cfg.get("strict_ignores")))
     try:

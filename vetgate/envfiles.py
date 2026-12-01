@@ -99,7 +99,7 @@ def check_file(path: Path) -> dict | None:
 
 def check_gitignore(gitignore: Path) -> dict | None:
     """ENV_GITIGNORE_GAP: this .gitignore ignores `.env` but `.env.local` in the same directory is not ignored."""
-    d = gitignore.parent
+    d = Path(os.path.abspath(gitignore.parent))  # match_rule returns absolute dirs: a relative scan path must compare equal
     probe_env = d / ".env"
     ignored, rule, where = match_rule(probe_env, False)
     if not ignored or rule is None or where != d:

@@ -36,6 +36,8 @@ Suppress a single finding with `// vetgate-ignore: RULE -- reason` on the line o
 | `COUPON_REUSE_RACE` | medium / low | coupon loaded, `IsUsed` / `UsedCount` checked, then `coupon.IsUsed = true` / `UsedCount++` + `SaveChanges` with no transaction / lock / concurrency token (medium); multi-use counter with no per-user check (low) | `UPDATE ... WHERE Id = @id AND IsUsed = 0`, `.Where(...).ExecuteUpdate`, `BeginTransaction`, `UPDLOCK`, `[ConcurrencyCheck]` / `RowVersion` | one conditional UPDATE and check the affected rows |
 | `CORS_PERMISSIVE` | high | `AllowCredentials()` with `AllowAnyOrigin()` or `SetIsOriginAllowed(_ => true)` | explicit `WithOrigins(...)`, any-origin without credentials | list trusted origins |
 
+SQL_INJ severity: `high` only when the SQL text can carry outside input: HTTP request data, a text parameter (`string`, `object`, `IEnumerable<string>`...) of a public / protected / internal method (callers in other files are unseen), or a text parameter of a private method or local function that a same-file caller feeds such data. Text built only from constants, literal-derived locals and non-text values (`int`, `Guid`) is `low` (confidence 0.5). Recursion, or a part that cannot be located, counts as input (stays `high`).
+
 ## Focus: debug (low)
 
 | Rule | Flags |
@@ -80,7 +82,7 @@ Defaults: `vetgate/thresholds.py`, override in `.vetgate.toml` `[thresholds]`. T
 
 | Rule | Sev | Flags | Does not flag |
 |---|---|---|---|
-| `XSS_RAW_HTML` | high / low | `@Html.Raw(...)`, `(MarkupString)...`, `new MarkupString(...)`: high with request data, low (review) with model/view data | literals, localizer / `T("...")`, `Url.*`, `Json.Serialize`, sanitize/encode calls |
+| `XSS_RAW_HTML` | high / low | `@Html.Raw(...)`, `(MarkupString)...`, `new MarkupString(...)`: high with request data, low (review) with model/view data | literals, server-formatted money fields (`*Price`, `*Total`, `*Tax`...), localizer / `T("...")`, `Url.*`, `Json.Serialize`, sanitize/encode calls |
 
 ## Config files (`appsettings*.json`, `web.config`, `app.config`)
 

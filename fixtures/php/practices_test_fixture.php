@@ -32,6 +32,11 @@ class Tree
         }
     }
 
+    public function flatten($nodes)
+    {
+        return array_map(fn($n) => $this->flatten($n->children), $nodes); // EXPECT: SELF_RECURSION
+    }
+
     public function count($items)
     {
         return count($items); // SAFE: builtin, not a self call

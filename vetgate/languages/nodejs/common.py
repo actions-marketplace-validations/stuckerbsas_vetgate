@@ -682,7 +682,7 @@ def module_bindings(root, src: bytes, modules: set[str]) -> tuple[set[str], set[
 
 
 TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e", "cypress", "playwright", "__mocks__",
-             "fixtures", "mocks", "stories", "storybook"}
+             "fixtures", "mocks", "stories", "storybook", "evaluations", "evals"}
 
 
 def is_test_file(path: Path) -> bool:
@@ -691,4 +691,6 @@ def is_test_file(path: Path) -> bool:
         return True
     name = path.name.lower()
     return bool(re.search(r"[.-](?:test|spec|e2e|e2e-spec|stories|story)s?\.[cm]?[jt]sx?$", name)) or \
-        bool(re.search(r"test[-_.]?utils|testutils|\.mock\.|\.fixture\.|seed(?:er|s)?\.[cm]?[jt]s$", name))
+        bool(re.search(r"test[-_.]?utils|testutils|\.mock\.|\.fixture\.|seed(?:er|s)?\.[cm]?[jt]s$", name)) or \
+        bool(re.search(r"^(?:vitest|jest|karma|playwright)[.\-_]?\w*[.\-_]?setup|^setup[-_.]?(?:tests?|files?|vitest|jest)\b|"
+                       r"(?:test|mock|fixture|stub)[-_]?servers?\.[cm]?[jt]sx?$", name))
