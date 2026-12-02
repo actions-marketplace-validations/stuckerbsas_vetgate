@@ -475,3 +475,72 @@ def test_php_crypto_quiet(tmp_path, body):
     assert php_crypto(tmp_path, body) == []
 
 
+
+
+# ------------------------------------------------------------------ project walk: full scan / commit vs hook / --diff
+DIFF_MODES = [{"scope": "diff"}, {"project_walk": False}]  # hook, --diff / --files-from
+CS_POST = "using Microsoft.AspNetCore.Mvc;\npublic class A : Controller { [HttpPost] public IActionResult P() { return View(); } }"
+CS_PAGES = ("var builder = WebApplication.CreateBuilder(args); builder.Services.AddRazorPages();\n"
+            "var app = builder.Build(); app.UseHttpsRedirection(); app.UseRouting(); app.MapRazorPages(); app.Run();\n")
+JS_ROUTES = ("const express = require('express'); const router = express.Router();\n"
+             "router.post('/a', (req, res) => { req.session.x = 1; res.end(); });\n")
+JS_APP = SESSION_APP + "app.post('/a', (req, res) => { req.session.x = 1; res.end(); });\n"
+
+
+def run_opts(pack, tmp_path, name, code, rule, options):
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    p = tmp_path / name
+    p.write_text(code, encoding="utf-8")
+    findings, _ = pack.analyze(p, p.read_bytes(), ["security"], options)
+    return [f for f in findings if f["rule"] == rule]
+
+
+@pytest.mark.parametrize("options", DIFF_MODES)
+def test_walk_off_csrf_in_a_controller_is_silent(tmp_path, options):
+    assert len(run_opts(csharp, tmp_path, "A.cs", CS_POST, "CSRF_MISSING", {})) == 1  # full scan / commit: reported
+    assert run_opts(csharp, tmp_path, "A.cs", CS_POST, "CSRF_MISSING", options) == []
+    assert run_opts(nodejs, tmp_path, "routes.js", JS_ROUTES, "CSRF_MISSING", options) == []
+
+
+@pytest.mark.parametrize("options", DIFF_MODES)
+def test_walk_off_config_file_is_still_evaluated_in_file(tmp_path, options):
+    assert len(run_opts(csharp, tmp_path, "Program.cs", CS_PAGES, "SECURITY_HEADER_MISSING", options)) == 2
+    assert len(run_opts(nodejs, tmp_path, "app.js", JS_APP, "CSRF_MISSING", options)) == 1
+    html = ("const express = require('express');\nconst app = express();\napp.get('/', (req, res) => res.render('i'));\n")
+    assert len(run_opts(nodejs, tmp_path, "server.js", html, "SECURITY_HEADER_MISSING", options)) == 1
+
+
+def test_walk_off_never_touches_the_project(tmp_path, monkeypatch):
+    from vetgate import projectfacts
+    calls = []
+    monkeypatch.setattr(projectfacts, "_walk", lambda root: calls.append(root))
+    projectfacts._cache.clear()
+    run_opts(csharp, tmp_path, "A.cs", CS_POST, "CSRF_MISSING", {"scope": "diff"})
+    run_opts(csharp, tmp_path, "Program.cs", CS_PAGES, "SECURITY_HEADER_MISSING", {"project_walk": False})
+    assert calls == []
+    run_opts(csharp, tmp_path, "A.cs", CS_POST, "CSRF_MISSING", {})
+    assert len(calls) == 1  # full scan walks once (cached per root)
+    projectfacts._cache.clear()
+
+
+def test_walk_off_scope_does_not_leak_into_the_next_full_scan(tmp_path):
+    run_opts(csharp, tmp_path, "A.cs", CS_POST, "CSRF_MISSING", {"scope": "diff"})
+    assert len(run_opts(csharp, tmp_path, "A.cs", CS_POST, "CSRF_MISSING", {})) == 1
+
+
+def test_walk_off_cli_diff_and_precommit_flags(tmp_path, capsys):
+    from vetgate.cli import main
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "A.cs").write_text(CS_POST, encoding="utf-8")
+    lst = tmp_path / "l.txt"
+    lst.write_text("A.cs", encoding="utf-8")
+    base = [str(tmp_path), "--focus", "security", "--min-severity", "low", "--format", "compact", "--no-baseline",
+            "--no-config", "--no-fail"]
+
+    def reported(*extra):
+        capsys.readouterr()
+        main(base + list(extra))
+        return "CSRF_MISSING" in capsys.readouterr().out
+    assert reported() is True                                            # full scan
+    assert reported("--files-from", str(lst)) is False                   # --files-from / --diff: touched file only
+    assert reported("--files-from", str(lst), "--project-walk") is True  # commit gate (vetgate-pre-commit)

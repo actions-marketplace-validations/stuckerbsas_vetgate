@@ -100,7 +100,7 @@ def rule_csrf(root, src: bytes, code: str, path, out: list):
     if not pending:
         return
     from ...projectfacts import has_fact
-    if has_fact(path, "cs_antiforgery_global"):
+    if has_fact(path, "cs_antiforgery_global"):  # hook / --diff: silent, a controller is not the startup file
         return
     for m, name, validated in pending:
         verb = next(a for a in sorted(_attr_names(m, src)) if a in STATE_VERBS)
@@ -247,7 +247,7 @@ def rule_headers_missing(root, src: bytes, code: str, path, out: list):
     if not re.search(r"\bapp\s*\.\s*Use|\bUseRouting\b|\bUseEndpoints\b|\bMap\w+\s*\(", plain):
         return
     from ...projectfacts import has_fact
-    if PAGES_RE.search(plain) and not XFO_MENTION_RE.search(plain) and not has_fact(path, "headers_xfo"):
+    if PAGES_RE.search(plain) and not XFO_MENTION_RE.search(plain) and not has_fact(path, "headers_xfo", local_config=True):
         anchor = _first_call(root, src, {"UseRouting", "UseEndpoints", "MapRazorPages", "MapControllerRoute",
                                          "MapDefaultControllerRoute", "UseStaticFiles", "Run"}) or root
         out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="X-Frame-Options / frame-ancestors never set",
@@ -257,7 +257,7 @@ def rule_headers_missing(root, src: bytes, code: str, path, out: list):
                              "clicking (clickjacking). Add an X-Frame-Options: DENY|SAMEORIGIN header or a CSP "
                              "frame-ancestors directive."))
     if re.search(r"\bUseHttpsRedirection\s*\(", plain) and not HSTS_MENTION_RE.search(plain) \
-            and not has_fact(path, "headers_hsts"):
+            and not has_fact(path, "headers_hsts", local_config=True):
         anchor = _first_call(root, src, {"UseHttpsRedirection"}) or root
         out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="HTTPS redirect without Strict-Transport-Security",
                       guard="no UseHsts() or Strict-Transport-Security header anywhere in the project",

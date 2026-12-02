@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--files-from", metavar="PATH", help="Scan only the paths listed in PATH ('-' = stdin).")
     p.add_argument("--diff", nargs="?", const="HEAD", metavar="REF",
                    help="Scan only files changed vs REF (default HEAD) plus untracked files.")
+    p.add_argument("--project-walk", action="store_true", help=argparse.SUPPRESS)  # pre-commit: repo-wide checks stay on
     p.add_argument("--include-tests", action="store_true", help="Do not skip test projects/files.")
     p.add_argument("--format", choices=["json", "text", "compact", "sarif"], default="json")
     p.add_argument("--disable", type=_csv, default=[], metavar="RULES", help="Comma list of rule ids to skip.")
@@ -163,6 +164,8 @@ def run(args) -> tuple[dict, int]:
     langs = languages.all_languages() if "auto" in args.lang else [languages.get(n) for n in args.lang]
     min_sev = args.min_severity or ("medium" if set(focuses) <= {"security", "deps"} else "low")
     options = {"include_dapper": args.include_dapper, "thresholds": cfg.get("thresholds", {})}
+    if args.files_from or args.diff is not None:  # touched files only: absence rules never walk the project...
+        options["project_walk"] = args.project_walk  # ...except at commit time (vetgate-pre-commit)
     ext_map = {ext: lang for lang in langs for ext in lang.EXTENSIONS}
 
     t0 = time.perf_counter()

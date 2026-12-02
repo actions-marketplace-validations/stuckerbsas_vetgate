@@ -48,7 +48,8 @@ def rule_csrf(root, src: bytes, code: str, path, out: list):
     if first is None:
         return
     from ...projectfacts import has_fact
-    if has_fact(path, "js_csrf") or has_fact(path, "js_samesite"):
+    app_file = bool(re.search(r"\bexpress\s*\(\s*\)", plain))  # the file that creates the app is the config file
+    if has_fact(path, "js_csrf", app_file) or has_fact(path, "js_samesite", app_file):
         return
     recv, name = callee(first, src)
     out.append(_f(
@@ -175,7 +176,7 @@ def rule_headers_missing(root, src: bytes, code: str, path, out: list):
     from ...projectfacts import has_fact
     is_express = bool(re.search(r"\bexpress\s*\(\s*\)|NestFactory\s*\.\s*create\s*\(", plain))
     if is_express and HTML_EVIDENCE_RE.search(plain) and not XFO_RE.search(plain) and \
-            not has_fact(path, "headers_xfo"):
+            not has_fact(path, "headers_xfo", True):
         anchor = _first(root, src, lambda n: n.type == "call_expression" and
                         re.fullmatch(r"express|NestFactory\.create", node_text(n.child_by_field_name("function"), src) or "")) or root
         out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="X-Frame-Options / frame-ancestors never set",
@@ -184,7 +185,7 @@ def rule_headers_missing(root, src: bytes, code: str, path, out: list):
                       reason="Without a framing policy any site can embed the pages in an iframe and trick users into "
                              "clicking (clickjacking). Use helmet() or set X-Frame-Options / CSP frame-ancestors."))
     if re.search(r"\bhttps\s*\.\s*createServer\s*\(", plain) and not HSTS_RE.search(plain) and \
-            not has_fact(path, "headers_hsts"):
+            not has_fact(path, "headers_hsts", True):
         anchor = _first(root, src, lambda n: n.type == "call_expression" and
                         re.search(r"https\.createServer$", node_text(n.child_by_field_name("function"), src) or "")) or root
         out.append(_f("SECURITY_HEADER_MISSING", anchor, "low", source="HTTPS server without Strict-Transport-Security",

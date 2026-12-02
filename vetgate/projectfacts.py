@@ -36,6 +36,19 @@ FACTS: dict[str, tuple[set[str], re.Pattern]] = {
                                 r"HttpStrictTransportSecurity")),
 }
 _cache: dict[str, dict[str, bool] | None] = {}
+_walk_allowed = True
+
+
+def set_scope(options) -> None:
+    """Called by each language pack's analyze(). The hook (options["scope"] == "diff") and `--diff` / `--files-from`
+    (options["project_walk"] is False) analyze only the touched file: the project walk is off. Full scans and the
+    pre-commit gate (`--project-walk`) leave it on."""
+    global _walk_allowed
+    _walk_allowed = not (options and (options.get("scope") == "diff" or options.get("project_walk") is False))
+
+
+def walk_allowed() -> bool:
+    return _walk_allowed
 
 
 def _walk(root: Path) -> dict[str, bool] | None:
@@ -97,8 +110,13 @@ def _walk(root: Path) -> dict[str, bool] | None:
     return found
 
 
-def has_fact(path, fact: str) -> bool:
-    """True when some file below the project root of `path` matches the fact. Unknown (overrun, no path): True."""
+def has_fact(path, fact: str, local_config: bool = False) -> bool:
+    """True when some file below the project root of `path` matches the fact. Unknown (overrun, no path): True.
+
+    Hook / `--diff` scope: no walk. The rule stays silent (True) unless the touched file is itself the config file the
+    rule evaluates (`local_config`): then the file-local check the caller already did decides (False = absent)."""
+    if not _walk_allowed:
+        return not local_config
     if path is None:
         return True
     root = project_root(Path(path))

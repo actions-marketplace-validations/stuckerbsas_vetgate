@@ -27,6 +27,8 @@ def accepts(path: Path) -> bool:
 
 
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
+    from ...projectfacts import set_scope
+    set_scope(options)
     if max((len(x) for x in source[:200_000].split(b"\n")), default=0) > 3000:
         return [], False  # minified / generated bundle
     root = parser_for(path).parse(source).root_node

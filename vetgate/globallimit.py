@@ -138,6 +138,9 @@ def _scan(root: Path) -> bool:
 
 
 def has_global_limiter(path) -> bool:
+    from .projectfacts import walk_allowed
+    if not walk_allowed():
+        return True  # hook / --diff: no project walk, a login endpoint alone is not proof of a missing limiter
     if path is None:
         return False
     root = project_root(Path(path))

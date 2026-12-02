@@ -23,6 +23,8 @@ def _focus_module(focus: str):
 
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
     """Return (findings, syntax_errors)."""
+    from ...projectfacts import set_scope
+    set_scope(options)
     code = source.decode("utf-8", errors="ignore")
     root = cs_parser.parse(source).root_node
     findings: list[dict] = []

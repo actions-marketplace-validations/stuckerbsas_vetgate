@@ -48,8 +48,8 @@ def main(argv=None) -> int:
     lst = Path(gdir) / "vetgate-staged.txt"
     lst.write_text("\n".join(files), encoding="utf-8")
     print("vetgate: low findings (not blocking)", file=sys.stderr)
-    vetgate(["--files-from", str(lst), "--focus", "all", "--min-severity", "low", "--format", "compact", "--no-fail"])
-    code = vetgate(["--files-from", str(lst), "--focus", "all", "--min-severity", "medium", "--format", "text"])
+    vetgate(["--files-from", str(lst), "--project-walk", "--focus", "all", "--min-severity", "low", "--format", "compact", "--no-fail"])
+    code = vetgate(["--files-from", str(lst), "--project-walk", "--focus", "all", "--min-severity", "medium", "--format", "text"])
     if code == 1:
         print("vetgate: commit blocked by medium+ findings. Fix them, add `vetgate-ignore: RULE -- reason`, "
               "or skip once with git commit --no-verify.", file=sys.stderr)

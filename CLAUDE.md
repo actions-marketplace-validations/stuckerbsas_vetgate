@@ -17,7 +17,10 @@ the reasoning about business logic. Every finding explains itself with `source` 
    Anything noisy goes to `low` (reported, never blocks).
 2. **Single-file scope.** Taint is tracked per method/lambda and through private/static helpers *in the same
    file*. No cross-file taint, and no business logic, IDOR or tenant isolation. The only repo-wide checks are
-   the helper rules in `vetgate/repo.py` (full scans with `--focus quality`, never in the hooks or `--diff`).
+   the helper rules in `vetgate/repo.py` (full scans with `--focus quality`, never in the hooks or `--diff`) and the
+   project walk of `vetgate/projectfacts.py` / `globallimit.py` behind the absence rules (CSRF_MISSING, SECURITY_HEADER_MISSING,
+   AUTH_NO_RATE_LIMIT): full scan and pre-commit only. In the post-edit hook and `--diff` / `--files-from` only the touched file is read,
+   so an absence rule stays silent unless that file is itself the config file it evaluates (Program.cs / app.js).
 3. **Every rule needs a fixture and a false-positive check.** Write the fixture first (vulnerable and safe
    cases side by side), then the rule, then `run_fixtures.py` must be all green, including 0 medium+ findings
    on the real-codebase targets.

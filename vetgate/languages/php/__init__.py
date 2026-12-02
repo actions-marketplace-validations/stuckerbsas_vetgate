@@ -19,6 +19,8 @@ def is_test_file(path: Path) -> bool:
 
 
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
+    from ...projectfacts import set_scope
+    set_scope(options)
     findings: list[dict] = []
     if path.name.lower().endswith(".blade.php"):
         if "security" in focuses:
