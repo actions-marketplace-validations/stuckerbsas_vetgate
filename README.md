@@ -62,14 +62,15 @@ Dependencies (from `pyproject.toml`): `tree-sitter` plus the `tree-sitter-c-shar
 deps checks use their own regex / hand-written parsers and the standard library (`json`, `tomllib`,
 `urllib` for the opt-in OSV lookup); no other runtime dependency.
 
-### npm launcher (not published yet)
+### npm launcher
 
 `npm/` holds a dependency-free Node.js launcher (`npx vetgate`, `npm i -g vetgate`) that runs the Python engine
 above; it still needs `pip install vetgate`. Resolution order, env vars and exit codes: [npm/README.md](npm/README.md).
 Local test: `cd npm && node --test`, `node bin/vetgate.js --version`, `npm link` (undo: `npm unlink -g vetgate`),
 `npm pack` then `npx ./vetgate-<version>.tgz`.
-Before the first release: publish the same version to PyPI first, confirm the npm package name and account, and
-add an npm publish workflow (with provenance).
+Releases are automatic: a push to `main` that raises the version (same value in `pyproject.toml` and `npm/package.json`)
+runs the tests, publishes to PyPI, stages the npm package (approve it on npmjs.com with 2FA), then creates the `v<version>` tag.
+A push without a version bump releases nothing.
 
 ## Use
 

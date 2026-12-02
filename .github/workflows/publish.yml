@@ -1,12 +1,33 @@
 name: publish
 
-# Publishes to PyPI with Trusted Publishing (no API token stored) when a tag like v0.1.0 is pushed.
+# Release on push to main when the version in pyproject.toml has no tag yet: tests, PyPI (Trusted Publishing),
+# npm (staged, approved with 2FA on npmjs.com), then the v<version> tag is created. Same version = no release.
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.v.outputs.release }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - id: v
+        run: |
+          PY=$(sed -n 's/^version *= *"\(.*\)"/\1/p' pyproject.toml | head -1)
+          NPM=$(node -p "require('./npm/package.json').version")
+          test "$PY" = "$NPM" || { echo "pyproject ($PY) and npm/package.json ($NPM) versions differ"; exit 1; }
+          echo "version=$PY" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$PY" >/dev/null; then echo "release=false" >> "$GITHUB_OUTPUT"; else echo "release=true" >> "$GITHUB_OUTPUT"; fi
+
   build:
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +57,7 @@ jobs:
 
   # npm Trusted Publishing (OIDC, no token). Stages the release: a maintainer approves it on npmjs.com with 2FA.
   npm:
-    needs: build
+    needs: [gate, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,8 +71,20 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
-      - name: Check tag matches package.json
-        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: Check package.json matches the release version
+        run: test "$(node -p "require('./package.json').version")" = "${{ needs.gate.outputs.version }}"
       - run: npm install -g npm@12.2.3
       - run: npm test
       - run: npm stage publish
+
+  # Tag only after PyPI succeeded. A tag pushed with GITHUB_TOKEN does not trigger this workflow again.
+  tag:
+    needs: [gate, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git tag "v${{ needs.gate.outputs.version }}"
+          git push origin "v${{ needs.gate.outputs.version }}"
