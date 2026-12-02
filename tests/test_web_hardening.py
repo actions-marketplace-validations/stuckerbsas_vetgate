@@ -544,3 +544,23 @@ def test_walk_off_cli_diff_and_precommit_flags(tmp_path, capsys):
     assert reported() is True                                            # full scan
     assert reported("--files-from", str(lst)) is False                   # --files-from / --diff: touched file only
     assert reported("--files-from", str(lst), "--project-walk") is True  # commit gate (vetgate-pre-commit)
+
+
+def test_php_laravel_session_config_found_by_path_without_keyword(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    p = tmp_path / "config" / "session.php"
+    p.write_text("<?php\nreturn [\n 'driver' => 'file',\n 'domain' => '.example.com',\n];\n")
+    findings, _ = php.analyze(p, p.read_bytes(), ["security"], {})
+    assert len([f for f in findings if f["rule"] == "INSECURE_COOKIE"]) == 1
+
+
+# ------------------------------------------------------------------ REDOS (PHP): a preg_match validator must not hide its own subject
+def test_php_redos_variable_subject_checked_by_the_same_preg_match(tmp_path):
+    code = "$q = $_GET['q'];\nif (preg_match('/^(a+)+$/', $q)) { echo 'ok'; }\n"
+    assert len(phpf(tmp_path, code, "REDOS")) == 1
+
+
+def test_php_redos_constant_variable_stays_quiet(tmp_path):
+    code = "$q = 'aaaa!';\nif (preg_match('/^(a+)+$/', $q)) { echo 'ok'; }\n"
+    assert phpf(tmp_path, code, "REDOS") == []

@@ -309,7 +309,7 @@ def _php_params(n, src: bytes) -> set[str]:
     return names
 
 
-def _preg(t: TaintAnalyzer, idx: _PregIndex, n, name, args, src, out):
+def _preg(t: TaintAnalyzer, idx: _PregIndex, n, name, args, src, out, raw=None):
     if n.type != "function_call_expression" or name not in PREG_SUBJECT or len(args) <= PREG_SUBJECT[name]:
         return
     pat_expr, subject = args[0], args[PREG_SUBJECT[name]]
@@ -330,6 +330,9 @@ def _preg(t: TaintAnalyzer, idx: _PregIndex, n, name, args, src, out):
     if a is None or a.kind is None:
         return
     origin = t.taint_of(subject)
+    if not origin and raw is not None and subject.type == "variable_name":
+        # `if (preg_match($re, $q))` makes $q count as validated, but the match itself still runs on the raw value
+        origin = raw().taint_of(subject)
     state = "tainted" if origin else "other"
     if not origin and subject.type == "variable_name" and node_text(subject, src) in _php_params(n, src):
         state, origin = "param", f"parameter '{node_text(subject, src)}' of the enclosing function"
@@ -343,6 +346,13 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
     out: list[dict] = []
     is_mongo = bool(MONGO_LIB_RE.search(code))
     preg_idx = _PregIndex(root, src) if "preg_" in code else None
+    _raw: list = []
+
+    def raw_taint():
+        if not _raw:
+            _raw.append(TaintAnalyzer(root, src, ignore_validators=frozenset(PREG_SUBJECT)))
+        return _raw[0]
+
     for n in iter_nodes(root):
         if n.type in CALL_TYPES:
             recv, name = call_name(n, src)
@@ -350,7 +360,7 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
             if is_mongo:
                 _nosql(taint, n, name, args, src, out)
             if preg_idx is not None:
-                _preg(taint, preg_idx, n, name, args, src, out)
+                _preg(taint, preg_idx, n, name, args, src, out, raw_taint)
             _jwt(n, recv, name, args, src, out)
             _cors(code, n, name, args, src, out)
             _cookie(n, name, args, src, out)

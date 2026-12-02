@@ -213,8 +213,9 @@ BRANCH_ALTS = {
 class TaintAnalyzer:
     """Flow-ordered taint per scope. `env_at(node)` is the tainted-variable set when node is reached."""
 
-    def __init__(self, root, src: bytes):
+    def __init__(self, root, src: bytes, ignore_validators: frozenset = frozenset()):
         self.root, self.src = root, src
+        self._ignore_validators = ignore_validators  # validators not to count (a rule that is about the validator itself)
         self._snap: dict[int, frozenset] = {}
         self._scope_of: dict[int, int] = {}
         self._validated_reads = self._validated_subscripts(root)
@@ -357,6 +358,8 @@ class TaintAnalyzer:
     # ---------------------------------------------------------- flow
     def _is_validator(self, call) -> bool:
         _, name = call_name(call, self.src)
+        if name in self._ignore_validators:
+            return False
         return name in VALIDATORS or bool(VALIDATOR_NAME_RE.match(name))
 
     @staticmethod

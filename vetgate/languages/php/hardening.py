@@ -329,7 +329,7 @@ def analyze(root, src: bytes, path) -> list[dict]:
     code = src.decode("utf-8", errors="ignore")
     out: list[dict] = []
     _csrf_laravel(root, src, code, out)
-    if re.search(r"(?i)same_?site|ini_set|setcookie|session", code):
+    if re.search(r"(?i)same_?site|ini_set|setcookie|session", code) or (path is not None and path.name.lower() == "session.php"):
         _cookie_attrs(root, src, path, out)
     if CRYPTO_HINT_RE.search(code):
         for n in iter_nodes(root):
