@@ -133,7 +133,8 @@ ENDPOINT_NO_AUTH = "medium"
 `INSECURE_COOKIE`, `PAID_API_UNBOUNDED` (billing), `CLIENT_TRUSTED_PRICE`, `PAYMENT_WEBHOOK_UNVERIFIED`,
 `COUPON_REUSE_RACE` (payments: [docs/rules/payments.md](docs/rules/payments.md)), `MASS_ASSIGNMENT_ROLE`,
 `UNSAFE_FILE_UPLOAD`, `WEBSHELL_PATTERN`, `IDOR_UNSCOPED_LOOKUP`, `ADMIN_ROUTE_NO_ROLE`, `AUTH_NO_RATE_LIMIT`,
-`UNBOUNDED_EXPORT` (web: [docs/rules/web.md](docs/rules/web.md))
+`UNBOUNDED_EXPORT` (web: [docs/rules/web.md](docs/rules/web.md)), `REGEX_INJECTION`, `REDOS`, `CSRF_MISSING`,
+`SECURITY_HEADER_MISSING`, `SECURITY_HEADER_DISABLED` (hardening, low: [docs/rules/nodejs.md](docs/rules/nodejs.md))
 
 **debug / quality / practices** (low): `DEBUG_CONSOLE_OUTPUT`, `SECURITY_BYPASS_TODO`, `EMPTY_CATCH_BLOCK`,
 `SELF_RECURSION`, `OVERLONG_METHOD`, `OVERLONG_FILE`, `DEEP_NESTING`, `HIGH_COMPLEXITY`, `SYNC_IO_IN_HANDLER`,
@@ -149,7 +150,7 @@ Details: [docs/rules/nodejs.md](docs/rules/nodejs.md)
 **security**: `SQL_INJ`, `CMD_INJ`, `CODE_INJECTION`, `PATH_TRAVERSAL`, `SSRF`, `OPEN_REDIRECT`, `XSS_RAW_HTML`,
 `INSECURE_DESERIALIZATION`, `XXE`, `HARDCODED_SECRET`, `WEAK_CRYPTO`, `INSECURE_RANDOM`, `CERT_VALIDATION_DISABLED`,
 `LOG_SENSITIVE_DATA`, `EXCEPTION_DETAILS_IN_RESPONSE`, `PAID_API_UNBOUNDED`, `CLIENT_TRUSTED_PRICE`,
-`PAYMENT_WEBHOOK_UNVERIFIED`, `COUPON_REUSE_RACE`
+`PAYMENT_WEBHOOK_UNVERIFIED`, `COUPON_REUSE_RACE`, `REGEX_INJECTION`, `REDOS`, `CSRF_MISSING`, `INSECURE_COOKIE`
 
 **debug / quality** (low): `DEBUG_CONSOLE_OUTPUT`, `EMPTY_CATCH_BLOCK`, `SELF_RECURSION`, `OVERLONG_METHOD`, `OVERLONG_FILE`,
 `DEEP_NESTING`, `HIGH_COMPLEXITY`
@@ -176,7 +177,7 @@ Details: [docs/rules/db.md](docs/rules/db.md)
 `EXCEPTION_DETAILS_IN_RESPONSE`, `PAID_API_UNBOUNDED`, `CLIENT_TRUSTED_PRICE`, `PAYMENT_WEBHOOK_UNVERIFIED`,
 `COUPON_REUSE_RACE` ([payments](docs/rules/payments.md)), `MASS_ASSIGNMENT_ROLE`, `UNSAFE_FILE_UPLOAD`,
 `WEBSHELL_PATTERN`, `IDOR_UNSCOPED_LOOKUP`, `ADMIN_ROUTE_NO_ROLE`, `AUTH_NO_RATE_LIMIT`, `UNBOUNDED_EXPORT`
-([web](docs/rules/web.md)); quality adds `SELF_RECURSION`
+([web](docs/rules/web.md)), `REDOS`, `CSRF_MISSING`, `SECURITY_HEADER_MISSING`, `SECURITY_HEADER_DISABLED`; quality adds `SELF_RECURSION`
 (`ENDPOINT_NO_AUTH` is reported as low: many apps expose public endpoints without `[AllowAnonymous]`.)
 
 **debug** (low): `DEBUG_CONSOLE_OUTPUT`, `SECURITY_BYPASS_TODO`, `TEST_STUB_LEAK`
@@ -276,7 +277,7 @@ medium+ unless `fail: false`. Inputs and a full workflow: [docs/github-action.md
   ```yaml
   repos:
     - repo: https://github.com/stuckerbsas/vetgate
-      rev: v0.9.3
+      rev: v0.10.0
       hooks:
         - id: vetgate
   ```
