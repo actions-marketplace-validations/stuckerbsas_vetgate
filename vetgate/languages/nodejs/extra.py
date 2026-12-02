@@ -7,9 +7,11 @@ quality:  ASYNC_NO_TRY_CATCH, OVERLONG_METHOD
 import re
 
 from ..csharp.debug import STUB_NAME_RE, STUB_VALUE_RE
+from ... import redos
+from ...core import short
 from ...thresholds import get as threshold
 from .common import (FUNCTION_LIKE, STRING_NODES, TaintAnalyzer, callee, call_args, iter_nodes, line_of,
-                     literal_text, make_finding, node_text, object_props)
+                     literal_text, make_finding, node_text, object_props, unwrap)
 
 MUTATING = {"post", "put", "patch", "delete", "del"}
 ROUTER_RE = re.compile(r"^(?:app|router|server|api|routes?|fastify)$")
@@ -52,8 +54,8 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
             out.append(_f("XXE", n, "high", "nodejs-security", source=f"{name}(..., {{ noent: true }})",
                           guard="external entities expanded", sink="XML parser (libxmljs)",
                           reason="noent:true resolves external entities: local file read and SSRF from XML input."))
-        # REGEX_INJECTION
-        if n.type == "new_expression" and name == "RegExp" and args:
+        # REGEX_INJECTION (`new RegExp(x)` and the equivalent `RegExp(x)` call)
+        if (n.type == "new_expression" or (n.type == "call_expression" and not recv)) and name == "RegExp" and args:
             arg_txt = node_text(args[0], src)
             origin = taint.taint_at(n, args[0])
             if origin and not re.search(r"(?i)escape|quote|sanitiz", arg_txt):
@@ -71,6 +73,97 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
                           sink="state-changing endpoint",
                           reason="A write endpoint with no auth middleware is callable by anyone; add one, or mark it "
                                  "public on purpose with a vetgate-ignore comment."))
+    out.extend(_redos(root, src, taint))
+    return out
+
+
+# ---------------------------------------------------------------------------------------- REDOS
+JS_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+REGEX_OBJ_METHODS = {"test", "exec"}                      # re.test(subject)
+REGEX_ARG_METHODS = {"match", "matchAll", "replace", "replaceAll", "split", "search"}   # subject.match(re)
+
+
+def _js_string(expr, src: bytes) -> str | None:
+    """Cooked value of a plain string / substitution-free template literal (`\\d` in a string is just `d`)."""
+    if expr is None or expr.type not in {"string", "template_string"}:
+        return None
+    if expr.type == "template_string" and any(c.type == "template_substitution" for c in expr.children):
+        return None
+    txt = node_text(expr, src)[1:-1]
+    return re.sub(r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", lambda m: (
+        chr(int(m.group(1).lstrip("ux{").rstrip("}"), 16)) if m.group(1)[0] in "ux" and len(m.group(1)) > 1
+        else JS_ESCAPES.get(m.group(1), m.group(1))), txt, flags=re.S)
+
+
+def _js_regex(expr, src: bytes, defs: dict):
+    """(pattern, flags, node) of a regex expression: literal, `new RegExp('lit', flags)` or a name bound to one."""
+    expr = unwrap(expr)
+    if expr is None:
+        return None
+    if expr.type == "regex":
+        pat = next((c for c in expr.children if c.type == "regex_pattern"), None)
+        flg = next((c for c in expr.children if c.type == "regex_flags"), None)
+        return (node_text(pat, src), node_text(flg, src) if flg is not None else "", expr) if pat is not None else None
+    if expr.type in {"new_expression", "call_expression"} and callee(expr, src) == ("", "RegExp"):
+        a = call_args(expr)
+        pat = _js_string(unwrap(a[0]), src) if a else None
+        flg = (_js_string(unwrap(a[1]), src) or "") if len(a) > 1 else ""
+        return (pat, flg, expr) if pat else None
+    if expr.type == "identifier":
+        return defs.get(node_text(expr, src))
+    return None
+
+
+def _redos(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
+    code = src.decode("utf-8", errors="ignore")
+    if "/" not in code or ("RegExp" not in code and not re.search(r"\.(?:test|exec|match|matchAll|replace|replaceAll|split|search)\(", code)):
+        return []
+    nodes = list(iter_nodes(root))
+    defs: dict = {}
+    for n in nodes:
+        if n.type == "variable_declarator":
+            name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+            if name is not None and name.type == "identifier" and value is not None:
+                r = _js_regex(value, src, {})
+                if r:
+                    defs[node_text(name, src)] = r
+    out: list[dict] = []
+    seen: set[int] = set()
+    for n in nodes:
+        if n.type != "call_expression":
+            continue
+        fn = n.child_by_field_name("function")
+        if fn is None or fn.type != "member_expression":
+            continue
+        prop, obj = fn.child_by_field_name("property"), fn.child_by_field_name("object")
+        mname = node_text(prop, src) if prop is not None else ""
+        args = call_args(n)
+        if not args or obj is None:
+            continue
+        if mname in REGEX_OBJ_METHODS:
+            reg, subject = _js_regex(obj, src, defs), args[0]
+        elif mname in REGEX_ARG_METHODS:
+            reg, subject = _js_regex(args[0], src, defs), obj
+        else:
+            continue
+        if reg is None or n.id in seen:
+            continue
+        a = redos.analyze(reg[0], "js", reg[1].replace("g", ""))
+        if a is None or a.kind is None:
+            continue
+        subject = unwrap(subject)
+        origin = taint.taint_at(n, subject) if subject is not None and subject.type not in STRING_NODES else None
+        state = "tainted" if origin else "other"
+        scope = taint.scope_of(n)
+        if not origin and subject is not None and subject.type == "identifier" and scope is not None and \
+                node_text(subject, src) in {node_text(p, src) for p in taint._params(scope)}:
+            state, origin = "param", f"parameter '{node_text(subject, src)}' of the enclosing function"
+        sev = redos.verdict(a, state)
+        if sev is None:
+            continue
+        seen.add(n.id)
+        out.append(_f("REDOS", n, sev, "nodejs-security",
+                      **redos.fields(a, state, origin, f"regex {mname}() on /{short(reg[0], 60)}/")))
     return out
 
 

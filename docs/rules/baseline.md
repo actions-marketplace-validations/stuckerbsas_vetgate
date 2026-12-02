@@ -90,5 +90,5 @@ DOCKER_IMAGE_LATEST, DOCKER_ADD_REMOTE_URL. A new language pack does not reimple
 - [ ] Calibrated on 1 clean real project (0 medium+) and 1 vulnerable one
 
 ## Status
-PHP still missing: REGEX_INJECTION, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
+PHP still missing: ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
 DB (SQL schema): own rule set, not the code baseline (no taint), incl. DB_COUPON_NO_UNIQUE; see docs/rules/db.md.

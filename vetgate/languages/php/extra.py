@@ -5,10 +5,11 @@ debug:    SECURITY_BYPASS_TODO, TEST_STUB_LEAK (low)
 """
 import re
 
+from ... import redos
 from ...core import make_finding, short
 from ..csharp.debug import STUB_NAME_RE, STUB_VALUE_RE
-from .common import CALL_TYPES, TaintAnalyzer, call_args, call_name, enclosing, iter_nodes, line_of, node_text, \
-    string_value
+from .common import CALL_TYPES, FUNCTION_LIKE, TaintAnalyzer, call_args, call_name, enclosing, iter_nodes, line_of, \
+    node_text, string_value
 
 MONGO_LIB_RE = re.compile(r"MongoDB\\|\bMongoClient\b|Jenssegers\\Mongodb|MongoDB\\Laravel|->selectCollection\(|"
                           r"->selectDatabase\(")
@@ -243,16 +244,113 @@ def _routes(root, src, code, out):
                 break
 
 
+# ------------------------------------------------------------------ REGEX_INJECTION / REDOS
+PREG_SUBJECT = {"preg_match": 1, "preg_match_all": 1, "preg_split": 1, "preg_grep": 1, "preg_replace": 2,
+                "preg_filter": 2, "preg_replace_callback": 2}
+PHP_DQ_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f", "e": "\x1b", "$": "$", '"': '"', "\\": "\\"}
+
+
+def _php_literal(n, src: bytes) -> str | None:
+    """Value of a plain PHP string literal with its quote-specific escapes applied."""
+    raw = string_value(n, src)
+    if raw is None:
+        return None
+    if node_text(n, src).startswith("'"):
+        return raw.replace("\\\\", "\\").replace("\\'", "'")
+    return re.sub(r"\\(.)", lambda m: PHP_DQ_ESCAPES.get(m.group(1), m.group(0)), raw, flags=re.S)
+
+
+
+class _PregIndex:
+    """File-level lookup: constants and single-assignment locals that hold a string literal."""
+
+    def __init__(self, root, src: bytes):
+        self.src = src
+        self.consts: dict[str, str | None] = {}
+        self.locals: dict[tuple[int, str], list] = {}
+        for n in iter_nodes(root):
+            if n.type == "const_element" and len(n.named_children) >= 2:
+                key = node_text(n.named_children[0], src)
+                self.consts[key] = None if key in self.consts else _php_literal(n.named_children[-1], src)
+            elif n.type == "assignment_expression":
+                left = n.child_by_field_name("left")
+                if left is not None and left.type == "variable_name":
+                    sc = enclosing(n, FUNCTION_LIKE)
+                    self.locals.setdefault((sc.id if sc is not None else 0, node_text(left, src)), []).append(
+                        n.child_by_field_name("right"))
+            elif n.type == "augmented_assignment_expression":
+                left = n.child_by_field_name("left")
+                if left is not None and left.type == "variable_name":
+                    sc = enclosing(n, FUNCTION_LIKE)
+                    self.locals.setdefault((sc.id if sc is not None else 0, node_text(left, src)), []).append(None)
+
+    def pattern(self, expr, at) -> str | None:
+        v = _php_literal(expr, self.src)
+        if v is not None:
+            return v
+        if expr.type == "variable_name":
+            sc = enclosing(at, FUNCTION_LIKE)
+            rights = self.locals.get((sc.id if sc is not None else 0, node_text(expr, self.src)), [])
+            if len(rights) == 1 and rights[0] is not None:
+                return _php_literal(rights[0], self.src)
+        elif expr.type in {"class_constant_access_expression", "name", "argument"}:  # bare constants come as `argument`
+            return self.consts.get(node_text(expr, self.src).split("::")[-1])
+        return None
+
+
+def _php_params(n, src: bytes) -> set[str]:
+    fn = enclosing(n, FUNCTION_LIKE)
+    names: set[str] = set()
+    pl = fn.child_by_field_name("parameters") if fn is not None else None
+    for p in (pl.named_children if pl is not None else []):
+        v = p.child_by_field_name("name")
+        if v is not None:
+            names.add(node_text(v, src))
+    return names
+
+
+def _preg(t: TaintAnalyzer, idx: _PregIndex, n, name, args, src, out):
+    if n.type != "function_call_expression" or name not in PREG_SUBJECT or len(args) <= PREG_SUBJECT[name]:
+        return
+    pat_expr, subject = args[0], args[PREG_SUBJECT[name]]
+    if pat_expr.type == "array_creation_expression":
+        return
+    literal = idx.pattern(pat_expr, n)
+    if literal is None:
+        origin = t.taint_of(pat_expr)
+        if origin and "preg_quote" not in node_text(pat_expr, src):
+            out.append(_sec("REGEX_INJECTION", n, "medium", source=origin,
+                            guard="request data used as a regex pattern without preg_quote()", sink=f"{name}()",
+                            reason="The caller controls the pattern: catastrophic backtracking (ReDoS) can hit the "
+                                   "PCRE backtrack limit or pin the CPU, and metacharacters change what is matched. "
+                                   "Escape it with preg_quote($value, '/') or compare as plain text."))
+        return
+    parts = redos.split_php_pattern(literal)
+    a = redos.analyze(parts[0], "pcre", parts[1]) if parts else None
+    if a is None or a.kind is None:
+        return
+    origin = t.taint_of(subject)
+    state = "tainted" if origin else "other"
+    if not origin and subject.type == "variable_name" and node_text(subject, src) in _php_params(n, src):
+        state, origin = "param", f"parameter '{node_text(subject, src)}' of the enclosing function"
+    sev = redos.verdict(a, state)
+    if sev:
+        out.append(_sec("REDOS", n, sev, **redos.fields(a, state, origin, f"{name}() with {short(literal, 60)}")))
+
+
 def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
     code = src.decode("utf-8", errors="ignore")
     out: list[dict] = []
     is_mongo = bool(MONGO_LIB_RE.search(code))
+    preg_idx = _PregIndex(root, src) if "preg_" in code else None
     for n in iter_nodes(root):
         if n.type in CALL_TYPES:
             recv, name = call_name(n, src)
             args = call_args(n)
             if is_mongo:
                 _nosql(taint, n, name, args, src, out)
+            if preg_idx is not None:
+                _preg(taint, preg_idx, n, name, args, src, out)
             _jwt(n, recv, name, args, src, out)
             _cors(code, n, name, args, src, out)
             _cookie(n, name, args, src, out)

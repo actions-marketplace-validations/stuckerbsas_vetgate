@@ -18,6 +18,8 @@ server-generated multer location) is not request data, directly or through a hel
 | SQL_INJ | high / low | string-built SQL in `query/raw/execute` (tagged templates and placeholders are safe) |
 | NOSQL_INJ | high | request objects passed to Mongo/Mongoose filters (Mongo files only) |
 | PATH_TRAVERSAL | high | request data in `fs.*`, `sendFile`, `path.join` without basename/guard |
+| REGEX_INJECTION | medium | request data compiled as a pattern: `new RegExp(x)` / `RegExp(x)` (not escaped with `escapeRegExp`) |
+| REDOS | medium / low | a regex literal, `new RegExp('literal')` or a const bound to one, with nested or overlapping repeats (`(a+)+`, `(\w+\s?)*`, `(a\|a)*`, `"(?:[^"\\]+\|\\.)*"`), used in `.test/.exec/.match/.matchAll/.replace/.replaceAll/.split/.search` on request data (medium). Adjacent overlapping repeats (`.*.*`) on request data: low. Exponential pattern on a parameter of the enclosing function (caller unknown): low. Constants and locals: quiet. Detector: `vetgate/redos.py` (own AST pass; idea from CodeQL `js/redos`, `js/polynomial-redos`, `js/regex-injection`, MIT) |
 | SSRF | high | request data controls the start (scheme/host) of a fetch/axios/http URL |
 | OPEN_REDIRECT | medium | request data controls the start of a redirect URL |
 | XSS_RAW_HTML | high / low | `res.send` of HTML, `innerHTML`, `document.write`, `dangerouslySetInnerHTML`, Angular `DomSanitizer.bypassSecurityTrustHtml/Script/Style/Url/ResourceUrl`. For the bypass calls (same convention as `innerHTML`): high when URL / route / request data reaches the argument, low (review) for any other non-literal value, quiet for literals, literal-only constants and `DOMPurify` / `sanitize` / `escape` calls |

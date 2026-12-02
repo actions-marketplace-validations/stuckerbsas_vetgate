@@ -40,6 +40,7 @@ RULE_CAUSE = {
     "SQL_INJ": "request data concatenated / interpolated into SQL text",
 }
 RULE_CAUSE_SHORT = {
+    "REDOS": "regex that can backtrack catastrophically on a crafted string",
     "UNSAFE_FILE_UPLOAD": "upload keeps the client file name, no type allow-list",
     "COUPON_REUSE_RACE": "coupon checked, then marked used separately: no transaction, row lock or conditional UPDATE",
 }
@@ -53,6 +54,7 @@ RULE_FIX_OVERRIDE = {
     ("SQL_INJ", "nodejs"): "pass values as parameters, or use the driver's tagged template (sql`` / Prisma $queryRaw``)",
 }
 RULE_FIX = {
+    "REDOS": "rewrite the pattern without nested or overlapping repeats, cap the input length, or add a match timeout",
     "CERT_VALIDATION_DISABLED": "keep certificate validation on; trust a specific CA or pin the expected certificate",
     "CSRF_MISSING": "validate an anti-CSRF token on state-changing requests (ValidateAntiForgeryToken, csrf middleware, @csrf)",
     "SECURITY_HEADER_MISSING": "send X-Frame-Options / CSP frame-ancestors and HSTS (UseHsts, helmet), or set them in the proxy",

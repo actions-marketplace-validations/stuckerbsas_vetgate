@@ -46,6 +46,8 @@ Files: `.php`, `.phtml`. `vendor/` is skipped (and, below a scanned directory, `
 | OPEN_REDIRECT | medium | `header('Location: ' . $x)`, `redirect($x)`, `redirect()->to/away`, `Redirect::to`, `wp_redirect`, `new RedirectResponse` | relative paths, `wp_safe_redirect` |
 | XSS_RAW_HTML | high | `echo`, `print`, `<?= ?>`, `printf`, `exit($x)`, Blade `{!! request(...) !!}` | `htmlspecialchars`, `e()`, `esc_html` |
 | INSECURE_DESERIALIZATION | high | `unserialize()` of request data (`low` when the result is cast to int / float / bool, `intval`, `settype` or `+ 0` before any other use) | `['allowed_classes' => false]`, `json_decode` |
+| REGEX_INJECTION | medium | `preg_match/_all/replace/replace_callback/split/grep/filter` with a pattern built from request data | `preg_quote($x, '/')` |
+| REDOS | medium / low | `preg_*` with a literal pattern (also via a same-file `const` / class constant / single-assignment local) that has nested or overlapping repeats (`(a+)+`, `(\w+\s?)*`, `(a\|a)*`), matched against request data (medium); `.*.*` style adjacent repeats (low); exponential pattern on a parameter of the enclosing function (low). Possessive quantifiers and atomic groups are treated as safe. Detector: `vetgate/redos.py` (idea from CodeQL `js/redos`, `js/polynomial-redos`, MIT) | constant / local subjects, linear patterns |
 | XXE | medium | `libxml_disable_entity_loader(false)`, `LIBXML_NOENT` | default flags |
 | HARDCODED_SECRET | high | secret-named variables, properties, constants, array keys and `define()` with a literal; provider key formats; DB URIs with a password | `getenv()`, `env()`, placeholders; translation files |
 | WEAK_CRYPTO | medium | `md5`/`sha1` of a password. Misuse: `openssl_encrypt/decrypt` with an `-ecb` cipher, with no IV for a CBC/CTR/GCM cipher, or with a constant IV (literal, `str_repeat`, a variable assigned once from one, a same-class constant); GCM `tag_length` under 12; `MCRYPT_MODE_ECB`; `openssl_pkey_new` with `private_key_bits` under 2048; `openssl_public_encrypt` / `openssl_private_decrypt` with `OPENSSL_PKCS1_PADDING` (medium) or the implicit default padding (low); phpseclib `RSA::ENCRYPTION_PKCS1` | `password_hash`; legacy checks inside `hash_equals` or stretching loops; random / parameter IVs; OAEP; `openssl_private_encrypt` (signing) |
@@ -73,8 +75,6 @@ Files: `.php`, `.phtml`. `vendor/` is skipped (and, below a scanned directory, `
 (500 lines), `DEEP_NESTING` (`max_nesting_depth`, 4) and `HIGH_COMPLEXITY` (`max_cyclomatic_complexity`, 15);
 defaults in `vetgate/thresholds.py`. The repo-level helper checks (`DUPLICATE_HELPER`, `HELPER_GRAB_BAG`,
 `UNUSED_HELPER`, `REINVENTED_STDLIB`) also cover PHP. Loop rules: [performance.md](performance.md).
-
-Not implemented yet for PHP: REGEX_INJECTION.
 
 ## Calibration
 

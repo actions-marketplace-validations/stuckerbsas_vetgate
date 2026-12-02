@@ -70,6 +70,7 @@ vetgate/languages/razor/        .cshtml/.razor: XSS_RAW_HTML + markup rules
 vetgate/languages/actions/      .github/workflows/*.yml: GHA_SCRIPT_INJECTION, GHA_PR_TARGET_CHECKOUT, GHA_PERMISSIONS_BROAD,
                                 GHA_ACTION_UNPINNED, GATE_BYPASS (continue-on-error); line-based, docs/rules/actions.md
 vetgate/llm.py                  LLM_OUTPUT_TO_SINK engine (called from agentic.py)
+vetgate/redos.py                REDOS regex analyser shared by the C#, Node and PHP packs (own parser, no deps, capped)
 vetgate/languages/nodejs/imports.py  IMPORT_NOT_DECLARED (package.json chain + workspaces + tsconfig aliases)
 vetgate/languages/config/       language-agnostic config pack (MATCH_BY_NAME): appsettings*.json, *.config, .env*, compose,
                                 Dockerfile, application*.yml/.properties, config/*.json: CONFIG_HARDCODED_SECRET;
@@ -178,7 +179,7 @@ Use a local virtualenv with `pip install -e .` (plus pytest).
 
 ## Next steps
 
-1. PHP pack gaps: REGEX_INJECTION, ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
+1. PHP pack gaps: ASYNC_NO_TRY_CATCH, FIRE_AND_FORGET, SYNC_IO_IN_HANDLER (see docs/rules/php.md).
 2. Known trade-offs flagged by security review (kept for low noise, revisit with data): files with lines over
    3000 chars are skipped as minified; guard names are function-wide, not dominance-checked; the path
    traversal resolve+startsWith check is function-wide.

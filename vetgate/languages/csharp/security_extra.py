@@ -2,6 +2,7 @@
 LOG_SENSITIVE_DATA, JWT_HTTPS_METADATA_DISABLED, EXCEPTION_DETAILS_IN_RESPONSE."""
 import re
 
+from ... import redos
 from .common import (
     TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, iter_nodes, line_of,
     make_finding, node_text, short,
@@ -428,7 +429,7 @@ def hints_for(code: str) -> dict:
     return {
         "ldap": any(k in code for k in ("DirectorySearcher", "SearchRequest", "Ldap")),
         "xpath": any(k in code for k in ("XPath", "SelectNodes", "SelectSingleNode")),
-        "regex": "Regex" in code,
+        "regex": "Regex" in code or "GeneratedRegex" in code,
         "cookie": "Cookie" in code,
         "log": "Log" in code,
         "jwt": "RequireHttpsMetadata" in code,
@@ -444,6 +445,7 @@ def run(node, src: bytes, ctx: dict, out: list, hints: dict):
         rule_xpath(node, src, ctx, out)
     if hints["regex"] and t in {"object_creation_expression", "invocation_expression"}:
         rule_regex(node, src, ctx, out)
+        rule_redos(node, src, ctx, out)
     if t == "assignment_expression":
         if hints["cookie"]:
             rule_cookie(node, src, ctx, out)
@@ -453,3 +455,165 @@ def run(node, src: bytes, ctx: dict, out: list, hints: dict):
         rule_log_sensitive(node, src, ctx, out)
     if hints["catch"] and t == "catch_clause":
         rule_exception_leak(node, src, ctx, out)
+
+
+# ---------------------------------------------------------------------------------------- REDOS
+CS_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+REGEX_INSTANCE_METHODS = {"IsMatch", "Match", "Matches", "Replace", "Split", "Count", "EnumerateMatches"}
+
+
+def cs_string_value(expr, src: bytes, strvals: dict | None = None) -> str | None:
+    """Value of a plain C# string expression (regular, verbatim, raw, or a name bound to one); None otherwise."""
+    if expr is None:
+        return None
+    txt = node_text(expr, src)
+    if expr.type == "verbatim_string_literal" and txt.startswith('@"') and txt.endswith('"'):
+        return txt[2:-1].replace('""', '"')
+    if expr.type == "string_literal" and len(txt) >= 2 and txt[0] == '"':
+        return re.sub(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{1,4}|.)", lambda m: (
+            chr(int(m.group(1)[1:], 16)) if m.group(1)[0] in "ux" and len(m.group(1)) > 1
+            else CS_ESCAPES.get(m.group(1), m.group(1))), txt[1:-1], flags=re.S)
+    if expr.type == "raw_string_literal":
+        m = re.fullmatch(r'("{3,})(.*?)\1', txt, re.S)
+        return m.group(2).strip("\r\n") if m else None
+    if expr.type == "identifier" and strvals:
+        return strvals.get(txt)
+    return None
+
+
+def _cs_flags(text: str) -> str:
+    return ("i" if "IgnoreCase" in text else "") + ("s" if "Singleline" in text else "") + \
+        ("x" if "IgnorePatternWhitespace" in text else "")
+
+
+def _cs_regex_info(args, src: bytes, strvals, positional_timeout: int, pattern_idx: int):
+    """(pattern, flags, has_timeout, non_backtracking) from constructor / static-call arguments."""
+    pat = cs_string_value(args[pattern_idx], src, strvals) if len(args) > pattern_idx else None
+    if not pat:
+        return None
+    text = " ".join(node_text(a, src) for a in args)
+    timeout = len(args) >= positional_timeout or bool(re.search(r"TimeSpan|[mM]atchTimeout", text))
+    return pat, _cs_flags(text), timeout, "NonBacktracking" in text
+
+
+def _creation_args(creation) -> list:
+    """Arguments of `new Regex(...)` and of the target-typed `new(...)` (which has no `arguments` field)."""
+    if creation.child_by_field_name("arguments") is not None:
+        return call_arguments(creation)
+    al = next((c for c in creation.children if c.type == "argument_list"), None)
+    return [next((x for x in a.children if x.is_named and x.type != "name_colon"), a)
+            for a in (al.children if al is not None else []) if a.type == "argument"]
+
+
+def _cs_defs(root, src: bytes) -> dict:
+    strvals: dict[str, str | None] = {}
+    nodes = list(iter_nodes(root))
+    for n in nodes:
+        if n.type == "variable_declarator":
+            name = n.child_by_field_name("name") or next((c for c in n.children if c.type == "identifier"), None)
+            val = next((c for c in n.children if c.type in {"string_literal", "verbatim_string_literal",
+                                                           "raw_string_literal"}), None)
+            if name is not None and val is not None:
+                key = node_text(name, src)
+                strvals[key] = None if key in strvals else cs_string_value(val, src)
+    regexes: dict[str, tuple] = {}
+    for n in nodes:
+        info, name = None, None
+        if n.type in {"variable_declarator", "property_declaration"}:
+            holder = n.parent if n.type == "variable_declarator" else n
+            htype = holder.child_by_field_name("type") if holder is not None else None
+            creation = next((c for c in n.children if c.type in {"object_creation_expression",
+                                                                "implicit_object_creation_expression"}), None)
+            if creation is None and n.type == "property_declaration":
+                creation = n.child_by_field_name("value")
+            if creation is None or creation.type not in {"object_creation_expression",
+                                                         "implicit_object_creation_expression"}:
+                continue
+            ctype = creation.child_by_field_name("type") if creation.type == "object_creation_expression" else htype
+            if ctype is None or node_text(ctype, src).split(".")[-1] != "Regex":
+                continue
+            nm = n.child_by_field_name("name") or next((c for c in n.children if c.type == "identifier"), None)
+            name = node_text(nm, src) if nm is not None else None
+            info = _cs_regex_info(_creation_args(creation), src, strvals, 3, 0)
+        elif n.type == "method_declaration":
+            for attr in iter_nodes(n):
+                if attr.type == "attribute" and node_text(attr, src).startswith("GeneratedRegex"):
+                    al = next((c for c in attr.children if c.type == "attribute_argument_list"), None)
+                    aargs = [next((x for x in c.children if x.is_named and x.type != "name_equals"), None)
+                             for c in (al.children if al is not None else []) if c.type == "attribute_argument"]
+                    aargs = [a for a in aargs if a is not None]
+                    nm = n.child_by_field_name("name")
+                    info = _cs_regex_info(aargs, src, strvals, 3, 0)
+                    name = node_text(nm, src) if nm is not None else None
+                    break
+        if info and name:
+            regexes[name] = (None if name in regexes else info)
+    return {k: v for k, v in regexes.items() if v}
+
+
+def _cs_param_names(node, src: bytes) -> set[str]:
+    m = enclosing(node, {"method_declaration", "local_function_statement", "constructor_declaration"})
+    names: set[str] = set()
+    if m is not None:
+        pl = m.child_by_field_name("parameters")
+        for p in (pl.children if pl is not None else []):
+            nm = p.child_by_field_name("name") if p.type == "parameter" else None
+            if nm is not None:
+                names.add(node_text(nm, src))
+    return names
+
+
+def rule_redos(node, src: bytes, ctx: dict, out: list):
+    if node.type != "invocation_expression":
+        return
+    recv, name = invocation_name(node, src)
+    if name not in REGEX_INSTANCE_METHODS:
+        return
+    args = call_arguments(node)
+    if not args:
+        return
+    if "_redos" not in ctx:
+        root = node
+        while root.parent is not None:
+            root = root.parent
+        ctx["_redos"] = _cs_defs(root, src), {}
+    defs = ctx["_redos"][0]
+    info, subject = None, None
+    rtxt = recv.strip()
+    if rtxt.split(".")[-1] == "Regex" and rtxt in {"Regex", "System.Text.RegularExpressions.Regex"}:
+        subject = args[0]
+        info = _cs_regex_info(args, src, None, 4, 1) if len(args) >= 2 else None
+    else:
+        inv = node.child_by_field_name("function")
+        target = inv.child_by_field_name("expression") if inv is not None and inv.type == "member_access_expression" else None
+        if target is None:
+            return
+        subject = args[0]
+        if target.type == "object_creation_expression":
+            ctype = target.child_by_field_name("type")
+            if ctype is not None and node_text(ctype, src).split(".")[-1] == "Regex":
+                info = _cs_regex_info(call_arguments(target), src, None, 3, 0)
+        else:
+            key = re.sub(r"\(\s*\)$", "", node_text(target, src)).split(".")[-1]
+            info = defs.get(key)
+    if not info or info[3]:
+        return
+    pattern, flags, has_timeout, _ = info
+    a = redos.analyze(pattern, "net", flags)
+    if a is None:
+        return
+    origin = _taint(node, ctx, subject)
+    state = "tainted" if origin else "other"
+    if not origin and subject.type == "identifier" and node_text(subject, src) in _cs_param_names(node, src):
+        state, origin = "param", f"parameter '{node_text(subject, src)}' of the enclosing method"
+    sev = redos.verdict(a, state, has_timeout)
+    sink = f"Regex {name}() on /{short(pattern, 60)}/"
+    if sev:
+        out.append(make_finding("REDOS", line_of(node), severity=sev, **redos.fields(a, state, origin, sink, has_timeout)))
+    elif a.kind is None and state == "tainted" and not has_timeout and (a.unbounded >= 2 or a.quantified_group):
+        out.append(make_finding(
+            "REDOS", line_of(node), severity="low", source=origin,
+            guard="regex with repetition matched against request data, no match timeout (and not RegexOptions.NonBacktracking)",
+            sink=sink,
+            reason=("No timeout means a pattern that backtracks heavily on a crafted string can pin a CPU core. Pass a "
+                    "TimeSpan matchTimeout, or use RegexOptions.NonBacktracking (.NET 7+).")))
