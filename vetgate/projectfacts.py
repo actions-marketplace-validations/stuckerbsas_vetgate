@@ -3,7 +3,7 @@
 CSRF validation, security headers and similar controls are usually registered in one startup file while the
 controllers / routes live elsewhere. The single-file rules therefore report an absence only when this module can
 prove, from one bounded walk of the project (cached per root), that no file mentions the control at all.
-Overrun, unreadable tree or no project root: every fact answers "present" (the rule stays quiet)."""
+Overrun, unreadable tree or no git checkout around the file: every fact answers "present" (the rule stays quiet)."""
 import os
 import re
 import time
@@ -102,6 +102,8 @@ def has_fact(path, fact: str) -> bool:
     if path is None:
         return True
     root = project_root(Path(path))
+    if not (root / ".git").exists():
+        return True  # no git checkout around the file: never walk an arbitrary directory (home, OneDrive, temp)
     key = str(root)
     if key not in _cache:
         if len(_cache) > 64:
