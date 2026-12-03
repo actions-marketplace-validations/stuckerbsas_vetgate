@@ -27,6 +27,23 @@ WEAK_PROTO_RE = re.compile(r"(?i)(?<![-!\w])(?:SSLv2|SSLv3|TLSv1(?:\.0)?|TLSv1\.
 WEAK_CIPHER_RE = re.compile(r"(?i)(?<![-!\w])(?:RC4|3DES|DES|NULL|aNULL|eNULL|EXPORT|LOW|MD5|ADH)(?![\w])")
 
 
+CREDS_RE = re.compile(r"(?i)allow-credentials\s+[\"']?true")
+
+
+def _in_block(lines: list[tuple[int, str]], idx: int) -> bool:
+    """True when line idx sits inside an Apache <Tag ...> ... </Tag> block (looks back at most 40 lines, one pass)."""
+    depth = 0
+    for j in range(idx - 1, max(idx - 40, -1), -1):
+        t = lines[j][1]
+        if t.startswith("</"):
+            depth += 1
+        elif t.startswith("<") and not t.startswith("<!"):
+            if depth == 0:
+                return True
+            depth -= 1
+    return False
+
+
 def is_webserver_name(name: str) -> bool:
     return bool(NAME_RE.match(name.replace("_fixture", "")))
 
@@ -63,7 +80,7 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
 
 
 def _block_end(lines: list[tuple[int, str]], idx: int, close: str) -> int:
-    for j in range(idx + 1, len(lines)):
+    for j in range(idx + 1, min(len(lines), idx + 500)):  # a block longer than 500 lines is not a status / root rule
         if lines[j][1].lower().startswith(close):
             return j
     return len(lines) - 1
@@ -71,7 +88,7 @@ def _block_end(lines: list[tuple[int, str]], idx: int, close: str) -> int:
 
 def _nginx_block_end(lines: list[tuple[int, str]], idx: int) -> int:
     depth = 0
-    for j in range(idx, len(lines)):
+    for j in range(idx, min(len(lines), idx + 500)):
         depth += lines[j][1].count("{") - lines[j][1].count("}")
         if depth <= 0:
             return j
@@ -89,6 +106,7 @@ def _open_to_all(block: list[str]) -> bool:
 def analyze(name: str, text: str) -> list[dict]:
     lines = _logical_lines(text)
     out = []
+    creds = any(CREDS_RE.search(x[1]) for x in lines)  # computed once: Allow-Credentials anywhere in the file
     for idx, (n, ln) in enumerate(lines):
         low = ln.lower()
         # ---------------------------------------------------------------- Apache
@@ -119,9 +137,8 @@ def analyze(name: str, text: str) -> list[dict]:
                               "the filesystem root is not denied by default", "every file readable by the server user",
                               "A symlink or alias anywhere can then expose /etc, keys and other sites. Deny the root "
                               "(`Require all denied`) and grant only the document roots."))
-        in_block = any(lines[j][1].startswith("<") and not lines[j][1].startswith("</") and
-                       _block_end(lines, j, "</") >= idx > j for j in range(idx - 1, max(idx - 40, -1), -1))
-        if re.match(r"(?i)<(?:location|locationmatch)\s+[\"']?~?\s*[\"']?/?(?:server-status|server-info)", ln) or                 (re.match(r"(?i)sethandler\s+server-(?:status|info)\b", ln) and not in_block):
+        if re.match(r"(?i)<(?:location|locationmatch)\s+[\"']?~?\s*[\"']?/?(?:server-status|server-info)", ln) or \
+                (re.match(r"(?i)sethandler\s+server-(?:status|info)\b", ln) and not _in_block(lines, idx)):
             end = _block_end(lines, idx, "</location") if ln.startswith("<") else idx
             block = [x[1] for x in lines[idx:end + 1]]
             if _open_to_all(block) or re.search(r"(?i)require\s+all\s+granted|allow\s+from\s+all", "\n".join(block)):
@@ -150,7 +167,6 @@ def analyze(name: str, text: str) -> list[dict]:
                           "Weak ciphers can be broken or negotiated down. Use the Mozilla intermediate list."))
         m = re.match(r"(?i)header\s+(?:always\s+)?(?:set|add|merge)\s+access-control-allow-origin\s+[\"']?(?P<v>\*)", ln)
         if m:
-            creds = any(re.search(r"(?i)allow-credentials\s+[\"']?true", x[1]) for x in lines)
             out.append(_f("WEBSERVER_CORS_WILDCARD", n, "medium" if creds else "low", "Access-Control-Allow-Origin: *",
                           "any website may read the responses", "cross-origin reads",
                           "Fine for fully public data. Never combine with credentials; list the allowed origins instead."))
@@ -206,7 +222,6 @@ def analyze(name: str, text: str) -> list[dict]:
         m = re.match(r"(?i)add_header\s+access-control-allow-origin\s+[\"']?(?P<v>[^\s;\"']+)", ln)
         if m and m.group("v") in {"*", "$http_origin"}:
             reflected = m.group("v") == "$http_origin"
-            creds = any(re.search(r"(?i)allow-credentials\s+[\"']?true", x[1]) for x in lines)
             if reflected or creds or m.group("v") == "*":
                 out.append(_f("WEBSERVER_CORS_WILDCARD", n, "medium" if (reflected or creds) else "low",
                               f"Access-Control-Allow-Origin {m.group('v')}", "any website may read the responses",
