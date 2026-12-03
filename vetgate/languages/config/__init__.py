@@ -21,7 +21,7 @@ from ...core import make_finding
 from ..csharp.common import is_test_file  # noqa: F401  (tests/, *.Tests folders)
 
 NAME = "config"
-EXTENSIONS = {".env", ".yml", ".yaml", ".properties", ".json", ".config", ".dockerfile"}
+EXTENSIONS = {".env", ".yml", ".yaml", ".properties", ".json", ".config", ".dockerfile", ".conf", ".htaccess"}
 MATCH_BY_NAME = True
 FOCUSES = {"security": "config-security"}
 RULE = "CONFIG_HARDCODED_SECRET"
@@ -42,6 +42,7 @@ NAME_RES = [
     re.compile(r"(?i)^local\.settings(?:\.[\w-]+)*\.json$"),
     re.compile(r"(?i)^secrets(?:\.[\w-]+)*\.json$"),
     re.compile(r"(?i)^[\w.-]+\.config$"),
+    re.compile(r"(?i)^(?:\.htaccess|[\w.-]+\.conf)$"),  # Apache / nginx (content-sniffed in analyze)
 ]
 CONFIG_DIR_RE = re.compile(r"(?i)^(?:config|configs|conf)$")
 CONFIG_DIR_EXT = {".json", ".yml", ".yaml"}
@@ -318,6 +319,11 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if "security" not in focuses or len(source) > MAX_BYTES:
         return [], False
     text = source.decode("utf-8-sig", errors="ignore")
+    from . import webservers
+    if webservers.is_webserver_name(path.name):
+        if not webservers.looks_like_webserver(path.name, text):
+            return [], False
+        return webservers.analyze(path.name, text), False
     kind = file_kind(path)
     hits = scan_text(path, text)
     ignored = False

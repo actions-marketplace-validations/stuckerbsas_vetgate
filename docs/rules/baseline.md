@@ -81,7 +81,7 @@ hooks or `all`) on manifests / lockfiles of NuGet, npm, Composer and PyPI; see d
 
 ## Config / env / container files (language-agnostic `config` pack)
 CONFIG_HARDCODED_SECRET, DOCKER_RUNS_AS_ROOT, DOCKER_CURL_PIPE_SH, DOCKER_PRIVILEGED, DOCKER_DB_PORT_EXPOSED,
-DOCKER_IMAGE_LATEST, DOCKER_ADD_REMOTE_URL. A new language pack does not reimplement these; see docs/rules/config.md.
+DOCKER_IMAGE_LATEST, DOCKER_ADD_REMOTE_URL, WEBSERVER_* (Apache / nginx / IIS configs). A new language pack does not reimplement these; see docs/rules/config.md.
 
 ## Done checklist for a new pack
 - [ ] Every rule above implemented or listed as a gap in `docs/rules/<lang>.md`

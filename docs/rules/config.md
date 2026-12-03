@@ -73,3 +73,23 @@ committed `.env.production` that only holds public defaults (the Vite / Next.js 
 - Line-based: a value split across lines (YAML block scalars, multi-line JSON strings) is not read, except PEM keys.
 - `ports:` long syntax and `user:` overrides in compose are not parsed; `DOCKER_RUNS_AS_ROOT` reads the Dockerfile only.
 - A secret value that looks like an ordinary word (no digits, under 8 chars) is not reported.
+
+## Web servers: Apache, nginx, IIS (security)
+
+Files: `.htaccess`, `httpd.conf`, `apache2.conf`, `nginx.conf`, any `*.conf` that looks like a virtual host / server block (other `.conf` files are ignored), and IIS `web.config` / `web.*.config` (Debug / Dev transforms skipped; `compilation debug` is low in the base file and medium in Release / Production transforms). One rule name covers every server.
+
+| Rule | Sev | Flags | Does not flag |
+|---|---|---|---|
+| `WEBSERVER_DIR_LISTING` | medium | Apache `Options Indexes`, nginx `autoindex on`, IIS `<directoryBrowse enabled="true">` | `-Indexes`, `autoindex off` |
+| `WEBSERVER_WEAK_TLS` | medium | `SSLProtocol` / `ssl_protocols` with SSLv2/3, TLS 1.0/1.1 (or Apache `all` without `-TLSv1 -TLSv1.1`); `SSLCipherSuite` / `ssl_ciphers` with RC4, DES, NULL, EXPORT, MD5 | protocols removed with `-`, ciphers excluded with `!` |
+| `WEBSERVER_TRACE_ENABLED` | medium | `TraceEnable On` | `TraceEnable Off` |
+| `WEBSERVER_VERSION_DISCLOSURE` | low | `ServerTokens` other than Prod, `ServerSignature On`, `server_tokens on`, `enableVersionHeader="true"` | `ServerTokens Prod`, `server_tokens off` |
+| `WEBSERVER_ROOT_OPEN` | high | Apache `<Directory />` with `Require all granted` / `Allow from all` | `Require all denied` |
+| `WEBSERVER_STATUS_EXPOSED` | medium | `server-status` / `server-info` / `stub_status` with no `Require ip` / `allow` + `deny` | restricted blocks |
+| `WEBSERVER_OPEN_PROXY` | high | `ProxyRequests On`; nginx `proxy_pass http://$arg_x` / `$http_x` / `$host` | `ProxyRequests Off`, fixed upstreams |
+| `WEBSERVER_PATH_TRAVERSAL` | medium | nginx `location /x { alias /dir/; }` (location without trailing slash, alias with one) | `location /x/ {` |
+| `WEBSERVER_CORS_WILDCARD` | low (medium with credentials or `$http_origin`) | `Access-Control-Allow-Origin *` | explicit origins |
+| `WEBSERVER_DEBUG_ERRORS` | medium | PHP `display_errors On` in `.htaccess` / vhost, IIS `customErrors mode="Off"`, `httpErrors errorMode="Detailed"`, `<trace enabled="true">`; `compilation debug="true"` (low) | `RemoteOnly`, `DetailedLocalOnly` |
+| `WEBSERVER_VALIDATION_DISABLED` | medium (high for `enableViewStateMac="false"`) | `validateRequest="false"`, `enableEventValidation="false"`, `allowDoubleEscaping="true"` | defaults |
+| `WEBSERVER_HARDCODED_KEY` | medium | IIS `<machineKey validationKey=... decryptionKey=...>` with literal keys | `AutoGenerate` |
+| `WEBSERVER_SESSION_IN_URL` | medium | `cookieless="UseUri"` | `UseCookies` |

@@ -203,6 +203,10 @@ One engine for every stack (`appsettings*.json`, `web.config`, `*.config`, `.env
 passwords / secrets / tokens, low for localhost dev defaults, publishable keys and git-ignored files),
 `DOCKER_RUNS_AS_ROOT`, `DOCKER_CURL_PIPE_SH`, `DOCKER_PRIVILEGED`, `DOCKER_DB_PORT_EXPOSED` (medium),
 `DOCKER_IMAGE_LATEST`, `DOCKER_ADD_REMOTE_URL` (low).
+**Web servers (Apache, nginx, IIS)**: `WEBSERVER_DIR_LISTING`, `WEBSERVER_WEAK_TLS`, `WEBSERVER_TRACE_ENABLED`,
+`WEBSERVER_STATUS_EXPOSED`, `WEBSERVER_PATH_TRAVERSAL`, `WEBSERVER_DEBUG_ERRORS` (medium), `WEBSERVER_ROOT_OPEN`,
+`WEBSERVER_OPEN_PROXY` (high), `WEBSERVER_VERSION_DISCLOSURE`, `WEBSERVER_CORS_WILDCARD` (low): scan `.htaccess`, `httpd.conf`,
+`nginx.conf`, vhost `*.conf` and `web.config` on a server or in a repo; see docs/rules/config.md.
 **Env / secret files in git** (CLI full scans; `--diff` / pre-commit check only the changed files):
 `ENV_FILE_NOT_GITIGNORED` (a `.env`, `.env.local`, `local.settings.json`, `*.pfx`, `id_rsa`... that git does not
 ignore or that is committed; high with secrets inside) and `ENV_GITIGNORE_GAP` (low: `.gitignore` ignores `.env`

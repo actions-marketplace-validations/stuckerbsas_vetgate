@@ -16,6 +16,44 @@ FRAME_HEADER_RE = re.compile(
     r"(?i)<add\s+name\s*=\s*[\"']X-Frame-Options[\"']\s+value\s*=\s*[\"'](?:ALLOWALL|ALLOW-FROM\s+\*)[\"']")
 
 
+# (rule, regex, base severity, source, guard, reason). Production transforms raise "low" to "medium"; Debug / Dev skipped.
+IIS_RULES = [
+    ("WEBSERVER_DEBUG_ERRORS", re.compile(r"(?i)<customErrors\b[^>]*\bmode\s*=\s*[\"']Off[\"']"), "medium",
+     '<customErrors mode="Off">', "detailed ASP.NET errors shown to every visitor",
+     "Stack traces, paths and connection strings reach the browser. Use mode=\"RemoteOnly\" or \"On\"."),
+    ("WEBSERVER_DEBUG_ERRORS", re.compile(r"(?i)<httpErrors\b[^>]*\berrorMode\s*=\s*[\"']Detailed[\"']"), "medium",
+     '<httpErrors errorMode="Detailed">', "detailed IIS errors shown to remote clients",
+     "Use errorMode=\"DetailedLocalOnly\" or \"Custom\"."),
+    ("WEBSERVER_DEBUG_ERRORS", re.compile(r"(?i)<compilation\b[^>]*\bdebug\s*=\s*[\"']true[\"']"), "low",
+     '<compilation debug="true">', "debug build settings in the deployed config",
+     "debug=true disables timeouts and batch optimizations and leaks details. Set it to false in Release."),
+    ("WEBSERVER_DEBUG_ERRORS", re.compile(r"(?i)<trace\b[^>]*\benabled\s*=\s*[\"']true[\"'](?![^>]*localOnly\s*=\s*[\"']true)"),
+     "medium", '<trace enabled="true">', "ASP.NET trace.axd available to remote clients",
+     "trace.axd shows requests, session and server variables. Disable it or set localOnly=\"true\"."),
+    ("WEBSERVER_DIR_LISTING", re.compile(r"(?i)<directoryBrowse\b[^>]*\benabled\s*=\s*[\"']true[\"']"), "medium",
+     '<directoryBrowse enabled="true">', "directory listing enabled",
+     "Anyone can browse folders without a default document. Set enabled=\"false\"."),
+    ("WEBSERVER_VALIDATION_DISABLED", re.compile(r"(?i)\b(?:validateRequest|enableEventValidation)\s*=\s*[\"']false[\"']"),
+     "medium", "request / event validation off", "ASP.NET request validation disabled",
+     "Request validation is a basic XSS filter; turning it off pushes all escaping onto the code."),
+    ("WEBSERVER_VALIDATION_DISABLED", re.compile(r"(?i)\benableViewStateMac\s*=\s*[\"']false[\"']"), "high",
+     'enableViewStateMac="false"', "ViewState is not signed",
+     "An unsigned ViewState lets an attacker send a forged one and get code execution. Keep it true."),
+    ("WEBSERVER_VALIDATION_DISABLED", re.compile(r"(?i)<requestFiltering\b[^>]*\ballowDoubleEscaping\s*=\s*[\"']true[\"']"),
+     "medium", '<requestFiltering allowDoubleEscaping="true">', "double-escaped URLs accepted",
+     "Double escaping is used to bypass path and extension filters. Keep it false."),
+    ("WEBSERVER_HARDCODED_KEY", re.compile(r"(?i)<machineKey\b[^>]*\b(?:validationKey|decryptionKey)\s*=\s*[\"'](?!AutoGenerate)[^\"'$]{16,}"),
+     "medium", "<machineKey> with literal keys", "ASP.NET signing / encryption keys committed in the config",
+     "Anyone who sees the repository can forge ViewState and auth cookies (known RCE). Generate keys per server and "
+     "keep them out of source control."),
+    ("WEBSERVER_SESSION_IN_URL", re.compile(r"(?i)\bcookieless\s*=\s*[\"'](?:UseUri|true|AutoDetect|UseDeviceProfile)[\"']"),
+     "medium", 'cookieless="UseUri"', "session / forms ticket carried in the URL",
+     "The id leaks through logs, Referer and shared links and enables fixation. Use cookies (cookieless=\"UseCookies\")."),
+    ("WEBSERVER_VERSION_DISCLOSURE", re.compile(r"(?i)<httpRuntime\b[^>]*\benableVersionHeader\s*=\s*[\"']true[\"']"),
+     "low", 'enableVersionHeader="true"', "X-AspNet-Version header sent", "Set enableVersionHeader=\"false\"."),
+]
+
+
 def bare_name(name: str) -> str:
     return name.replace("_fixture", "").replace("_test", "")
 
@@ -47,6 +85,12 @@ def analyze(name: str, text: str) -> list[dict]:
                         "httpOnlyCookies=false lets any XSS read the session cookie; set httpOnlyCookies=\"true\"."))
             f["module"] = MODULE
             out.append(f)
+        for rule, rx, base, source, guard, reason in IIS_RULES:
+            if rx.search(line):
+                f = make_finding(rule, i, severity=base if base != "low" or sev == "low" else "medium", source=source,
+                                 guard=guard, sink="web server response / hosting config", reason=reason)
+                f["module"] = MODULE
+                out.append(f)
         if FRAME_HEADER_RE.search(line):
             f = make_finding(
                 "SECURITY_HEADER_DISABLED", i, severity="low",
