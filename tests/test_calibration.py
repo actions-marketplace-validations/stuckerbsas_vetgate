@@ -78,6 +78,51 @@ class CSharpTests(unittest.TestCase):
               "    return Results.Ok(session);\n});\n")
         self.assertNotIn("SSRF", rules("Program.cs", cs))
 
+    def test_injected_manager_get_by_id_is_not_ssrf(self):
+        cs = ("using System.Net.Http;\n"
+              "public class AdminController : Controller {\n"
+              "  private readonly IContentManager _contentManager;\n"
+              "  public AdminController(IContentManager contentManager) { _contentManager = contentManager; }\n"
+              "  [HttpGet]\n"
+              "  public async Task<IActionResult> Edit(string contentItemId) {\n"
+              "    var item = await _contentManager.GetAsync(contentItemId);\n    return View(item); }\n}\n")
+        self.assertNotIn("SSRF", rules("AdminController.cs", cs))
+
+    def test_primary_constructor_store_is_not_ssrf(self):
+        cs = ("using System.Net.Http;\n"
+              "public class P(IStore store) : Controller {\n"
+              "  [HttpPost]\n"
+              "  public async Task<IActionResult> Del(string id) { await store.DeleteAsync(id); return Ok(); }\n}\n")
+        self.assertNotIn("SSRF", rules("P.cs", cs))
+
+    def test_injected_http_client_field_still_ssrf(self):
+        cs = ("using System.Net.Http;\n"
+              "public class FetchController : Controller {\n"
+              "  private readonly HttpClient _http;\n"
+              "  public FetchController(HttpClient http) { _http = http; }\n"
+              "  [HttpGet]\n"
+              "  public async Task<IActionResult> Get(string target) {\n"
+              "    var r = await _http.GetAsync(target);\n    return Ok(r); }\n}\n")
+        self.assertIn("SSRF", rules("FetchController.cs", cs))
+
+    def test_injected_manager_with_url_argument_still_ssrf(self):
+        cs = ("using System.Net.Http;\n"
+              "public class C : Controller {\n"
+              "  private readonly IFetcher _fetcher;\n"
+              "  [HttpGet]\n"
+              "  public async Task<IActionResult> Go(string url) {\n"
+              "    var r = await _fetcher.GetAsync(url);\n    return Ok(r); }\n}\n")
+        self.assertIn("SSRF", rules("C.cs", cs))
+
+    def test_link_id_argument_is_an_id_not_a_url(self):
+        cs = ("using System.Net.Http;\n"
+              "public class L : Controller {\n"
+              "  private readonly ISharedLinkManager _links;\n"
+              "  [HttpGet]\n"
+              "  public async Task<IActionResult> Show(string linkId) {\n"
+              "    var r = await _links.GetAsync(linkId);\n    return Ok(r); }\n}\n")
+        self.assertNotIn("SSRF", rules("L.cs", cs))
+
     def test_http_client_get_still_ssrf(self):
         cs = ("var app = WebApplication.Create();\n"
               "app.MapGet(\"fetch\", async (string url) =>\n{\n"
@@ -251,3 +296,75 @@ class VendoredCodeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _cert_sev(code: str) -> list[str]:
+    from pathlib import Path
+    from vetgate import languages
+    p = Path("t.ts")
+    fs, _ = languages.for_path(p).analyze(p, code.encode(), ["security"], {})
+    return [f["severity"] for f in fs if f["rule"] == "CERT_VALIDATION_DISABLED"]
+
+
+def test_reject_unauthorized_behind_user_opt_in_is_low():
+    assert _cert_sev("function f(c){ if (c.allowUnauthorizedCerts === true) { return { ssl: { rejectUnauthorized: false } }; } }") == ["low"]
+    assert _cert_sev("function f(skipVerification){ if (skipVerification) return { rejectUnauthorized: false }; }") == ["low"]
+
+
+def test_reject_unauthorized_unconditional_stays_high():
+    assert _cert_sev("const agent = new https.Agent({ rejectUnauthorized: false });") == ["high"]
+
+
+def test_reject_unauthorized_in_flag_expression_or_client_cert_server_is_low():
+    assert _cert_sev("const o = { ...(pool.skipSslCertificateValidation === true && { rejectUnauthorized: false }) };") == ["low"]
+    assert _cert_sev("const o = { ...(opts.ignoreSSLIssues ? { rejectUnauthorized: false } : {}) };") == ["low"]
+    assert _cert_sev("https.createServer({ requestCert: true, rejectUnauthorized: false }, h);") == ["low"]
+
+
+def _weak(code: str) -> list[str]:
+    from pathlib import Path
+    from vetgate import languages
+    p = Path("t.ts")
+    fs, _ = languages.for_path(p).analyze(p, code.encode(), ["security"], {})
+    return [f["rule"] for f in fs if f["rule"] == "WEAK_CRYPTO"]
+
+
+def test_md5_for_digest_auth_and_avatar_key_is_quiet():
+    assert not _weak("function d(auth, realm){ const ha1 = crypto.createHash('md5').update(`${auth.password}:${realm}`).digest('hex'); return ha1; }")
+    assert not _weak("function me(user){ return { emailMd5: crypto.createHash('md5').update(user.email).digest('hex'), emailVerified: user.emailVerified }; }")
+
+
+def test_md5_of_credentials_still_fires():
+    assert _weak("export function getAutomaticSecret(c){ const data = `${c.clientId},${c.clientSecret}`; return createHash('md5').update(data).digest('hex'); }")
+
+
+def _xss(code: str) -> list[str]:
+    from pathlib import Path
+    from vetgate import languages
+    p = Path("t.ts")
+    fs, _ = languages.for_path(p).analyze(p, code.encode(), ["security"], {})
+    return [f["rule"] for f in fs if f["rule"] == "XSS_RAW_HTML"]
+
+
+def test_reflecting_request_data_as_text_plain_is_quiet():
+    assert not _xss("function w(req,res){ res.status(200).type('text/plain').send(req.query.check); }")
+    assert not _xss("function w(req,res){ res.setHeader('Content-Type', 'text/plain'); res.send(req.query.check); }")
+
+
+def test_reflecting_request_data_as_html_still_fires():
+    assert _xss("function w(req,res){ res.send(req.query.name); }")
+
+
+def _cfg(name: str, text: str) -> list[str]:
+    from pathlib import Path
+    from vetgate.languages.config import scan_text
+    return [k for _, _, k, _ in scan_text(Path(name), text)]
+
+
+def test_script_name_and_commented_example_are_not_secrets():
+    assert not _cfg("appsettings.Development.json", '{\n  "SecretsSetup": "setup_secrets.ps1"\n}\n')
+    assert not _cfg("appsettings.json", '{\n  //      "AdminPassword": "OrchardCoreRules1!",\n}\n')
+
+
+def test_real_json_secret_still_found():
+    assert _cfg("appsettings.json", '{\n  "AdminPassword": "Xk39sLq02Zp!",\n}\n')

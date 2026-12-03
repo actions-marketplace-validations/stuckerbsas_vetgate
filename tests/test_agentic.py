@@ -387,8 +387,49 @@ def test_continue_on_error_with_an_outcome_check_is_handled_explicitly():
     assert wf("      - name: E2E tests\n        id: e2e\n        run: npm test\n        continue-on-error: true\n")
 
 
+@pytest.mark.parametrize("steps", [
+    "      - run: vetgate . --min-severity high\n",
+    "      - run: python -m vetgate src --focus all --min-severity=high --format compact\n",
+])
+def test_vetgate_threshold_raised_in_ci_fires(steps):
+    assert wf(steps)
+
+
+def test_vetgate_default_or_stricter_threshold_stays_quiet():
+    assert not wf("      - run: vetgate . --min-severity medium\n")
+    assert not wf("      - run: vetgate . --min-severity low\n")
+    assert not wf("      - run: other-tool --min-severity high\n")
+
+
+def test_vetgate_threshold_raised_in_shell_script_and_code_string():
+    assert gb("scripts/check.sh", "vetgate . --min-severity high\n")
+    assert gb("src/ci.js", "exec('vetgate . --min-severity high');\n")
+    assert not gb("src/ci.js", "exec('vetgate . --min-severity low');\n")
+
+
 def test_no_verify_in_release_automation_is_hook_only():
     code = "run(['git', 'push', '--no-verify']);\n"
     assert not gb("scripts/release.js", code)
     assert gb("scripts/release.js", code, diff=True)
     assert gb("src/deploy.js", code)
+
+
+def _prt(step: str) -> list[str]:
+    from pathlib import Path
+    from vetgate.languages import actions
+    text = ("on:\n  pull_request_target:\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n" + step)
+    fs, _ = actions.analyze(Path("w.yml"), text.encode(), ["security"], {})
+    return [f["rule"] for f in fs if f["rule"] == "GHA_PR_TARGET_CHECKOUT"]
+
+
+def test_pr_target_checkout_of_head_fires():
+    assert _prt("      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")
+
+
+def test_pr_target_checkout_skipped_by_if_is_quiet():
+    assert not _prt("      - name: c\n        if: github.event_name != 'pull_request_target'\n"
+                    "        uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")
+
+
+def test_ref_input_of_another_action_is_quiet():
+    assert not _prt("      - uses: org/sanitize-tag@main\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")

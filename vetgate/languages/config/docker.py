@@ -30,6 +30,18 @@ PIPE_SH_RE = re.compile(r"(?i)\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:-\S+\s
                         r"\b(?:sh|bash)\s+<\(\s*(?:curl|wget)\b")
 ROOT_USERS = {"root", "0", "root:root", "0:0", "root:0", "0:root"}
 NONROOT_IMAGE_RE = re.compile(r"(?i)nonroot|rootless")
+# The container starts as root on purpose and its entrypoint steps down to a service user: `gosu app /app/Api`.
+DROP_TOOL_RE = re.compile(r"(?i)\b(?:gosu|su-exec|setpriv|chpst|runuser)\b")
+# Official images whose entrypoint drops to the service user before starting the server (no USER line needed).
+DROPPING_OFFICIAL_IMAGES = {"mysql", "mariadb", "postgres", "redis", "mongo", "memcached", "rabbitmq", "cassandra",
+                            "couchdb", "elasticsearch", "influxdb", "neo4j"}
+
+
+def _is_dropping_official(image: str) -> bool:
+    ref = image.split("@")[0]
+    name = ref.rsplit("/", 1)[-1].split(":")[0].lower()
+    official = "/" not in ref or ref.startswith(("docker.io/library/", "library/"))
+    return official and name in DROPPING_OFFICIAL_IMAGES
 
 
 def _f(rule: str, line: int, severity: str, source: str, guard: str, sink: str, reason: str) -> dict:
@@ -68,19 +80,19 @@ def _untagged(image: str) -> bool:
 
 def analyze_dockerfile(text: str) -> list[dict]:
     out = []
-    aliases: dict[str, str | None] = {}  # stage alias -> effective user at the end of that stage
-    stage_from, stage_image, user, user_line = 0, "", None, 0
+    aliases: dict[str, tuple] = {}  # stage alias -> (effective user, its line, steps down) at the end of that stage
+    stage_from, stage_image, user, user_line, drops = 0, "", None, 0, False
     stages = 0
     for line, ins in _instructions(text):
         m = FROM_RE.match(ins)
         if m:
             if stages and stage_alias:
-                aliases[stage_alias.lower()] = (user, user_line)
+                aliases[stage_alias.lower()] = (user, user_line, drops)
             stages += 1
             image = m.group("image")
             stage_alias = m.group("alias")
             stage_from, stage_image = line, image
-            user, user_line = aliases.get(image.lower(), (None, 0))
+            user, user_line, drops = aliases.get(image.lower(), (None, 0, False))
             if image.lower() != "scratch" and image.lower() not in aliases and "$" not in image and _untagged(image):
                 out.append(_f("DOCKER_IMAGE_LATEST", line, "low", f"FROM {image}",
                               "base image not pinned to a version tag or digest",
@@ -90,6 +102,8 @@ def analyze_dockerfile(text: str) -> list[dict]:
             continue
         if not stages:
             continue
+        if DROP_TOOL_RE.search(ins):
+            drops = True
         m = USER_RE.match(ins)
         if m:
             user, user_line = m.group("user").strip("\"'"), line
@@ -110,8 +124,11 @@ def analyze_dockerfile(text: str) -> list[dict]:
                           "or RUN curl with a checksum check."))
     if not stages:
         return out
+    if drops:
+        return out  # root only until the entrypoint steps down (gosu / su-exec / setpriv): the service does not run as root
     if user is None:
-        if not NONROOT_IMAGE_RE.search(stage_image) and stage_image.lower() != "scratch":
+        if (not NONROOT_IMAGE_RE.search(stage_image) and stage_image.lower() != "scratch"
+                and not _is_dropping_official(stage_image)):
             out.append(_f("DOCKER_RUNS_AS_ROOT", stage_from, "medium", f"final stage FROM {stage_image} has no USER",
                           "container process runs as root (uid 0)", "container runtime / host kernel",
                           "A bug or RCE in the app gives root inside the container, which makes escapes and writes to "

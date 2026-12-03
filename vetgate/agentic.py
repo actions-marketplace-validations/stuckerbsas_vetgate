@@ -409,7 +409,7 @@ GATE_COMMENT_RES = [
 ]
 PRAGMA_BARE_RE = re.compile(r"^#\s*pragma\s+warning\s+disable\s*$")
 RELEASE_SCRIPT_RE = re.compile(r"(?i)(?:^|/)(?:scripts?|\.github|tools?|bin|release)/")
-GATE_STRING_RE = re.compile(r"--no-verify\b|\bHUSKY=0\b|\bHUSKY_SKIP_HOOKS\b")
+GATE_STRING_RE = re.compile(r"--no-verify\b|\bHUSKY=0\b|\bHUSKY_SKIP_HOOKS\b|\bvetgate\b[^|;&\n]*--min-severity(?:\s+|=)['\"]?high\b")
 DIRECTIVE_LINE_RE = re.compile(r"(?i)@ts-(?:ignore|nocheck|expect-error)|eslint-|@phpstan-|@psalm-|phpcs:|NOSONAR|nosemgrep|"
                                r"vetgate-ignore|ReSharper|#pragma|noqa|prettier-ignore")
 COMMENT_LINE_RE = re.compile(r"^\s*(?://+|/\*+|\*(?!/)|#|<!--)\s*(.*)$")
@@ -499,7 +499,9 @@ def _gate_bypass(root, src, comments, strings, lang, module, path=None, is_test=
         m = GATE_STRING_RE.search(txt)
         if m and not diff and RELEASE_SCRIPT_RE.search(path.as_posix() if path is not None else ""):
             continue  # release / sync automation commits with --no-verify by design; the hook still reports new ones
-        if m:
+        if m and "--min-severity" in m.group(0):
+            add(s, "vetgate threshold raised to high: medium findings no longer block", txt.strip())
+        elif m:
             add(s, f"git hooks skipped ({m.group(0)})", txt.strip())
     return out
 

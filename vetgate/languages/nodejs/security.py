@@ -69,6 +69,10 @@ URL_GUARDS = [re.compile(p) for p in (r"\.hostname\b", r"\.host\b", r"\.origin\b
                                         r"\b\w*(?:allow|Allow|trusted|Trusted|whitelist)\w*\.(?:includes|has)\(",
                                         r"\bis\w*(?:Allowed|Authori[sz]ed|Safe|Trusted|Valid|Local|Relative|Whitelisted)\w*\(", r"\bvalidate\w*(?:Url|Uri|Redirect)\w*\(")]
 DEV_GUARD_RE = re.compile(r"(?i)NODE_ENV|isDev|isProduction|isProd|development|process\.env\.\w*(?:DEBUG|VERIFY|TLS|SSL|INSECURE)")
+# The user turns verification off with an explicit setting (`if (credentials.allowUnauthorizedCerts)`): an opt-in, default on.
+TLS_OPT_OUT_RE = re.compile(r"(?i)allow_?unauthori[sz]ed|ignore_?(?:ssl|tls|https|cert)|skip_?(?:ssl|tls|cert|verif)|"
+                            r"allow_?insecure|insecure_?(?:ssl|tls|https|skip)|disable_?(?:ssl|tls)_?(?:verif|valid|check)|"
+                            r"verify_?(?:ssl|tls|cert)|reject_?unauthori[sz]ed")
 
 
 def _f(rule, node, sev, **kw):
@@ -355,6 +359,11 @@ def rule_redirect(node, ctx: Ctx, out):
                       reason="Links on your domain can bounce users to phishing sites or leak OAuth codes. Allow only relative paths or listed hosts."))
 
 
+NON_HTML_TYPE_RE = re.compile(r"(?i)\.(?:type|contentType)\(\s*['\"`](?:text/plain|application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml)|image/)")
+NON_HTML_HEADER_RE = re.compile(r"(?i)(?:setHeader|header|set|writeHead)\([^)]*content-type['\"`]\s*,\s*['\"`](?:text/plain|"
+                                r"application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml))")
+
+
 def rule_xss_response(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -366,6 +375,11 @@ def rule_xss_response(node, ctx: Ctx, out):
     args = call_args(node)
     if not args:
         return
+    if NON_HTML_TYPE_RE.search(recv):
+        return  # res.status(200).type('text/plain').send(...): the browser does not render it as markup
+    fn = enclosing(node, FUNCTION_LIKE)
+    if fn is not None and NON_HTML_HEADER_RE.search(node_text(fn, ctx.src)):
+        return  # the handler sets a non-HTML Content-Type before sending
     a = unwrap(args[0])
     if a is None or a.type in {"object", "array"} or (a.type == "call_expression" and callee(a, ctx.src)[1] in {"stringify"}):
         return
@@ -507,6 +521,12 @@ def rule_weak_crypto(node, ctx: Ctx, out):
             n = fn.child_by_field_name("name")
             fname = node_text(n, ctx.src) if n is not None else ""
         context = f"{fname} {node_text(stmt, ctx.src) if stmt is not None else ''}"
+        pair = enclosing(node, {"pair"})
+        pkey = node_text(pair.child_by_field_name("key"), ctx.src) if pair is not None else ""
+        if re.search(r"(?i)md5|gravatar|avatar|etag|checksum|fingerprint", pkey):
+            return  # `emailMd5: createHash('md5')...` is an avatar / cache key, whatever else the statement mentions
+        if re.search(r"(?i)\b(?:nonce|realm|ha1|ha2|cnonce)\b|digest.?auth", context):
+            return  # HTTP Digest authentication (RFC 2617) mandates MD5
         if re.search(r"(?i)etag|checksum|cache|fingerprint|hashcode|content.?hash|file.?hash|gravatar|dedup|bucket|shard", context) \
                 or not re.search(r"(?i)passw|pwd|secret|token|sign|auth|session|otp|api.?key|credential|salt|hmac|verif", context):
             return
@@ -745,6 +765,31 @@ def _secret(node, kind, ctx):
               reason="Anyone with repository, bundle or artifact access gets the credential; it stays in git history. Load it from process.env / a secret manager and rotate it.")
 
 
+def _opt_in_expression(node, ctx) -> bool:
+    """`flag === true && { rejectUnauthorized: false }` / `flag ? { rejectUnauthorized: false } : {}`."""
+    p = node.parent
+    for _ in range(4):
+        if p is None:
+            return False
+        if p.type == "binary_expression":
+            left = p.child_by_field_name("left")
+            if left is not None and TLS_OPT_OUT_RE.search(node_text(left, ctx.src)):
+                return True
+        elif p.type == "ternary_expression":
+            head = p.child_by_field_name("condition")
+            if head is not None and TLS_OPT_OUT_RE.search(node_text(head, ctx.src)):
+                return True
+        p = p.parent
+    return False
+
+
+def _server_checks_client_cert(node, ctx) -> bool:
+    """A TLS *server* with `requestCert: true` and rejectUnauthorized: false checks the client certificate itself."""
+    obj = node.parent
+    return obj is not None and obj.type == "object" and bool(
+        re.search(r"\brequestCert\s*:\s*true\b", node_text(obj, ctx.src)))
+
+
 def rule_props(node, ctx: Ctx, out):
     """Object-literal security settings: rejectUnauthorized:false, insecure cookies."""
     if node.type == "pair":
@@ -752,7 +797,10 @@ def rule_props(node, ctx: Ctx, out):
         val = node_text(node.child_by_field_name("value"), ctx.src).strip()
         if key == "rejectUnauthorized" and val == "false":
             cond = enclosing(node, {"if_statement", "ternary_expression"})
-            low = cond is not None and DEV_GUARD_RE.search(node_text(cond, ctx.src)[:200])
+            head = cond.child_by_field_name("condition") if cond is not None else None
+            low = cond is not None and (DEV_GUARD_RE.search(node_text(cond, ctx.src)[:200])
+                                        or (head is not None and TLS_OPT_OUT_RE.search(node_text(head, ctx.src))))
+            low = low or _opt_in_expression(node, ctx) or _server_checks_client_cert(node, ctx)
             out.append(_f("CERT_VALIDATION_DISABLED", node, "low" if low else "high", source="rejectUnauthorized: false",
                           guard="TLS certificate not validated", sink="outbound TLS connection",
                           reason="Anyone on the network path can impersonate the server and read or change the traffic, including credentials."))

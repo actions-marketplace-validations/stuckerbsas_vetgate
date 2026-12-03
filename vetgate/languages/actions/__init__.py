@@ -67,6 +67,7 @@ PERM_BLOCK_RE = re.compile(r"^\s*permissions\s*:")
 WRITE_ALL_RE = re.compile(r"^\s*permissions\s*:\s*['\"]?write-all\b")
 HOOK_SKIP_RE = re.compile(r"\bgit\s+(?:-\w+\s+\S+\s+)*(?:commit|push|merge|rebase|cherry-pick|am|revert)\b[^|;&]*\s--no-verify\b|"
                           r"\bHUSKY\s*=\s*0\b|\bHUSKY_SKIP_HOOKS\b")
+SEV_RAISED_RE = re.compile(r"\bvetgate\b[^|;&\n]*--min-severity(?:\s+|=)['\"]?high\b")
 CONTINUE_RE = re.compile(r"^\s*(?:-\s+)?continue-on-error\s*:\s*['\"]?true\b")
 # What a step / job does. A gate (tests, lint, type-check, security scan) must not be allowed to fail silently; an
 # upload, a coverage / bundle report or an experimental job is optional by nature.
@@ -187,6 +188,37 @@ def _gate_continue(lines: list[str], code: list[str], idx: int) -> bool:
     return bool(GATE_STEP_RE.search(text))
 
 
+NOT_PRT_IF_RE = re.compile(r"^\s*(?:-\s+)?if\s*:.*(?:event_name\s*!=\s*['\"]pull_request_target['\"]|"
+                           r"['\"]pull_request_target['\"]\s*!=\s*github\.event_name)")
+
+
+def _checkout_step_unsafe(code: list[str], idx: int) -> bool:
+    """False when the `ref:` at code[idx] is not the input of an actions/checkout step, or that step (or its job)
+    is skipped under pull_request_target by an `if: github.event_name != 'pull_request_target'`."""
+    key_col = _indent(code[idx])
+    j = idx
+    while j >= 0:
+        c = code[j]
+        if c.strip() and _indent(c) < key_col and c.lstrip().startswith("-"):
+            break
+        if c.strip() and _indent(c) < key_col - 2 and not c.lstrip().startswith("-"):
+            return True  # not inside a step list: keep the old behaviour
+        j -= 1
+    else:
+        return True
+    base = _indent(code[j])
+    end = j + 1
+    while end < len(code) and (not code[end].strip() or _indent(code[end]) > base):
+        end += 1
+    block = code[j:end]
+    uses = next((m.group("ref") for c in block if (m := USES_RE.match(c))), None)
+    if uses is not None and "checkout" not in uses.lower():
+        return False  # `ref:` belongs to another action (a tag sanitizer, a deploy action...)
+    if any(NOT_PRT_IF_RE.match(c) and _indent(c) <= base + 2 for c in block):
+        return False
+    return True
+
+
 def _hook_skip(n: int, line: str) -> dict:
     return _f("GATE_BYPASS", n, "low", source=short(line.strip(), 80),
               guard="git hooks skipped: the commit / push checks do not run", sink="CI gate",
@@ -194,11 +226,26 @@ def _hook_skip(n: int, line: str) -> dict:
               module="actions-practices", escalate=True, language=NAME)
 
 
+def _sev_raised(n: int, line: str) -> dict:
+    return _f("GATE_BYPASS", n, "low", source=short(line.strip(), 80),
+              guard="vetgate runs with --min-severity high: medium findings no longer block",
+              sink="CI gate", reason="Keep the default threshold and fix the medium findings.",
+              module="actions-practices", escalate=True, language=NAME)
+
+
 def _shell_gate_bypass(lines: list[str], focuses: list[str]) -> list[dict]:
     if "practices" not in focuses:
         return []
-    return [_hook_skip(i, ln) for i, ln in enumerate(lines, start=1)
-            if not ln.lstrip().startswith("#") and HOOK_SKIP_RE.search(ln.split(" #")[0])]
+    out = []
+    for i, ln in enumerate(lines, start=1):
+        code_ln = ln.split(" #")[0]
+        if ln.lstrip().startswith("#"):
+            continue
+        if HOOK_SKIP_RE.search(code_ln):
+            out.append(_hook_skip(i, ln))
+        elif SEV_RAISED_RE.search(code_ln):
+            out.append(_sev_raised(i, ln))
+    return out
 
 
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
@@ -228,7 +275,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         if any(TRIGGER_RE.search(c) for c in code):
             for i, c in enumerate(code, start=1):
                 m = REF_RE.match(c)
-                if m and PR_HEAD_RE.search(m.group("val")):
+                if m and PR_HEAD_RE.search(m.group("val")) and _checkout_step_unsafe(code, i - 1):
                     out.append(_f(
                         "GHA_PR_TARGET_CHECKOUT", i, "high", source=short(m.group("val").strip(), 80),
                         guard="pull_request_target / workflow_run checks out the pull request's own code",
@@ -275,6 +322,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if "practices" in focuses:
         out += [_hook_skip(n, ln) for n, ln in _script_lines(lines)
                 if not ln.lstrip().startswith("#") and HOOK_SKIP_RE.search(_yaml_code(ln))]
+        out += [_sev_raised(n, ln) for n, ln in _script_lines(lines)
+                if not ln.lstrip().startswith("#") and SEV_RAISED_RE.search(_yaml_code(ln))]
         for i, c in enumerate(code, start=1):
             if CONTINUE_RE.match(c) and _gate_continue(lines, code, i - 1):
                 out.append(_f(

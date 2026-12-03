@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+False-alarm reduction (calibration over 35 real repositories: 791 -> 693 findings, no rule went up; no per-repo rules):
+- C# `SSRF`: a call on an injected store / manager / service (member or primary-constructor parameter of a non-HTTP type) is not an outbound request; `linkId` / `urlId` style arguments are ids, not URLs. OrchardCore 53 -> 0.
+- `DOCKER_RUNS_AS_ROOT`: quiet when the image installs `gosu` / `su-exec` / `setpriv` (the entrypoint steps down) or is an official image that drops privileges itself (postgres, mysql, mariadb, redis...); inherited through stage aliases. Plain root, `nginx` and third-party images still fire.
+- `GHA_PR_TARGET_CHECKOUT`: only `actions/checkout` steps count (a `ref:` input of another action does not), and a step or job guarded by `github.event_name != 'pull_request_target'` is quiet.
+- `CERT_VALIDATION_DISABLED` (Node): `rejectUnauthorized: false` behind a user opt-in flag (`allowUnauthorizedCerts`, `skipVerification`, `ignoreSSLIssues`) or on a server that checks client certificates itself (`requestCert: true`) is low; unconditional stays high.
+- `WEAK_CRYPTO` (Node): MD5 for HTTP Digest authentication and avatar / etag style keys is quiet.
+- `XSS_RAW_HTML` (Node): reflecting request data with a non-HTML content type (`.type('text/plain')`, JSON, `Content-Type` header) is quiet.
+- `CONFIG_HARDCODED_SECRET`: a value that is a file name (`setup_secrets.ps1`) and commented-out example lines in JSON / XML are not secrets.
+- New: `--min-severity high` in a vetgate CI step or script is reported as `GATE_BYPASS` (low).
+- Project walk reads only config and code files (no lockfiles, translations or arbitrary JSON) and no longer has an entry or time limit: it reads everything.
 - PHP `REDOS`: a subject variable checked by the same `preg_match` (`if (preg_match($re, $q))`) is no longer hidden by the validator rule. `config/session.php` is analyzed by path even when the file never says "session" (found by the blind v4 set).
 
 ## 0.10.0 (2026-12-02)

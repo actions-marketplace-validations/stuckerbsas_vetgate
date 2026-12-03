@@ -12,8 +12,10 @@ EXTS = {".cs", ".js", ".mjs", ".cjs", ".ts", ".php", ".conf", ".json"}
 SKIP_DIRS = {"node_modules", "vendor", ".git", "bin", "obj", "dist", "build", ".next", "test", "tests", "__tests__",
              "spec", "fixtures", "storage", "cache", "coverage", "docs", ".github"}
 MARKERS = ("package.json", "composer.json", "artisan", "global.json", "nginx.conf")
-MAX_ENTRIES = 20000  # every directory entry visited counts, matching or not
-TIME_BUDGET = 2.0  # seconds; on overrun the answer is "no limiter found"
+# No limits by default: results matter more than speed. Set a number to cap the walk (the tests do); an overrun then
+# answers "no limiter found".
+MAX_ENTRIES = None  # every directory entry visited counts, matching or not
+TIME_BUDGET = None  # seconds
 MAX_BYTES = 600_000
 # Registration calls only: a bare word in a comment, a doc string or a type name is not a mounted limiter.
 GLOBAL_LIMIT_RE = re.compile(
@@ -86,7 +88,7 @@ def _scan(root: Path) -> bool:
         root_real = root.resolve()
     except OSError:
         return False
-    deadline = time.monotonic() + TIME_BUDGET
+    deadline = None if TIME_BUDGET is None else time.monotonic() + TIME_BUDGET
     seen = 0
     visited: set[str] = set()
     stack = [root_real]
@@ -109,7 +111,7 @@ def _scan(root: Path) -> bool:
                 except OSError:
                     break
                 seen += 1
-                if seen > MAX_ENTRIES or time.monotonic() > deadline:
+                if (MAX_ENTRIES is not None and seen > MAX_ENTRIES) or (deadline is not None and time.monotonic() > deadline):
                     return False
                 try:
                     if _is_link(e):

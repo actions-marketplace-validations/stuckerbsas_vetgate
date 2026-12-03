@@ -137,6 +137,7 @@ def _non_http_receiver(node, recv: str, src: bytes) -> bool:
     if m:
         tname = m.group(1).split(".")[-1]
         return not HTTP_TYPE_HINT_RE.search(tname)
+    recv = re.sub(r"^this\.", "", recv)
     if not re.fullmatch(r"[A-Za-z_]\w*", recv):
         return False
     scope = node.parent
@@ -157,6 +158,46 @@ def _non_http_receiver(node, recv: str, src: bytes) -> bool:
                 return False  # declared from something else (factory, DI): unknown type
             t = val.child_by_field_name("type")
             types.append(node_text(t, src).split(".")[-1].split("<")[0] if t is not None else "")
+    if types:
+        return all(t and not HTTP_TYPE_HINT_RE.search(t) for t in types)
+    return _member_type_is_non_http(node, recv, src)
+
+
+MEMBER_DECL_TYPES = {"class_declaration", "record_declaration", "struct_declaration", "record_struct_declaration"}
+
+
+def _declared_type_names(cls, recv: str, src: bytes) -> list[str]:
+    """Types declared for `recv` in the class: fields, properties, constructor / primary-constructor parameters."""
+    types: list[str] = []
+
+    def add(t):
+        if t is not None:
+            types.append(node_text(t, src).split(".")[-1].split("<")[0].strip("? "))
+
+    for d in iter_nodes(cls):
+        if d.type in {"parameter", "property_declaration"}:
+            n = d.child_by_field_name("name")
+            if n is not None and node_text(n, src) == recv:
+                add(d.child_by_field_name("type"))
+        elif d.type == "field_declaration":
+            for vd in iter_nodes(d):
+                if vd.type != "variable_declaration":
+                    continue
+                if any(node_text(c.child_by_field_name("name") or c, src) == recv
+                       for c in vd.children if c.type == "variable_declarator"):
+                    add(vd.child_by_field_name("type"))
+    return types
+
+
+def _member_type_is_non_http(node, recv: str, src: bytes) -> bool:
+    """`private readonly IContentManager _contentManager;` ... `_contentManager.GetAsync(contentItemId)`: the receiver is
+    an injected store / manager / repository whose declared type is not an HTTP client, so GetAsync takes an id."""
+    cls = node.parent
+    while cls is not None and cls.type not in MEMBER_DECL_TYPES:
+        cls = cls.parent
+    if cls is None:
+        return False
+    types = _declared_type_names(cls, recv, src)
     return bool(types) and all(t and not HTTP_TYPE_HINT_RE.search(t) for t in types)
 
 
@@ -167,7 +208,7 @@ def rule_ssrf(node, src: bytes, ctx: dict, out: list):
         args = call_arguments(node)
         if name in HTTP_URL_METHODS and args:
             if _non_http_receiver(node, recv, src) and \
-                    not re.search(r"(?i)url|uri|link|href|endpoint|address", node_text(args[0], src)):
+                    not re.search(r"(?i)(?:url|uri|link|href|endpoint|address)(?!_?id\b)", node_text(args[0], src)):  # `linkId` is an id
                 return
             url_expr, label = args[0], f"{(recv.split('.')[-1] or 'client')}.{name}"
         elif name == "Create" and recv.split(".")[-1] in {"WebRequest", "HttpWebRequest"} and args:

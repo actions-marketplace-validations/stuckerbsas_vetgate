@@ -186,9 +186,15 @@ def _docker_pairs(line: str) -> list[tuple[str, str]]:
     return pairs
 
 
+FILE_NAME_RE = re.compile(r"(?i)^[\w./\-]+\.(?:ps1|psm1|sh|bash|zsh|bat|cmd|py|rb|js|mjs|ts|json|ya?ml|xml|toml|txt|md|pem|key|crt|cer|pfx|p12|"
+                          r"env|conf|config|ini|properties|secret|secrets)$")
+
+
 def _pairs(line: str, kind: str) -> list[tuple[str, str]]:
     if kind == "docker":
         return _docker_pairs(line)
+    if kind in {"json", "xml"} and line.lstrip().startswith(("//", "/*", "*", "<!--")):
+        return []  # commented-out example block
     if kind == "json":
         return [(m.group("key"), m.group("val")) for m in JSON_PAIR_RE.finditer(line)]
     if kind == "xml":
@@ -236,7 +242,7 @@ def _classify_pair(key: str, val: str, example: bool) -> tuple[str, str] | None:
         return None
     v = val.strip()
     if is_placeholder(v) or len(v) < 8 or re.match(r"(?i)^(?:[a-z][a-z0-9+.\-]*://|/|\./|~/|[a-z]:\\)", v) \
-            or KEY_FILE_PATH_RE.match(v) \
+            or KEY_FILE_PATH_RE.match(v) or FILE_NAME_RE.match(v) \
             or re.fullmatch(r"(?i)true|false|yes|no|on|off|\d+(?:\.\d+)?[smhd]?", v) or v.count(" ") >= 2:
         return None
     if PUBLIC_KEY_RE.search(key):

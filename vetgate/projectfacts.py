@@ -14,9 +14,24 @@ from .globallimit import _is_link, project_root
 CODE_EXTS = {".cs", ".cshtml", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".php", ".config", ".conf", ".json", ".htaccess",
              ".yml", ".yaml"}
 SKIP_DIRS = {"node_modules", "vendor", ".git", "bin", "obj", "dist", "build", ".next", "test", "tests", "__tests__",
-             "spec", "fixtures", "storage", "cache", "coverage", "docs", ".github", "wwwroot", "bower_components"}
-MAX_ENTRIES = 60000
-TIME_BUDGET = 4.0
+             "spec", "fixtures", "storage", "cache", "coverage", "docs", ".github", "wwwroot", "bower_components",
+             # translations: thousands of data files, never a security control
+             "lang", "langs", "locale", "locales", "i18n", "l10n", "translations"}
+# .json holds data far more often than config: only config-looking names are read (the controls live in package.json,
+# appsettings*.json, vercel / firebase / netlify / host json, *config*.json and *settings*.json). Lockfiles never.
+JSON_CONFIG_RE = re.compile(r"(?i)^(?:package|vercel|firebase|netlify|now|host)\.json$|^appsettings.*\.json$|"
+                            r"config|settings|headers")
+LOCKFILE_RE = re.compile(r"(?i)(?:^|[-.])(?:lock|shrinkwrap)(?:\.|$)|^(?:pnpm-lock|yarn|composer)\.(?:ya?ml|lock)$")
+
+
+def _worth_reading(name: str, suffix: str) -> bool:
+    if LOCKFILE_RE.search(name):
+        return False
+    return suffix != ".json" or bool(JSON_CONFIG_RE.search(name))
+# No limits by default: results matter more than speed (a cold read on Windows can take minutes on a big repo, and giving
+# up early silences the absence rules). Set a number to cap the walk; an overrun then answers "present" for every fact.
+MAX_ENTRIES = None
+TIME_BUDGET = None  # seconds
 MAX_BYTES = 600_000
 
 # fact name -> (file suffixes it is searched in, regex). A bare mention counts: the bias is "quiet".
@@ -35,6 +50,15 @@ FACTS: dict[str, tuple[set[str], re.Pattern]] = {
                      re.compile(r"(?i)strict-transport-security|\bhsts\b|\bUseHsts\b|\bAddHsts\b|helmet|nwebsec|lusca|"
                                 r"HttpStrictTransportSecurity")),
 }
+# Lower-case substrings every match of the fact's regex must contain (a superset test: never hides a real match).
+PREFILTER: dict[str, tuple[str, ...]] = {
+    "cs_antiforgery_global": ("antiforgery",),
+    "js_csrf": ("csrf", "xsrf", "csurf", "lusca", "antiforgery"),
+    "js_samesite": ("samesite",),
+    "headers_xfo": ("x-frame", "frame-ancestors", "frameguard", "helmet", "usexfo", "nwebsec", "lusca", "xframeoptions",
+                    "xfo"),
+    "headers_hsts": ("strict-transport", "hsts", "helmet", "nwebsec", "lusca", "httpstricttransportsecurity"),
+}
 _cache: dict[str, dict[str, bool] | None] = {}
 _walk_allowed = True
 
@@ -51,13 +75,26 @@ def walk_allowed() -> bool:
     return _walk_allowed
 
 
+def _read_facts(path: str, wanted: list[str], found: dict[str, bool]) -> None:
+    """Read one file and mark the facts it proves. Unreadable files count as nothing."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+    except OSError:
+        return
+    low = text.lower()  # a plain substring test is far cheaper than the regex; it only gates it
+    for k in wanted:
+        if not found[k] and any(w in low for w in PREFILTER[k]) and FACTS[k][1].search(text):
+            found[k] = True
+
+
 def _walk(root: Path) -> dict[str, bool] | None:
     try:
         root_real = root.resolve()
     except OSError:
         return None
     found = {k: False for k in FACTS}
-    deadline = time.monotonic() + TIME_BUDGET
+    deadline = None if TIME_BUDGET is None else time.monotonic() + TIME_BUDGET
     seen = 0
     visited: set[str] = set()
     stack = [root_real]
@@ -80,7 +117,7 @@ def _walk(root: Path) -> dict[str, bool] | None:
                 except OSError:
                     break
                 seen += 1
-                if seen > MAX_ENTRIES or time.monotonic() > deadline:
+                if (MAX_ENTRIES is not None and seen > MAX_ENTRIES) or (deadline is not None and time.monotonic() > deadline):
                     return None
                 try:
                     if _is_link(e):
@@ -93,16 +130,13 @@ def _walk(root: Path) -> dict[str, bool] | None:
                     suffix = Path(name).suffix.lower() or (name.lower() if name.startswith(".") else "")
                     if suffix not in CODE_EXTS or name.lower().endswith((".min.js", ".d.ts")):
                         continue
+                    if not _worth_reading(name, suffix):
+                        continue
                     if e.stat(follow_symlinks=False).st_size > MAX_BYTES:
                         continue
                     wanted = [k for k, (sfx, _) in FACTS.items() if not found[k] and suffix in sfx]
-                    if not wanted:
-                        continue
-                    with open(e.path, encoding="utf-8", errors="ignore") as fh:
-                        text = fh.read()
-                    for k in wanted:
-                        if FACTS[k][1].search(text):
-                            found[k] = True
+                    if wanted:
+                        _read_facts(e.path, wanted, found)
                 except OSError:
                     continue
         if all(found.values()):
