@@ -88,3 +88,11 @@ jobs:
       - run: |
           git tag "v${{ needs.gate.outputs.version }}"
           git push origin "v${{ needs.gate.outputs.version }}"
+      - name: GitHub Release with the notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ needs.gate.outputs.version }}"
+          awk -v v="## $V" 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md || echo "See CHANGELOG.md" > notes.md
+          gh release create "v$V" --verify-tag --title "vetgate $V" --notes-file notes.md --latest

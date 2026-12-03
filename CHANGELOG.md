@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 (2026-12-03)
 False-alarm reduction (calibration over 35 real repositories: 791 -> 693 findings, no rule went up; no per-repo rules):
 - C# `SSRF`: a call on an injected store / manager / service (member or primary-constructor parameter of a non-HTTP type) is not an outbound request; `linkId` / `urlId` style arguments are ids, not URLs. OrchardCore 53 -> 0.
 - `DOCKER_RUNS_AS_ROOT`: quiet when the image installs `gosu` / `su-exec` / `setpriv` (the entrypoint steps down) or is an official image that drops privileges itself (postgres, mysql, mariadb, redis...); inherited through stage aliases. Plain root, `nginx` and third-party images still fire.
