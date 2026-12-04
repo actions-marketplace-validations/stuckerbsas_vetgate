@@ -106,6 +106,7 @@ class Ctx:
         self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs"})
         self.vm_ns, self.vm_fns = module_bindings(root, src, {"vm"})
         self.xlib_ns, self.xlib_fns = module_bindings(root, src, EXEC_LIBS)
+        self.tpl_ns, _ = module_bindings(root, src, TEMPLATE_MODS)
         self.cp_promised_fns, self.cp_promised_ns = _promisified_cp(root, src, self.cp_ns, self.cp_fns)
         self.dirlib_ns, self.dirlib_fns = module_bindings(root, src, {"rimraf", "mkdirp", "make-dir", "del", "trash"})
         self.lodash_ns, self.lodash_fns = module_bindings(root, src, {"lodash", "lodash.merge", "deepmerge", "merge",
@@ -136,6 +137,12 @@ def _local_value(ctx: Ctx, ident) -> object | None:
 
 # ------------------------------------------------------------------ rules on call/new expressions
 
+# template engines: compiling / rendering a request-controlled TEMPLATE string runs code (server-side template injection)
+TEMPLATE_MODS = {"pug", "jade", "dot", "ejs", "nunjucks", "lodash", "handlebars", "mustache", "hogan.js", "eta",
+                 "squirrelly", "underscore", "doT", "swig", "dust", "dustjs-linkedin", "liquidjs", "twig"}
+TEMPLATE_METHODS = {"compile", "render", "renderString", "template", "precompile", "renderFile_"}
+ANGULAR_SINKS = {"$apply", "$applyAsync", "$eval", "$evalAsync", "$watch", "$watchCollection", "$watchGroup"}
+ANGULAR_FNS = {"$compile", "$parse", "$interpolate"}
 EXEC_LIBS = {"cross-spawn", "cross-spawn-async", "exec", "exec-async", "execa", "foreground-child", "mz/child_process",
              "child-process-promise", "exec-sh", "shell-exec"}
 CP_EXEC_NAMES = {"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"}
@@ -264,6 +271,12 @@ def rule_code_injection(node, ctx: Ctx, out):
         target, label = args[0], f"vm.{name}"
     elif node.type == "new_expression" and name == "Script" and recv.split(".")[-1] in ctx.vm_ns and args:
         target, label = args[0], "new vm.Script"
+    elif node.type == "call_expression" and args and recv and recv in ctx.tpl_ns and name in TEMPLATE_METHODS:
+        target, label = args[0], f"{recv}.{name} (template source)"
+    elif node.type == "call_expression" and args and ("angular" in ctx.code or "$scope" in ctx.code) and (
+            (recv.split(".")[-1] in {"$scope", "scope", "$rootScope", "$$scope"} and name in ANGULAR_SINKS) or
+            (not recv and name in ANGULAR_FNS)):
+        target, label = args[0], f"AngularJS {name} (expression string)"
     if target is None or is_constant(target, ctx.consts, ctx.src):
         return
     origin = ctx.taint.taint_at(node, target)
