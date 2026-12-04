@@ -1,4 +1,4 @@
-# Benchmark result: vetgate 0.11.1
+# Benchmark result: vetgate 0.12.0
 
 - Cases: 842 (manifest sha256 `223b6a0b3a99`)
 - Counted as a detection / false alarm: findings at level `warning` or above (SARIF levels: note < warning < error; vetgate low = note, medium = warning, high = error)

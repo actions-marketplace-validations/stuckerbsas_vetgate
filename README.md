@@ -282,7 +282,7 @@ medium+ unless `fail: false`. Inputs and a full workflow: [docs/github-action.md
   ```yaml
   repos:
     - repo: https://github.com/stuckerbsas/vetgate
-      rev: v0.11.1
+      rev: v0.12.0
       hooks:
         - id: vetgate
   ```

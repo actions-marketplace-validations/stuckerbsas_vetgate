@@ -107,7 +107,7 @@ If you want per-case isolation for a tool that uses project-wide context, scan e
 
 ## Current vetgate numbers
 
-Full tables: [`results/vetgate-0.11.1.md`](results/vetgate-0.11.1.md) and `.json`.
+Full tables: [`results/vetgate-0.12.0.md`](results/vetgate-0.12.0.md) and `.json`.
 
 | Language | Vulnerable | Detection, medium and above | Detection, any level | Safe | False alarms, medium and above | False alarms, any level |
 |---|---|---|---|---|---|---|
@@ -157,7 +157,7 @@ If you find a wrong case, please open an issue with the case id; wrong cases are
 - **This is not an independent comparison.** The cases were authored by the vetgate project. The writers were blind to the detector code, but they were guided by vetgate's own rule list and rule documentation,
   so the cases cover what vetgate has rules for, in the shapes its documentation describes. That favours vetgate's rule coverage. A tool with other strengths (for example deep cross-file taint) is not shown to its best advantage.
 - **The independent yardstick is the CodeQL test suites.** vetgate's accuracy is measured separately against CodeQL's own test cases, outside this folder.
-  The latest published figures are in `CHANGELOG.md` (0.11.1: JS 58% recall at 92% precision, C# 72% recall at 86% precision, against CodeQL's cases); the target is in `CLAUDE.md`.
+  The latest published figures are in `CHANGELOG.md` (0.12.0: JS 70% recall at 92% precision, C# 93% recall at 90% precision, against CodeQL's cases); the target is in `CLAUDE.md`.
   Use those for claims of recall and precision. Use this benchmark to compare tools on the same cases, to track regressions, and to find gaps.
 - **The sets were used while vetgate was developed.** Recall work on vetgate followed earlier runs of these cases, so vetgate's numbers here are partly in-sample. The `v4-packs` set in particular was written for rules vetgate had just gained.
 - **Label quality.** Labels come from the writers and from reading the rule documentation, with one partial review (misses and false alarms only, see above). Some cases are debatable on their own terms.

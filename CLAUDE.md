@@ -8,10 +8,16 @@ the reasoning about business logic. Every finding explains itself with `source` 
 `guard` (the missing control), `sink` (where it lands) and `reason` (why that is exploitable).
 
 - Repo: https://github.com/stuckerbsas/vetgate (public, MIT). PyPI: `pip install vetgate`.
-- Status (0.11.1 on PyPI and npm): C#, Node.js / TypeScript, PHP, HTML/Vue/Svelte markup, GitHub Actions, config / Docker / web servers.
+- Status (0.12.0 on PyPI and npm): C#, Node.js / TypeScript, PHP, HTML/Vue/Svelte markup, GitHub Actions, config / Docker / web servers.
 - Direction: the gate for agent-written code first, with SAST depth underneath. Target per language, measured against
-  CodeQL's test cases plus one independent benchmark: 85% recall at 90%+ precision (medium/high). Roadmap order:
-  deep mode (C#, JS), Python, gap closing, Go, Java/Kotlin, secrets / IaC, learned layer.
+  CodeQL's test cases plus one independent benchmark: 85% recall at 90%+ precision (medium/high). At 0.12.0:
+  C# 93% / 90%, JS 70% / 92%. A measurement of the misses showed under 1% need another file, so the roadmap order
+  is: single-file gaps (JS to 80%+), engine fixes that also serve deep mode (methods by class, object state,
+  callbacks), a cross-file exam (`benchmark/apps`), deep mode (C#, JS), Python, Go, Java/Kotlin, secrets / IaC,
+  learned layer (`training/`).
+- `benchmark/`: public tool-neutral cases plus a SARIF scorer (`benchmark/score.py`), and known-vulnerability lists
+  for real vulnerable apps (`benchmark/apps`). `training/`: dataset pipeline for the learned layer; data stays
+  out of git.
 - Every pack implements the shared baseline in `docs/rules/baseline.md`; new packs start from that list.
 
 ## Principles (do not break)

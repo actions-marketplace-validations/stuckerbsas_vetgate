@@ -11688,7 +11688,7 @@
   }
  },
  "tool": "vetgate",
- "tool_version": "0.11.1",
+ "tool_version": "0.12.0",
  "unmapped_rules": {
   "ASYNC_NO_TRY_CATCH": 97,
   "BROAD_CATCH_SILENT_RETURN": 2,
