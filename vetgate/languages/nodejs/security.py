@@ -105,6 +105,8 @@ class Ctx:
         self.cp_ns, self.cp_fns = module_bindings(root, src, {"child_process", "shelljs", "execa"})
         self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs"})
         self.vm_ns, self.vm_fns = module_bindings(root, src, {"vm"})
+        self.xlib_ns, self.xlib_fns = module_bindings(root, src, EXEC_LIBS)
+        self.cp_promised_fns, self.cp_promised_ns = _promisified_cp(root, src, self.cp_ns, self.cp_fns)
         self.dirlib_ns, self.dirlib_fns = module_bindings(root, src, {"rimraf", "mkdirp", "make-dir", "del", "trash"})
         self.lodash_ns, self.lodash_fns = module_bindings(root, src, {"lodash", "lodash.merge", "deepmerge", "merge",
                                                                        "lodash.set", "jquery", "extend", "deep-extend"})
@@ -133,6 +135,83 @@ def _local_value(ctx: Ctx, ident) -> object | None:
 
 
 # ------------------------------------------------------------------ rules on call/new expressions
+
+EXEC_LIBS = {"cross-spawn", "cross-spawn-async", "exec", "exec-async", "execa", "foreground-child", "mz/child_process",
+             "child-process-promise", "exec-sh", "shell-exec"}
+CP_EXEC_NAMES = {"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"}
+PROMISIFY_RE = re.compile(r"(?i)promisify|thenify|^pify$")
+XLIB_METHODS = {"sync", "shell", "shellSync", "stdout", "stderr", "node", "exec", "spawn", "command", "commandSync", "execSync"}
+
+
+def _promisified_cp(root, src: bytes, cp_ns: set, cp_fns: set):
+    """Names bound to a promisified child_process function (`promisify(cp.exec)`) or namespace (`promisifyAll(cp)`)."""
+    fns, nss = set(), set()
+    if not (cp_ns or cp_fns):
+        return fns, nss
+    for d in iter_nodes(root):
+        if d.type != "variable_declarator":
+            continue
+        name, val = d.child_by_field_name("name"), unwrap(d.child_by_field_name("value"))
+        if name is None or name.type != "identifier" or val is None or val.type != "call_expression":
+            continue
+        recv, cname = callee(val, src)
+        if not PROMISIFY_RE.search(cname) and not PROMISIFY_RE.search(recv.split(".")[-1]):
+            continue
+        args = call_args(val)
+        a = unwrap(args[0]) if args else None
+        if a is None:
+            continue
+        text = re.sub(r"\.bind\([^)]*\)$", "", node_text(a, src).strip())
+        parts = text.split(".")
+        if len(parts) == 2 and parts[0] in cp_ns and parts[1] in CP_EXEC_NAMES:
+            fns.add(node_text(name, src))
+        elif len(parts) == 1 and parts[0] in cp_fns and parts[0] in CP_EXEC_NAMES:
+            fns.add(node_text(name, src))
+        elif len(parts) == 1 and parts[0] in cp_ns:
+            nss.add(node_text(name, src))
+        elif a.type == "call_expression" and callee(a, src)[1] == "require" and call_args(a) and                 node_text(call_args(a)[0], src).strip("'\"`") in {"child_process", "node:child_process"}:
+            nss.add(node_text(name, src))
+    return fns, nss
+
+
+def rule_cmd_libs(node, ctx: Ctx, out):
+    """Command strings handed to promisified child_process functions and to third-party exec libraries."""
+    if node.type != "call_expression":
+        return
+    fn = node.child_by_field_name("function")
+    recv, name = callee(node, ctx.src)
+    args = call_args(node)
+    if fn is None or not args:
+        return
+    label = None
+    r0 = recv.split(".")[0] if recv else ""
+    if not recv and name in ctx.cp_promised_fns:
+        label = name
+    elif recv and r0 == recv and recv in ctx.cp_promised_ns and name in CP_EXEC_NAMES:
+        label = f"{recv}.{name}"
+    elif not recv and (name in ctx.xlib_ns or name in ctx.xlib_fns) and fn.type == "identifier":
+        label = name
+    elif recv and recv in ctx.xlib_ns and name in XLIB_METHODS:
+        label = f"{recv}.{name}"
+    elif fn.type == "call_expression" and ctx.cp_ns | ctx.cp_fns and PROMISIFY_RE.search(callee(fn, ctx.src)[1]) and             call_args(fn) and re.fullmatch(r"(\w+)\.(?:exec|execSync|execFile|spawn)(?:\.bind\([^)]*\))?",
+                                           node_text(call_args(fn)[0], ctx.src).strip()) and             node_text(call_args(fn)[0], ctx.src).split(".")[0] in ctx.cp_ns:
+        label = "promisified child_process call"
+    else:
+        inner = fn.child_by_field_name("object") if fn.type == "member_expression" else fn  # require("lib")(x) / .sync(x)
+        if inner is not None and inner.type == "call_expression" and callee(inner, ctx.src)[1] == "require":
+            ia = call_args(inner)
+            mod = node_text(ia[0], ctx.src).strip("'\"`") if ia else ""
+            if mod in EXEC_LIBS and (fn is inner or name in XLIB_METHODS):
+                label = f"require('{mod}')" + (f".{name}" if fn is not inner else "")
+    if label is None:
+        return
+    origin = ctx.taint.taint_at(node, args[0])
+    if origin:
+        out.append(_f("CMD_INJ", node, "high", source=origin, guard="request data in the command / executable without an allowlist",
+                      sink=f"process execution ({label})",
+                      reason=("Shell metacharacters or a chosen executable let the caller run arbitrary commands on the "
+                              "server. Use a fixed binary with an argument array, and allowlist values.")))
+
 
 def rule_cmd(node, ctx: Ctx, out):
     recv, name = callee(node, ctx.src)
@@ -1248,6 +1327,7 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
     code = ctx.code
     has = {
         "cmd": bool(ctx.cp_ns or ctx.cp_fns),
+        "cmd2": bool(ctx.cp_promised_fns or ctx.cp_promised_ns or ctx.xlib_ns or ctx.xlib_fns or "require(" in code),
         "sql": bool(SQL_KEYWORD_RE.search(code)),
         "mongo": any(f".{m}(" in code for m in MONGO_METHODS),
         "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns) or "sendFile" in code or "download(" in code
@@ -1265,6 +1345,8 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         if t in {"call_expression", "new_expression"}:
             if has["cmd"]:
                 rule_cmd(n, ctx, out)
+            if has["cmd2"]:
+                rule_cmd_libs(n, ctx, out)
             rule_code_injection(n, ctx, out)
             if has["sql"]:
                 rule_sql(n, ctx, out)
