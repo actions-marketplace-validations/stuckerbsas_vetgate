@@ -758,9 +758,62 @@ def rule_xss_extra(node, ctx: Ctx, out):
                       sink=f"HTML ({label})", reason="URL / request data rendered as markup runs attacker scripts."))
 
 
+URL_ATTR_NAMES = {"href", "src", "action", "formaction", "xlink:href"}
+
+
+def _dom_url_sink(node, recv, name, args, ctx: Ctx, out) -> bool:
+    """Client-side URL sinks fed with leading URL data: setAttribute('href', x), $(..).attr('src', x), $('<a>', {href: x}),
+    importScripts(x), new Worker(x), history.push(x). True when the call is one of these shapes (reported or not)."""
+    target, label, sev = None, None, "medium"
+    attr_key = lambda a: node_text(a, ctx.src).strip("'\"`").lower()  # noqa: E731
+    if node.type == "new_expression":
+        if name in {"Worker", "SharedWorker"} and args:
+            target, label = args[0], f"new {name}()"
+        else:
+            return False
+    elif name == "importScripts" and (not recv or recv in {"self", "window", "globalThis"}) and args:
+        target, label = args[0], "importScripts"
+    elif name in {"push", "replace"} and args and recv.split(".")[-1] in {"history", "myHistory", "router", "browserHistory"}:
+        target, label, sev = args[0], f"{recv}.{name}()", "low"
+    elif name == "setAttribute" and len(args) >= 2 and attr_key(args[0]) in URL_ATTR_NAMES:
+        target, label = args[1], f"setAttribute({attr_key(args[0])})"
+    elif name == "setAttributeNS" and len(args) >= 3 and attr_key(args[1]) in URL_ATTR_NAMES:
+        target, label = args[2], f"setAttributeNS({attr_key(args[1])})"
+    elif name == "attr" and recv and JQ_RECV_RE.match(recv) and args:
+        a0 = unwrap(args[0])
+        if len(args) >= 2 and attr_key(args[0]) in URL_ATTR_NAMES:
+            target, label = args[1], f".attr({attr_key(args[0])})"
+        elif a0 is not None and a0.type == "object":
+            props = object_props(a0, ctx.src)
+            key = next((k for k in props if k.lower() in URL_ATTR_NAMES), None)
+            if key:
+                target, label = props[key], f".attr({{{key}}})"
+    elif name in {"$", "jQuery"} and not recv and len(args) >= 2 and unwrap(args[1]) is not None and unwrap(args[1]).type == "object":
+        props = object_props(unwrap(args[1]), ctx.src)  # $("<a>", { href: x })
+        key = next((k for k in props if k.lower() in URL_ATTR_NAMES), None)
+        if key:
+            target, label = props[key], f"$(el, {{{key}}})"
+    if target is None:
+        return False
+    origin = ctx.taint.taint_at(node, target, "leading")
+    if origin and "user-controlled URL data" in origin:
+        out.append(_f("OPEN_REDIRECT", node, sev, confidence=1.0 if sev == "medium" else 0.5, source=origin,
+                      guard=f"{label} receives a URL taken from the page address", sink=f"client-side URL sink ({label})",
+                      reason="javascript: URLs or external hosts in the value give XSS or phishing navigation."))
+        if label.startswith(("setAttribute", ".attr", "$(")):
+            out.append(_f("XSS_RAW_HTML", node, "low", confidence=0.5, source=origin,
+                          guard=f"{label} accepts a javascript: URL", sink=f"DOM URL attribute ({label})",
+                          reason="A javascript: URL taken from the page address runs script when the element is activated."))
+    return True
+
+
 def rule_dom_xss(node, ctx: Ctx, out):
     """innerHTML / outerHTML / insertAdjacentHTML / document.write / dangerouslySetInnerHTML."""
     value, label = None, None
+    if node.type == "new_expression":
+        recv, name = callee(node, ctx.src)
+        _dom_url_sink(node, recv, name, call_args(node), ctx, out)
+        return
     if node.type == "assignment_expression":
         left = node.child_by_field_name("left")
         if left is not None and left.type == "member_expression":
@@ -798,6 +851,8 @@ def rule_dom_xss(node, ctx: Ctx, out):
             if origin:
                 out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard=f"{name} treats the value as trusted markup",
                               sink=f"DOM ({name})", reason="URL / request data parsed or trusted as markup runs attacker scripts."))
+            return
+        elif _dom_url_sink(node, recv, name, args, ctx, out):
             return
         elif name in {"createElement", "createFactory"} or node.type == "new_expression":
             pass
@@ -1421,7 +1476,8 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "redirect": "redirect" in code or "location" in code,
         "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust",
                                         ".html(", "$(", "jQuery(", ".append(", ".replaceWith(",
-                                        "createContextualFragment", "trustAs", "text/html", "JSDOM")),
+                                        "createContextualFragment", "trustAs", "text/html", "JSDOM", "setAttribute", "importScripts",
+                                        "Worker(", ".attr(", "history", "router")),
         "merge": bool(ctx.lodash_ns or ctx.lodash_fns) or "merge" in code or "extend(" in code,
     }
     for n in iter_nodes(root):
