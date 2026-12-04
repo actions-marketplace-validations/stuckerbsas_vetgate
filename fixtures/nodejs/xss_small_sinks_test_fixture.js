@@ -3,6 +3,8 @@ function sinks() {
   const target = document.location.search;
   new DOMParser().parseFromString(target, "text/html"); // EXPECT: XSS_RAW_HTML
   new DOMParser().parseFromString("<p>fixed</p>", "text/html"); // SAFE
+  const pasted = new DOMParser().parseFromString(clipboardData.getData("text/html"), "text/html"); // EXPECT: XSS_RAW_HTML
+  convertNodes(pasted); // SAFE: parseFromString stays low (inert document), checked by tests/test_sinks.py
   $.jGrowl(target); // EXPECT: XSS_RAW_HTML
   WinJS.Utilities.setInnerHTMLUnsafe(el, target); // EXPECT: XSS_RAW_HTML
   return new Handlebars.SafeString(target); // EXPECT: XSS_RAW_HTML

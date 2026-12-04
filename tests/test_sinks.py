@@ -183,3 +183,28 @@ def test_angular_bypass_numeric_route_value_not_high(tmp_path):
     body = ("    const id = Number(this.route.snapshot.paramMap.get('id'));\n"
             "    this.html = this.sanitizer.bypassSecurityTrustUrl('/item/' + id);")
     assert "high" not in {f["severity"] for f in ng(tmp_path, body)}
+
+
+# ------------------------------------------------------------------ Node: parseFromString is low, zip-slip reported once per flow
+def _js(tmp_path, code: str, name: str = "t.js") -> list[dict]:
+    return [f for f in _findings(nodejs, tmp_path, name, code) if f["rule"] in {"XSS_RAW_HTML", "PATH_TRAVERSAL"}]
+
+
+@pytest.mark.parametrize("src", [
+    "const t = document.location.search; new DOMParser().parseFromString(t, 'text/html');",
+    "function f(dt) { const d = new DOMParser().parseFromString(dt.getData('text/html'), 'text/html'); use(d); }",
+])
+def test_parse_from_string_is_low(tmp_path, src):
+    found = _js(tmp_path, src)
+    assert found and all(f["severity"] == "low" for f in found)
+
+
+def test_parse_from_string_literal_and_xml_quiet(tmp_path):
+    assert not _js(tmp_path, "new DOMParser().parseFromString('<p>x</p>', 'text/html');")
+    assert not _js(tmp_path, "new DOMParser().parseFromString(document.location.search, 'application/xml');")
+
+
+def test_innerhtml_from_paste_still_high(tmp_path):
+    found = _js(tmp_path, "function f(e) { el.innerHTML = e.clipboardData.getData('text/html'); }")
+    assert any(f["severity"] == "high" for f in found)
+

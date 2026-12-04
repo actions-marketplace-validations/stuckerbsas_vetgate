@@ -1003,6 +1003,16 @@ def rule_dom_xss(node, ctx: Ctx, out):
                               "The value is trusted without sanitizing. If it can ever hold user input (API data, route "
                               "parameters, stored content) this is XSS; sanitize with DOMPurify or avoid the bypass.")))
         return
+    if label == "parseFromString":
+        # A DOMParser document is inert (no script runs while parsing); rich-text editors ingest pasted HTML this
+        # way. Reported for review only: the risk starts when the parsed markup reaches a real HTML sink.
+        out.append(_f("XSS_RAW_HTML", node, "low", confidence=0.5,
+                      source=origin or f"value '{short(node_text(value, ctx.src), 50)}'",
+                      guard="parseFromString builds an inert document from the value",
+                      sink="DOM (parseFromString)",
+                      reason=("The parsed document does not run scripts. It becomes XSS only if its markup is later written "
+                              "to innerHTML / outerHTML / document.write; sanitize it (DOMPurify) before that.")))
+        return
     out.append(_f("XSS_RAW_HTML", node, "high" if origin else "low", confidence=1.0 if origin else 0.5,
                   source=origin or f"value '{short(node_text(value, ctx.src), 50)}'",
                   guard=f"{label} bypasses HTML escaping", sink=f"DOM ({label})",
