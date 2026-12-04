@@ -564,6 +564,9 @@ def rule_proto_pollution(node, ctx: Ctx, out):
         if left is None or left.type != "subscript_expression":
             return
         inner = left.child_by_field_name("object")
+        if inner is not None and inner.type == "identifier":
+            _proto_recursive_merge(node, left, inner, ctx, out)
+            return
         if inner is None or inner.type != "subscript_expression":
             return
         k1, k2 = inner.child_by_field_name("index"), left.child_by_field_name("index")
@@ -574,6 +577,84 @@ def rule_proto_pollution(node, ctx: Ctx, out):
                           guard="nested obj[key1][key2] = value with request-controlled keys",
                           sink="object graph (dynamic property write)",
                           reason="key1='__proto__' makes the write land on Object.prototype. Reject __proto__/constructor/prototype keys or use Map."))
+
+
+PROTO_KEY_GUARD_RE = re.compile(r"(?i)(?:unsafe|dangerous|forbidden|blocked|reserved)_?keys?|is_?safe_?\w*key|"
+                                r"is_?valid_?key|is_?prototype_?polluted|Object\.create\(null\)")
+
+
+def _loop_key(key, ctx: Ctx):
+    """True when identifier `key` is the variable of an enclosing `for (k in obj)` or of a callback of
+    Object.keys(obj).forEach(k => ...) / Object.entries(...)."""
+    name = node_text(key, ctx.src)
+    n = key.parent
+    while n is not None:
+        if n.type == "for_in_statement":
+            left = n.child_by_field_name("left")
+            if left is not None and name in ([node_text(left, ctx.src)] if left.type == "identifier"
+                                             else ctx.taint._pattern_names(left)):
+                op = n.child_by_field_name("operator")
+                right = node_text(n.child_by_field_name("right"), ctx.src) if n.child_by_field_name("right") else ""
+                return (op is not None and node_text(op, ctx.src) == "in") or right.startswith("Object.")
+        if n.type in FUNCTION_LIKE:
+            call = n.parent.parent if n.parent is not None and n.parent.type == "arguments" else None
+            if call is not None and call.type == "call_expression":
+                recv, cname = callee(call, ctx.src)
+                params = ctx.taint._params(n)
+                if cname == "forEach" and re.match(r"^Object\.(?:keys|entries|getOwnPropertyNames)\(", recv) and params:
+                    p0 = params[0]
+                    names = [node_text(p0, ctx.src)] if p0.type == "identifier" else ctx.taint._pattern_names(p0)
+                    if names and names[0] == name:
+                        return True
+                # forOwn(obj, (value, key) => ...), _.each / _.forIn / _.forOwn
+                if cname in {"forOwn", "forIn", "each", "forEachOwn"} and len(params) > 1 and \
+                        params[1].type == "identifier" and node_text(params[1], ctx.src) == name:
+                    return True
+            return False
+        n = n.parent
+    return False
+
+
+def _proto_recursive_merge(node, left, target, ctx: Ctx, out):
+    """dst[key] = ... in a recursive merge helper: key comes from iterating the source object, the helper calls
+    itself on nested values and never filters __proto__ / constructor. Reported low: no request source is known."""
+    key = unwrap(left.child_by_field_name("index"))
+    if key is None or key.type != "identifier" or not _loop_key(key, ctx):
+        return
+    fn = enclosing(node, FUNCTION_LIKE)
+    while fn is not None and fn.type not in {"function_declaration", "method_definition"} and not (
+            fn.parent is not None and fn.parent.type == "variable_declarator"):
+        fn = enclosing(fn, FUNCTION_LIKE)
+    if fn is None:
+        return
+    name_node = fn.child_by_field_name("name")
+    if name_node is None and fn.parent is not None and fn.parent.type == "variable_declarator":
+        name_node = fn.parent.child_by_field_name("name")
+    body_node = fn.child_by_field_name("body")
+    if name_node is None or body_node is None:
+        return
+    fname = node_text(name_node, ctx.src)
+    params = {node_text(p, ctx.src) for p in ctx.taint._params(fn) if p.type == "identifier"}
+    if node_text(target, ctx.src) not in params:
+        return
+    body = node_text(body_node, ctx.src)
+    if not re.search(rf"(?:\bthis\.|(?<![\w.$])){re.escape(fname)}\s*\(", body):
+        return  # not recursive: a shallow copy cannot reach Object.prototype
+    if ("__proto__" in body and "constructor" in body) or PROTO_KEY_GUARD_RE.search(body):
+        return
+    t, k = re.escape(node_text(target, ctx.src)), re.escape(node_text(key, ctx.src))
+    if re.search(rf"{t}\.hasOwnProperty\(|hasOwn\w*\(\s*{t}\s*,|\.call\(\s*{t}\s*,\s*{k}\s*\)|"  # own-property guard on dst
+                 rf"\bisSafe\w*\(|\w+\.(?:indexOf|includes|has)\(\s*{k}\s*\)|instanceof\s+Object\b", body):
+        return
+    if "__proto__" in body and re.search(r"\bisPlainObject\(", body):
+        return
+    if re.search(rf"for\s*\(\s*(?:const|let|var)?\s*{k}\s+in\s+{t}\s*\)", body):
+        return  # rewriting the iterated object itself (src[key] = transform(src[key]))
+    out.append(_f("PROTOTYPE_POLLUTION", node, "low", confidence=0.6, source=f"keys of the object merged by {fname}()",
+                  guard="recursive merge copies every key without rejecting __proto__ / constructor",
+                  sink=f"object graph ({node_text(target, ctx.src)}[{node_text(key, ctx.src)}] = ...)",
+                  reason=("If the merged object comes from JSON (request body, config), a '__proto__' key makes the "
+                          "recursive call write into Object.prototype. Skip __proto__, constructor and prototype keys.")))
 
 
 def rule_weak_crypto(node, ctx: Ctx, out):
