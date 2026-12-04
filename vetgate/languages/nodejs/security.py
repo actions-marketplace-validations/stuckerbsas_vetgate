@@ -25,7 +25,7 @@ HASH_RECEIVER_RE = re.compile(r"(?i)hmac|hash|digest|cipher|crypto|sign|verif|md
 FS_METHODS = {"readFile", "readFileSync", "createReadStream", "createWriteStream", "writeFile", "writeFileSync",
               "appendFile", "appendFileSync", "unlink", "unlinkSync", "rm", "rmSync", "rmdir", "readdir",
               "readdirSync", "open", "openSync", "copyFile", "copyFileSync", "rename", "renameSync", "access",
-              "stat", "statSync", "mkdir", "mkdirSync", "readlink", "lstat", "exists", "existsSync"}
+              "stat", "statSync", "mkdir", "mkdirSync", "readlink", "lstat", "exists", "existsSync", "link", "linkSync"}
 # fs-extra / newer fs methods (only on an fs / fs-extra binding: names like remove/copy are generic)
 FSX_METHODS = {"opendir", "opendirSync", "emptyDir", "emptyDirSync", "emptydir", "emptydirSync", "outputFile",
                "outputFileSync", "outputJson", "outputJsonSync", "outputJSON", "readJson", "readJsonSync", "readJSON",
@@ -76,7 +76,7 @@ RANDOM_SECURITY_RE = re.compile(r"(?i:token|passw|secret|otp|nonce|salt|api_?key
                                 r"invite|activation|recovery|credential)|\bkey\b|(?<![a-z])Key\b|[a-z]Key\b|\bcode\b|(?<!Char)Code\b|\bpin\b")
 RANDOM_BENIGN_RE = re.compile(r"(?i)jitter|delay|backoff|retry|sample|shuffle|color|colour|test|demo|fake|seed|"
                               r"noise|animation|position|width|height|offset|percent|chart|mock|avatar|placeholder")
-PATH_GUARDS = [re.compile(p) for p in (r"\.includes\(\s*['\"]\.\.", r"\.startsWith\(", r"\.test\(", r"\bisValid\w*\(",
+PATH_GUARDS = [re.compile(p) for p in (r"\.includes\(\s*['\"]\.\.", r"\.indexOf\(\s*['\"]\.\.", r"\.startsWith\(", r"\.test\(", r"\bisValid\w*\(",
                                          r"\b\w*(?:allow|Allow|whitelist|Whitelist)\w*\.(?:includes|has)\(")]
 # .replace(/\.\./g, '') / .replace(/[..]/g, "") / .replace(/^(\.\.[\/\\])+/, ''): removes dots from a path
 DOT_STRIP_RE = re.compile(r"\.replace(?:All)?\(\s*/(?:[^/\\\n\[]|\\.|\[[^\]\n]*\])*?(?:\\\.|\[[^\]\n]*\.[^\]\n]*\])"
@@ -518,6 +518,8 @@ def rule_path(node, ctx: Ctx, out):
         label, targets = f"{recv + '.' if recv else ''}{name}", args[:1]  # rimraf.sync(p), mkdirp(p), del(p)
     elif not recv and name == "require" and node.type == "call_expression":
         label, targets = "require()", args[:1]  # loads (and runs) a module from a caller-chosen path
+    elif name == "Writer" and not recv and unwrap(args[0]) is not None and unwrap(args[0]).type == "object" and             "path" in object_props(unwrap(args[0]), ctx.src):
+        label, targets = "fstream.Writer", [object_props(unwrap(args[0]), ctx.src)["path"]]  # entry.pipe(Writer({path: p}))
     elif name in {"pdf", "screenshot"} and r in {"page", "Page"} and unwrap(args[0]) is not None and \
             unwrap(args[0]).type == "object" and "path" in object_props(unwrap(args[0]), ctx.src):
         label, targets = f"page.{name}", [object_props(unwrap(args[0]), ctx.src)["path"]]

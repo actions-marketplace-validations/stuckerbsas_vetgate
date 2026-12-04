@@ -51,6 +51,7 @@ DOM_TEXT_RE = re.compile(
     r"document\.(?:querySelectorAll|getElementsByName|getElementsByClassName|getElementsByTagName)\([^()]*\)\[\d+\]\.(?:innerText|textContent|value)$|"
     r"document\.(?:getElementById|querySelector)\([^()]*\)\.getAttribute\(['\"][\w-]+['\"]\)$|"
     r"(?:e|ev|evt|event)\.target\.(?:value|files\[0\]\.name)$)")
+ARCHIVE_LIB_RE = re.compile(r"""['"](?:unzip|unzipper|tar-stream|tar|yauzl|adm-zip|decompress-zip|node-stream-zip)['"]""")
 SEARCH_PARAMS_RE = re.compile(r"searchParams\s*\.\s*(?:get|getAll)\s*\(|URLSearchParams\(")
 
 SANITIZERS = {"parseInt", "parseFloat", "Number", "Boolean", "encodeURIComponent", "encodeURI", "escape",
@@ -265,6 +266,7 @@ def _is_regex_receiver(fn) -> bool:
 class TaintAnalyzer:
     def __init__(self, root, src: bytes):
         self.root, self.src = root, src
+        self.text = src.decode("utf-8", errors="ignore")
         self._cache: dict[tuple, dict] = {}
         self._alias_cache: dict[int, set] = {}
         self.functions: dict[str, list] = {}
@@ -352,6 +354,8 @@ class TaintAnalyzer:
                 return f"HTTP request data '{short(node_text(expr, self.src), 60)}'"
         if SEARCH_PARAMS_RE.search(txt) or CLIENT_SOURCE_RE.match(txt) or ANGULAR_ROUTE_RE.match(txt):
             return f"user-controlled URL data '{short(node_text(expr, self.src), 60)}'"
+        if txt.endswith(".getEntries()") and ARCHIVE_LIB_RE.search(self.text):
+            return f"archive entries '{short(node_text(expr, self.src), 60)}'"
         if DOM_TEXT_RE.match(txt):
             return f"DOM text read from the page '{short(node_text(expr, self.src), 60)}'"
         if BROWSER_INPUT_RE.match(txt):
@@ -453,6 +457,14 @@ class TaintAnalyzer:
                     for name in ([node_text(params[0], self.src)] if params[0].type == "identifier"
                                  else self._pattern_names(params[0])):
                         out[name] = origin
+        # Archive extraction: .on('entry', entry => ...) of unzip / unzipper / tar-stream / yauzl: the entry name is attacker data
+        if scope.type in {"arrow_function", "function_expression", "function"} and ARCHIVE_LIB_RE.search(self.text):
+            call = scope.parent.parent if scope.parent is not None and scope.parent.type == "arguments" else None
+            if call is not None and call.type == "call_expression":
+                crecv, cname = callee(call, self.src)
+                cargs = call_args(call)
+                if cname == "on" and len(cargs) >= 2 and node_text(cargs[0], self.src).strip("'\"`") == "entry" and                         cargs[1].id == scope.id and self._params(scope) and self._params(scope)[0].type == "identifier":
+                    out[node_text(self._params(scope)[0], self.src)] = "archive entry (name chosen by whoever built the archive)"
         # Handler destructuring the request: ({ query, body }) => ...
         if self._is_handler(scope):
             params = self._params(scope)
@@ -633,6 +645,13 @@ class TaintAnalyzer:
             recv, name = callee(expr, self.src)
             if name in SANITIZERS or SANITIZER_NAME_RE.match(name or "") or recv.split(".")[-1] in {"validator", "DOMPurify", "xss", "sanitizeHtml"}:
                 return None
+            if name == "join" and call_args(expr) and node_text(call_args(expr)[0], self.src).strip("'\"`") in {"/", "\\"} \
+                    and expr.parent is not None and expr.parent.type == "arguments" and expr.parent.parent is not None:
+                outer = expr.parent.parent
+                oargs = call_args(outer)
+                if outer.type == "call_expression" and callee(outer, self.src)[1] == "join" and len(oargs) >= 2 \
+                        and oargs[0].id != expr.id:
+                    return None  # path.join(base, path.join('/', p)): the inner join roots p, so ../ cannot climb out of base
             fn = expr.child_by_field_name("function")
             if fn is not None and fn.type == "member_expression":
                 hit = self.expr_taint(fn.child_by_field_name("object"), taint, aliases)
@@ -851,8 +870,11 @@ class TaintAnalyzer:
         Inside its branches (not the branch the check rejects), or after it when a branch leaves the function."""
         if node.start_byte <= at.start_byte and at.end_byte <= node.end_byte:
             ctext = re.sub(r"\s+", "", node_text(cond, self.src))
-            neg = re.match(r"^\(+!(?!=)", ctext) is not None and not re.search(r"\|\||&&", ctext)
-            if neg and node.type == "if_statement":
+            simple = not re.search(r"\|\||&&", ctext) and not re.search(r"indexOf\(.*\)(?:[=!]=|[<>])", ctext)
+            neg = re.match(r"^\(+!(?!=)", ctext) is not None
+            # a deny-list check (`p.includes('..')`, `p.startsWith('.')`) rejects when TRUE, an allow-list check when FALSE
+            deny = re.search(r"\.(?:startsWith|includes|indexOf)\(['\"]\.{1,2}", ctext) is not None
+            if simple and neg != deny and node.type == "if_statement":
                 cons = node.child_by_field_name("consequence")
                 if cons is not None and cons.start_byte <= at.start_byte and at.end_byte <= cons.end_byte:
                     return False  # `if (!isSafe(p)) { use(p) }`: wrong polarity
