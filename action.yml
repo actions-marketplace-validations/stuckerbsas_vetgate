@@ -1,4 +1,4 @@
-name: vetgate
+name: vetgate security gate for AI-written code
 description: Local, deterministic security and quality gate for LLM-written code, with SARIF upload to code scanning.
 author: stuckerbsas
 branding:
