@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0 (2026-12-04)
+Recall and precision pass, measured against CodeQL (JS: 35% -> 54% recall, 89% -> 92% precision; C#: 44% -> 67% recall, 78% -> 85% precision). Calibration over real repositories: 705 -> 686 findings, no rule went up.
+- Node.js `SQL_INJ` / `NOSQL_INJ`: pg-promise methods, `{sql|text}` query objects, Mongo field-assignment filters and more Mongo methods.
+- Node.js `SSRF`: `url.parse` / `qs.parse` propagation, `new URL(x, base)`, `JSDOM.fromURL`, `page.goto`, `options.url` objects.
+- Node.js `PATH_TRAVERSAL`: rimraf / mkdirp / fs-extra methods, `require(x)`, `page.pdf({path})`; dot-strip sanitizer recognised.
+- Node.js `OPEN_REDIRECT` (client side): `location.assign/replace`, DOM URL attributes, regex `.exec` propagation.
+- Node.js `REDOS` (unanchored leading repeat, low), `REGEX_INJECTION` (`String.match/search`), `PROTOTYPE_POLLUTION` (recursive merge helpers, low), `HARDCODED_SECRET` (credential config literals, low).
+- C#: `SQL_INJ` (string interpolation, EF6), `CMD_INJ`, `PATH_TRAVERSAL` (literal `StartsWith` guard), `OPEN_REDIRECT` (branch-aware `IsLocalUrl` guards), `HARDCODED_SECRET` (literal credentials, low).
+- Fewer false alarms: `LOG_SENSITIVE_DATA` (constant / hashed locals, decoded JWT claims), `LLM_OUTPUT_TO_SINK` (regex `.exec`), test packages and test folders, env/config placeholders (now low), UI-only `AUTH_BYPASS_PATTERN` (low).
+- C# `DISPOSABLE_NOT_DISPOSED`: restored a broken `\b` in the HttpClient regex.
+
 ## 0.10.3 (2026-12-03)
 - `action.yml`: unique Marketplace name ("vetgate security gate for AI-written code"). No code changes.
 
