@@ -491,6 +491,23 @@ def _walk(alts, tail_fail: bool, found: list):
                     break
 
 
+def _leading_repeat(seq, found: list):
+    """Unanchored alternative that starts with an unbounded repeat (optionally after a run of the same characters)
+    and needs something after it (`/\\s+$/`, `/ *, */`, `/.*\\./`, `/aa*$/`): when the tail fails, the engine retries
+    from every start position and rescans the repeat each time, quadratic in the input length."""
+    prefix = 0
+    for idx, item in enumerate(seq):
+        if item.t != "set":
+            return  # ^, \\b, lookarounds, groups: anchored or not this simple shape
+        if item.unbounded and not item.poss:
+            if (prefix == 0 or prefix & item.mask == prefix) and _needs_tail(seq, idx):
+                found.append(("polynomial", "unanchored leading repeat: every start position rescans the input"))
+            return
+        if item.qmin == 0:
+            return
+        prefix |= item.mask
+
+
 def _trailing_unbounded(alts) -> int:
     """Characters of the unbounded items that can end one repetition of a group body (only nullable items follow)."""
     m = 0
@@ -546,6 +563,9 @@ def analyze(pattern: str, flavor: str = "js", flags: str = "") -> Analysis | Non
         alts = _Parser(pattern, flavor, flags).parse()
         found: list = []
         _walk(alts, False, found)
+        if not found and "y" not in flags:
+            for seq in alts:
+                _leading_repeat(seq, found)
     except (_Unsupported, RecursionError, IndexError, ValueError, OverflowError):
         return None
     acc = [0, False]

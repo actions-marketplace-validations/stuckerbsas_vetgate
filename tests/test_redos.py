@@ -10,11 +10,13 @@ EXPONENTIAL = [
     r"^[A-Za-z][A-Za-z0-9_]*(?:__[A-Za-z][A-Za-z0-9_]*)*$",    # `__` can sit inside the tail or start a new repeat
     r"^([0-9]+)+#",
 ]
-POLYNOMIAL = [r"^.*.*x", r"^\d+\.?\d+$", r"^\s*\s*x", r"^[a-z]*[a-z0-9]*@"]
+POLYNOMIAL = [r"^.*.*x", r"^\d+\.?\d+$", r"^\s*\s*x", r"^[a-z]*[a-z0-9]*@",
+              # unanchored leading repeat: every start position rescans the input
+              r"^\s+|\s+$", r"\s*,\s*", r" *, *", r".*\.", r"aa*$", r"u*o"]
 SAFE = [
-    r"^(\d+\.)+$", r"^([a-z]+-)*$", r"^(\w+,)*$", r'(?:[^"\\]|\\.)*x', r"^\s+|\s+$", r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    r"^(\d+\.)+$", r"^([a-z]+-)*$", r"^(\w+,)*$", r'(?:[^"\\]|\\.)*x', r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
     r"(a+)+",                      # nothing after it can fail: the engine accepts early
-    r"^(?:\w+\.)+\w+$", r"\s*,\s*", r"^(.+\n)*$", r"^[\w.+-]+@[\w-]+\.[\w.-]+$", r"^(\+|-)?\d+(\.\d+)?$",
+    r"^(?:\w+\.)+\w+$", r"^\s*,\s*", r"^(.+\n)*$", r"\s+", r"\bfoo\s*bar", r"^[\w.+-]+@[\w-]+\.[\w.-]+$", r"^(\+|-)?\d+(\.\d+)?$",
     r"^\d{3}-\d{4}$", r"^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$",
     r"^(a|b)*$", r"^(foo|foobar)*$", r"^\s*(.*?)\s*$",
     r'<script\b[^<]*(?:(?!<\/script\b)<[^<]*)*<\/script\b[^>]*>',   # unrolled loop: linear

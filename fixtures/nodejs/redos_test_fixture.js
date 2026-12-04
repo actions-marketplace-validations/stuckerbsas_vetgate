@@ -28,6 +28,14 @@ app.get("/quad", (req, res) => {
   res.json(DOTS_RE.test(req.query.q)); // EXPECT: REDOS
 });
 
+app.get("/trim", (req, res) => {
+  const t = req.query.t.replace(/\s+$/, ""); // EXPECT: REDOS
+  const parts = req.query.list.split(/ *, */); // EXPECT: REDOS
+  const ext = req.query.f.replace(/^.*\./, ""); // SAFE: anchored at the start
+  const words = req.query.w.split(/\s+/); // SAFE: nothing after the repeat can fail
+  res.json({ t, parts, ext, words });
+});
+
 // ---------------- safe
 app.get("/safe", (req, res) => {
   const a = SAFE_VERSION_RE.test(req.query.v);
