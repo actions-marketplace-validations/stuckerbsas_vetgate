@@ -25,3 +25,18 @@ app.post("/run", async (req, res) => {
   require("cross-spawn").sync("ls"); // SAFE: constant
   res.send("ok");
 });
+
+app.post("/spawn", (req, res) => {
+  const name = req.body.name;
+  const args = ["hello", name];
+  const options = { shell: "/bin/sh" };
+  cp.spawn("echo", args, options); // EXPECT: CMD_INJ
+  cp.execFile("echo", ["hello", name], { shell: true }); // EXPECT: CMD_INJ
+  cp.spawn("sh", ["-c", name]); // EXPECT: CMD_INJ
+  cp.spawn("cmd.exe", ["/C", "foo"].concat(name)); // EXPECT: CMD_INJ
+  cp.spawn("echo", args); // SAFE: no shell, the name is a plain argument
+  cp.execFile("echo", ["hello", name], { shell: false }); // SAFE
+  cp.spawn("git", ["-c", name]); // SAFE: git is not a shell
+  cp.spawn("echo", ["hello"], { shell: true }); // SAFE: constant arguments
+  res.end();
+});

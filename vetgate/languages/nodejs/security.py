@@ -220,6 +220,29 @@ def rule_cmd_libs(node, ctx: Ctx, out):
                               "server. Use a fixed binary with an argument array, and allowlist values.")))
 
 
+def _resolved(ctx: Ctx, expr):
+    """`expr` unwrapped; an identifier is replaced by the initializer of its local declaration (args arrays, options objects)."""
+    e = unwrap(expr)
+    if e is not None and e.type == "identifier":
+        v = _local_value(ctx, e)
+        if v is not None:
+            return unwrap(v)
+    return e
+
+
+def _shell_enabled(ctx: Ctx, opts) -> bool:
+    """Options object with `shell: true` / a non-empty shell path (also `{ shell }` with a constant local)."""
+    if opts is None or opts.type != "object":
+        return False
+    v = object_props(opts, ctx.src).get("shell")
+    v = _resolved(ctx, v) if v is not None else None
+    if v is None:
+        return False
+    if v.type == "true":
+        return True
+    return v.type == "string" and node_text(v, ctx.src).strip("'\"` ") != ""
+
+
 def rule_cmd(node, ctx: Ctx, out):
     recv, name = callee(node, ctx.src)
     via_ns = recv.split(".")[-1] in ctx.cp_ns
@@ -232,12 +255,21 @@ def rule_cmd(node, ctx: Ctx, out):
     if not args:
         return
     shell_cmd = name in {"exec", "execSync", "execaCommand"}
-    opts = next((a for a in args[1:] if unwrap(a) is not None and unwrap(a).type == "object"), None)
-    shell_on = opts is not None and re.search(r"shell\s*:\s*(?:true|['\"])", node_text(opts, ctx.src)) is not None
+    opts = next((a for a in args[1:] if _resolved(ctx, a) is not None and _resolved(ctx, a).type == "object"), None)
+    shell_on = opts is not None and _shell_enabled(ctx, _resolved(ctx, opts))
     origin = ctx.taint.taint_at(node, args[0])
     arg_origin = None
-    if not shell_cmd and len(args) > 1 and unwrap(args[1]) is not None and unwrap(args[1]).type == "array":
-        arg_origin = ctx.taint.taint_at(node, args[1])
+    arg_list = None
+    if not shell_cmd and len(args) > 1:
+        a1 = _resolved(ctx, args[1])
+        if a1 is not None and a1.type in {"array", "call_expression", "identifier", "member_expression"}:
+            arg_list = a1
+            arg_origin = ctx.taint.taint_at(node, args[1]) or (ctx.taint.taint_at(node, a1) if a1 is not args[1] else None)
+    # spawn(shell, ['-c', cmd]) / spawn('cmd.exe', ['/C', ..., cmd]): the shell binary runs its argument as a command line
+    exe_text = node_text(args[0], ctx.src).strip("'\"` ")
+    shell_binary = arg_list is not None and \
+        re.match(r"(?i)^\[?\s*['\"](?:-c|/c)['\"]", node_text(arg_list, ctx.src)) is not None and \
+        re.search(r"(?i)(?:^|[/\\])(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?)$|^(?:sh|shell|bash)$", exe_text) is not None
     sink = f"process execution ({name})"
     if origin:
         out.append(_f("CMD_INJ", node, "high", source=origin,
@@ -245,7 +277,7 @@ def rule_cmd(node, ctx: Ctx, out):
                       sink=sink, reason=("Shell metacharacters or a chosen executable let the caller run arbitrary "
                                          "commands on the server. Use execFile/spawn with a fixed binary and an "
                                          "argument array, and allowlist values.")))
-    elif arg_origin and shell_on:
+    elif arg_origin and (shell_on or shell_binary):
         out.append(_f("CMD_INJ", node, "high", source=arg_origin, guard="argument array passed through a shell (shell: true)",
                       sink=sink, reason="With shell: true the argument array is joined into a shell command line, so request data can inject commands."))
     elif shell_cmd and is_string_building(args[0], ctx.consts, ctx.src):
