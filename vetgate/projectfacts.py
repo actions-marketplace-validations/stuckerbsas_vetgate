@@ -14,7 +14,7 @@ from .globallimit import _is_link, project_root
 CODE_EXTS = {".cs", ".cshtml", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".php", ".config", ".conf", ".json", ".htaccess",
              ".yml", ".yaml"}
 SKIP_DIRS = {"node_modules", "vendor", ".git", "bin", "obj", "dist", "build", ".next", "test", "tests", "__tests__",
-             "spec", "fixtures", "storage", "cache", "coverage", "docs", ".github", "wwwroot", "bower_components",
+             "spec", "fixtures", "benchmark", "storage", "cache", "coverage", "docs", ".github", "wwwroot", "bower_components",
              # translations: thousands of data files, never a security control
              "lang", "langs", "locale", "locales", "i18n", "l10n", "translations"}
 # .json holds data far more often than config: only config-looking names are read (the controls live in package.json,

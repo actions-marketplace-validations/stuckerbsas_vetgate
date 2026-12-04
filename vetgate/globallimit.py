@@ -10,7 +10,7 @@ from pathlib import Path
 
 EXTS = {".cs", ".js", ".mjs", ".cjs", ".ts", ".php", ".conf", ".json"}
 SKIP_DIRS = {"node_modules", "vendor", ".git", "bin", "obj", "dist", "build", ".next", "test", "tests", "__tests__",
-             "spec", "fixtures", "storage", "cache", "coverage", "docs", ".github"}
+             "spec", "fixtures", "benchmark", "storage", "cache", "coverage", "docs", ".github"}
 MARKERS = ("package.json", "composer.json", "artisan", "global.json", "nginx.conf")
 # No limits by default: results matter more than speed. Set a number to cap the walk (the tests do); an overrun then
 # answers "no limiter found".
