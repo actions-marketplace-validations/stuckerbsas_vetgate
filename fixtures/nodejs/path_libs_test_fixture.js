@@ -17,3 +17,20 @@ app.post("/workspace", async (req, res) => {
   await mkdirp(require("path").join("/data", require("path").basename(dir))); // SAFE: basename
   res.json({ plugin });
 });
+
+const util = require("util");
+const cp = require("child_process");
+const open = require("open");
+const resolveMod = require("resolve");
+
+app.get("/more", async (req, res) => {
+  const p = req.query.p;
+  await util.promisify(fs.readFile)(p); // EXPECT: PATH_TRAVERSAL
+  open(p); // EXPECT: PATH_TRAVERSAL
+  resolveMod.sync(p); // EXPECT: PATH_TRAVERSAL
+  cp.execSync("make", { cwd: p }); // EXPECT: PATH_TRAVERSAL
+  await util.promisify(fs.readFile)("/etc/hostname"); // SAFE: constant
+  open("https://example.com"); // SAFE: constant
+  cp.execSync("make", { cwd: "/srv/build" }); // SAFE: constant
+  res.end();
+});

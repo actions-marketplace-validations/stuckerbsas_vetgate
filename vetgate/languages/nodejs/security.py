@@ -103,7 +103,9 @@ class Ctx:
         self.taint = TaintAnalyzer(root, src)
         self.consts = collect_const_names(root, src)
         self.cp_ns, self.cp_fns = module_bindings(root, src, {"child_process", "shelljs", "execa"})
-        self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs"})
+        self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs", "original-fs"})
+        pl_ns, pl_fns = module_bindings(root, src, {"open", "opn", "resolve", "prettier", "open-file"})
+        self.pathlib_ns = pl_ns | pl_fns  # modules whose default call / sync() / resolveConfig() open or resolve a path
         self.vm_ns, self.vm_fns = module_bindings(root, src, {"vm"})
         self.xlib_ns, self.xlib_fns = module_bindings(root, src, EXEC_LIBS)
         self.tpl_ns, _ = module_bindings(root, src, TEMPLATE_MODS)
@@ -526,6 +528,19 @@ def _dot_stripped(t, src: bytes) -> bool:
     return True
 
 
+def _promisified_fs_call(node, ctx: Ctx) -> bool:
+    """`util.promisify(fs.readFileSync)(p)`: the callee is a promisify call wrapping an fs method."""
+    f = node.child_by_field_name("function")
+    if f is None or f.type != "call_expression":
+        return False
+    frecv, fname = callee(f, ctx.src)
+    fargs = call_args(f)
+    if not fargs or not (PROMISIFY_RE.search(fname) or PROMISIFY_RE.search(frecv.split(".")[-1])):
+        return False
+    m = re.fullmatch(r"(\w+)\.(\w+)", node_text(fargs[0], ctx.src).strip())
+    return bool(m) and m.group(2) in FS_METHODS and (m.group(1) in ctx.fs_ns or m.group(1) in {"fs", "fse", "promises"})
+
+
 def rule_path(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -550,11 +565,24 @@ def rule_path(node, ctx: Ctx, out):
         label, targets = f"{recv + '.' if recv else ''}{name}", args[:1]  # rimraf.sync(p), mkdirp(p), del(p)
     elif not recv and name == "require" and node.type == "call_expression":
         label, targets = "require()", args[:1]  # loads (and runs) a module from a caller-chosen path
-    elif name == "Writer" and not recv and unwrap(args[0]) is not None and unwrap(args[0]).type == "object" and             "path" in object_props(unwrap(args[0]), ctx.src):
+    elif name == "Writer" and not recv and unwrap(args[0]) is not None and unwrap(args[0]).type == "object" and \
+            "path" in object_props(unwrap(args[0]), ctx.src):
         label, targets = "fstream.Writer", [object_props(unwrap(args[0]), ctx.src)["path"]]  # entry.pipe(Writer({path: p}))
-    elif name in {"pdf", "screenshot"} and r in {"page", "Page"} and unwrap(args[0]) is not None and \
-            unwrap(args[0]).type == "object" and "path" in object_props(unwrap(args[0]), ctx.src):
+    elif name in {"pdf", "screenshot"} and (r in {"page", "Page"} or re.search(r"puppeteer|playwright", ctx.code)) and \
+            unwrap(args[0]) is not None and unwrap(args[0]).type == "object" and "path" in object_props(unwrap(args[0]), ctx.src):
         label, targets = f"page.{name}", [object_props(unwrap(args[0]), ctx.src)["path"]]
+    elif name in FS_METHODS and recv and PROMISIFY_RE.search(recv) and re.search(r"\b(?:fs|fse|fsExtra|gracefulFs)\b", recv):
+        label, targets = f"fs.{name}", args[:1]  # require("pify")(fs).readFileSync(p) / promisifyAll(fs).readFileSync(p)
+    elif _promisified_fs_call(node, ctx):
+        label, targets = "promisified fs call", args[:1]  # util.promisify(fs.readFileSync)(p)
+    elif ctx.pathlib_ns and ((not recv and name in ctx.pathlib_ns) or (recv in ctx.pathlib_ns and name in {"sync", "resolveConfig", "getFileInfo"})):
+        label, targets = f"{recv + '.' if recv else ''}{name}", args[:1]  # open(file), resolve.sync(id), prettier.resolveConfig(p)
+    elif name in CP_EXEC_NAMES and (r in ctx.cp_ns or (not recv and name in ctx.cp_fns)):
+        cwd = next((object_props(unwrap(a), ctx.src).get("cwd") for a in args[1:]
+                    if unwrap(a) is not None and unwrap(a).type == "object" and "cwd" in object_props(unwrap(a), ctx.src)), None)
+        if cwd is None:
+            return
+        label, targets = f"{name} (cwd option)", [cwd]  # execSync("x", { cwd: p }): runs inside a caller-chosen directory
     else:
         return
     scope = ctx.taint.scope_of(node)
@@ -576,7 +604,7 @@ def rule_path(node, ctx: Ctx, out):
             continue
         origin = ctx.taint.expr_taint(t, taint, aliases)
         if origin:
-            out.append(_f("PATH_TRAVERSAL", node, "high", source=origin,
+            out.append(_f("PATH_TRAVERSAL", node, "low" if "(cwd option)" in label else "high", source=origin,
                           guard="no path.basename / resolve+startsWith(base) / allowlist check",
                           sink=f"filesystem access ({label})",
                           reason=("'../' or an absolute path lets the caller read or overwrite files outside the intended "
@@ -1503,7 +1531,7 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "sql": bool(SQL_KEYWORD_RE.search(code)),
         "sqlc": "graphql" in code.lower() or "aws-sdk" in code,
         "mongo": any(f".{m}(" in code for m in MONGO_METHODS),
-        "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns) or "sendFile" in code or "download(" in code
+        "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns or ctx.pathlib_ns or ctx.cp_ns or ctx.cp_fns) or "sendFile" in code or "download(" in code
               or "require(" in code or ".pdf(" in code or ".screenshot(" in code,
         "http": any(k in code for k in ("fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(",
                                         "fromURL(", ".goto(", ".navigate(")),
