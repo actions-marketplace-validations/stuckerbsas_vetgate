@@ -110,7 +110,8 @@ PATH_GUARD_PATTERNS = [
     re.compile(r'Contains\(\s*"\.\."'),
     re.compile(r"IndexOfAny\(\s*Path\.GetInvalid"),
     re.compile(r"Regex\.IsMatch|\.IsMatch\("),
-    re.compile(r"StartsWith\("),
+    # StartsWith(base) after GetFullPath is a guard; StartsWith("../") / ("/") on the raw text is not
+    re.compile(r"StartsWith\((?!\s*@?\"(?:\.|/|\\\\|~))"),
     re.compile(r"\b[A-Za-z_]*(?:Allowed|Allow|Whitelist|Allowlist|Valid)[A-Za-z_]*\s*\.\s*Contains\("),
     re.compile(r"IsPathRooted|IsValid[A-Za-z]*\("),
 ]
