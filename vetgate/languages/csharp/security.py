@@ -225,6 +225,76 @@ def rule_hardcoded_secret(node, src: bytes, out: list):
             return
 
 
+CRED_NAME_RE = re.compile(r"(?i)^_?(?:\w*pass(?:word|wd|phrase)?|\w*secret|\w*api_?key|pwd)$")
+PASSWORD_SETTER_RE = re.compile(r"^(?:Change|Set|Reset|Update)Password(?:Async)?$")
+CONN_PASSWORD_LIT_RE = re.compile(r"(?i)\b(?:password|pwd)\s*=\s*[^;\s'\"{]")
+CRED_CTOR_PASSWORD_ARG = {"X509Certificate2": 1, "X509Certificate": 1, "NetworkCredential": 1}
+
+
+def _plain_literal(n, src: bytes) -> bool:
+    """A non-empty string literal (not interpolated, not a placeholder-ish single char)."""
+    return n is not None and n.type in STRING_NODES and n.type != "interpolated_string_expression" and \
+        len(node_text(n, src).strip('@"')) >= 3
+
+
+def _numeric_array(n, src: bytes) -> bool:
+    """new byte[] { 0x01, 2, ... } / { 1, 2 }: every element a numeric literal (at least 8 of them)."""
+    if n is None or n.type not in {"array_creation_expression", "implicit_array_creation_expression",
+                                   "initializer_expression"}:
+        return False
+    init = n if n.type == "initializer_expression" else next(
+        (c for c in n.children if c.type == "initializer_expression"), None)
+    if init is None:
+        return False
+    elems = [c for c in init.children if c.is_named]
+    return len(elems) >= 8 and all(c.type == "integer_literal" for c in elems)
+
+
+def rule_literal_credentials(node, src: bytes, out: list):
+    """Low: a credential written as a literal at its point of use (key bytes, password compare / setter,
+    connection-string password, certificate / NetworkCredential password)."""
+    what = None
+    if node.type == "assignment_expression":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if left is not None and node_text(left, src).split(".")[-1] == "Key" and _numeric_array(right, src):
+            what = "symmetric key bytes written in the code"
+    elif node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if op is not None and node_text(op, src) in {"==", "!="}:
+            l, r = node.child_by_field_name("left"), node.child_by_field_name("right")
+            for a, b in ((l, r), (r, l)):
+                if a is not None and a.type in {"identifier", "member_access_expression"} and \
+                        CRED_NAME_RE.match(node_text(a, src).split(".")[-1]) and _plain_literal(b, src):
+                    what = f"'{node_text(a, src).split('.')[-1]}' compared with a literal"
+                    break
+    elif node.type == "invocation_expression":
+        _, name = invocation_name(node, src)
+        if PASSWORD_SETTER_RE.match(name or "") and any(_plain_literal(a, src) for a in call_arguments(node)):
+            what = f"literal password passed to {name}()"
+        elif name in {"CreateUser", "CreateUserAsync"} and len(call_arguments(node)) >= 2 and \
+                _plain_literal(call_arguments(node)[1], src):
+            what = f"literal password passed to {name}()"  # Membership.CreateUser(user, password, ...)
+    elif node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
+        args = call_arguments(node)
+        if tname.endswith("Connection") and args and args[0].type in STRING_NODES and \
+                args[0].type != "interpolated_string_expression" and CONN_PASSWORD_LIT_RE.search(node_text(args[0], src)):
+            what = f"connection string with a literal password (new {tname})"
+        elif tname in CRED_CTOR_PASSWORD_ARG and len(args) > CRED_CTOR_PASSWORD_ARG[tname] and \
+                _plain_literal(args[CRED_CTOR_PASSWORD_ARG[tname]], src):
+            what = f"literal password passed to new {tname}"
+    if what:
+        out.append(make_finding(
+            "HARDCODED_SECRET", line_of(node), severity="low", confidence=0.6,
+            source=f"{what} (value redacted)",
+            guard="credential embedded in source instead of configuration / secret store",
+            sink="source code / build artifacts",
+            reason=("Anyone with read access to the repository or a decompiled binary obtains this credential; it "
+                    "cannot be rotated without a code change. Load it from Key Vault / user-secrets / environment "
+                    "configuration.")))
+
+
 def rule_cmd_injection(node, src: bytes, ctx: dict, out: list):
     """Process.Start(...), new ProcessStartInfo(...), and FileName/Arguments assignments."""
     taint: TaintAnalyzer = ctx["taint"]
@@ -480,6 +550,8 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
             rule_endpoint_no_auth(node, src, findings)
         elif t in STRING_NODES or t == "interpolated_string_expression":
             rule_hardcoded_secret(node, src, findings)
+        if t in {"assignment_expression", "binary_expression", "invocation_expression", "object_creation_expression"}:
+            rule_literal_credentials(node, src, findings)
         if t in {"invocation_expression", "object_creation_expression", "assignment_expression"}:
             if check_cmd:
                 rule_cmd_injection(node, src, ctx, findings)
