@@ -1,0 +1,3 @@
+# vetgate scanning its own repository. The benchmark cases are intentionally vulnerable code
+# (see benchmark/README.md), the same reason `fixtures/` is a built-in ignored folder.
+exclude = ["benchmark/cases/**"]
