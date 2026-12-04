@@ -8,7 +8,7 @@ import re
 
 from .common import (
     TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, iter_nodes, line_of,
-    make_finding, node_text, short,
+    make_finding, node_text, short, stored_taint,
 )
 
 RULE_SEVERITY = {
@@ -460,7 +460,7 @@ def rule_xss_raw_html(node, src: bytes, ctx: dict, out: list):
     if node.type == "invocation_expression":
         recv, name = invocation_name(node, src)
         args = call_arguments(node)
-        if name == "Raw" and recv.split(".")[-1] == "Html" and args:
+        if name == "Raw" and recv.split(".")[-1].lower() in {"html", "htmlhelper"} and args:
             expr, label = args[0], "Html.Raw"
         elif name in {"Content", "Text"} and len(args) >= 2 and HTML_TYPE_RE.search(node_text(args[1], src)):
             expr, label = args[0], f"{recv.split('.')[-1] + '.' if recv else ''}{name}(..., \"text/html\")"
@@ -482,9 +482,14 @@ def rule_xss_raw_html(node, src: bytes, ctx: dict, out: list):
         return
     taint, scope = _taint_ctx(node, ctx)
     origin = taint.expr_taint(expr, taint.tainted(scope)) if scope is not None else None
+    stored = False
+    if not origin:  # second order: a value read back from the database (low)
+        origin = stored_taint(ctx, node, expr)
+        stored = bool(origin)
     if origin:
         out.append(make_finding(
-            "XSS_RAW_HTML", line_of(node), severity=RULE_SEVERITY["XSS_RAW_HTML"],
+            "XSS_RAW_HTML", line_of(node), severity="low" if stored else RULE_SEVERITY["XSS_RAW_HTML"],
+            confidence=0.5 if stored else 1.0,
             source=origin,
             guard="raw HTML output without HtmlEncoder / sanitizer",
             sink=f"HTML response ({label})",

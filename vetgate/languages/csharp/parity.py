@@ -5,6 +5,7 @@ import re
 from .common import TaintAnalyzer, call_arguments, enclosing, invocation_name, iter_nodes, line_of, make_finding, node_text
 
 SCRIPT_METHODS = {"EvaluateAsync", "RunAsync", "Create"}
+COMPILE_METHODS = {"CompileAssemblyFromSource", "CompileAssemblyFromSourceBatch", "CompileAssemblyFromFile"}
 MONGO_METHODS = {"Find", "FindAsync", "FindOne", "FindOneAndUpdate", "FindOneAndUpdateAsync", "DeleteMany",
                  "DeleteManyAsync", "DeleteOne", "DeleteOneAsync", "UpdateMany", "UpdateManyAsync", "UpdateOne",
                  "UpdateOneAsync", "CountDocuments", "CountDocumentsAsync", "Aggregate"}
@@ -26,8 +27,9 @@ def _taint(taint, node, expr):
 
 def analyze_security(root, src: bytes, code: str) -> list[dict]:
     has_script = "CSharpScript" in code or "CSharpCompilation" in code
+    has_compile = "CompileAssemblyFrom" in code
     has_mongo = "MongoDB" in code
-    if not (has_script or has_mongo):
+    if not (has_script or has_mongo or has_compile):
         return []
     taint = TaintAnalyzer(root, src)
     out = []
@@ -36,6 +38,13 @@ def analyze_security(root, src: bytes, code: str) -> list[dict]:
             continue
         recv, name = invocation_name(n, src)
         args = call_arguments(n)
+        if has_compile and name in COMPILE_METHODS and len(args) >= 2:
+            origin = next((o for a in args[1:] if (o := _taint(taint, n, a))), None)
+            if origin:  # ICodeCompiler / CodeDomProvider: C# source text compiled at runtime
+                out.append(_f("CODE_INJECTION", n, "high", "csharp-security", source=origin,
+                              guard="text compiled and loaded at runtime", sink=f"CodeDom compiler ({name})",
+                              reason="The compiled assembly runs with the full rights of the process: remote code "
+                                     "execution if the source text is attacker influenced."))
         if has_script and recv.split(".")[-1] in {"CSharpScript"} and name in SCRIPT_METHODS and args:
             origin = _taint(taint, n, args[0])
             out.append(_f("CODE_INJECTION", n, "high" if origin else "medium", "csharp-security",

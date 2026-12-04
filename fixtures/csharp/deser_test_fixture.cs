@@ -61,5 +61,8 @@ public sealed class DeserVariants
     // 9. SAFE: plain JavaScriptSerializer without a type resolver
     public Dto SafeJss(string json) => new JavaScriptSerializer().Deserialize<Dto>(json);
 
+    // 10. SAFE: the type name is a literal in the code, the payload does not choose it
+    public object? SafeLiteralType(Stream body) => new DataContractJsonSerializer(Type.GetType("My.App.Dto")!).ReadObject(body);
+
     public sealed class Dto { public string? Name { get; set; } }
 }

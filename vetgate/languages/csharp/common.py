@@ -43,7 +43,7 @@ TEXT_TYPE_RE = re.compile(r"^(?:string\??|string\[\]\??|IFormFile\??|StringValue
 # ServerVariables, RawUrl, PathInfo, Files, InputStream, Unvalidated, and the `Request["x"]` indexer).
 REQUEST_SOURCE_RE = re.compile(
     r"\b(?:Request|HttpContext\.Request|req)\s*\.\s*(?:Query|Form|Headers|RouteValues|Cookies|Body|Path|QueryString|"
-    r"Params|ServerVariables|RawUrl|PathInfo|Files|InputStream|Unvalidated)\b"
+    r"Params|ServerVariables|RawUrl|PathInfo|Files|InputStream|Unvalidated|ContentType|UserAgent)\b"
     r"|\bRequest\s*\[\s*\""
 )
 # WebForms controls whose .Text / .Value comes from the posted form
@@ -66,6 +66,9 @@ NUMERIC_SANITIZERS = {
 COMPARISON_OPS = {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}
 STRING_PASSTHROUGH = {"ToString", "Trim", "TrimStart", "TrimEnd", "ToLower", "ToLowerInvariant", "ToUpper",
                       "ToUpperInvariant", "Replace", "Substring", "First", "FirstOrDefault", "Single", "SingleOrDefault"}
+READER_GETTERS = {"GetString", "GetValue", "GetFieldValue", "GetSqlString", "GetSqlValue", "GetFieldValueAsync"}
+DB_READER_RE = re.compile(r"DataReader\b|\bExecuteReader\w*\(|\bExecuteReaderAsync\(")
+BUILDER_APPENDS = {"Append", "AppendLine", "AppendFormat", "AppendJoin", "Insert"}
 STRING_BUILDERS = {"Format", "Concat", "Join", "Combine", "GetFullPath", "Append", "AppendLine", "AppendFormat",
                    "Insert", "Replace", "UrlDecode", "UnescapeDataString", "GetString", "FromBase64String", "Trim",
                    "ToString", "ChangeExtension", "Create"}
@@ -171,6 +174,41 @@ def enclosing_member_name(node, source_bytes: bytes) -> str:
         return ""
     name = m.child_by_field_name("name")
     return node_text(name, source_bytes) if name else ""
+
+
+def declared_type_names(node, name: str, source_bytes: bytes) -> list[str]:
+    """Declared type text(s) of the variable / field / parameter `name` visible from `node` in this file (same
+    function first, then the class fields). `var x = new T(...)` gives T; `var x = y.CreateNavigator()` gives the
+    initializer text. Empty when the name is not declared in the file."""
+    out: list[str] = []
+    scopes = []
+    s = enclosing(node, FUNCTION_LIKE)
+    while s is not None:
+        scopes.append(s)
+        s = enclosing(s, FUNCTION_LIKE)
+    cls = enclosing(node, {"class_declaration", "struct_declaration", "record_declaration"})
+    if cls is not None:
+        scopes.append(cls)
+    for sc in scopes:
+        for d in iter_nodes(sc):
+            if d.type == "parameter":
+                dn, dt = d.child_by_field_name("name"), d.child_by_field_name("type")
+                if dn is not None and dt is not None and node_text(dn, source_bytes) == name:
+                    out.append(node_text(dt, source_bytes))
+            elif d.type == "variable_declarator":
+                dn = d.child_by_field_name("name") or next((c for c in d.children if c.type == "identifier"), None)
+                if dn is None or node_text(dn, source_bytes) != name:
+                    continue
+                decl = d.parent
+                dt = decl.child_by_field_name("type") if decl is not None and decl.type == "variable_declaration" else None
+                ttxt = node_text(dt, source_bytes) if dt is not None else ""
+                if ttxt in {"", "var"}:
+                    init = [c for c in d.children if c.is_named and c is not dn]
+                    ttxt = node_text(init[-1], source_bytes) if init else ""
+                out.append(ttxt)
+        if out:
+            break
+    return out
 
 
 def tuple_elements(value, i: int, n: int) -> list:
@@ -346,9 +384,12 @@ def _in_sibling_branches(a, b) -> bool:
 class TaintAnalyzer:
     """Per-file cache of tainted local names per function-like scope."""
 
-    def __init__(self, root, source_bytes: bytes):
+    def __init__(self, root, source_bytes: bytes, stored: bool = False):
         self.root = root
         self.src = source_bytes
+        # stored=True adds values read back from the database (DbDataReader getters) as a second-order source.
+        # Only the rules that opt in (XSS, LDAP, XPath) use such an analyzer, and report it as low.
+        self.stored = stored
         self._cache: dict[tuple, dict[str, str]] = {}
         # Same-file helper methods: name -> declarations. Used for (1) return summaries (which parameters flow
         # to the return value) and (2) call-site seeding (a helper's parameter is tainted when some caller in
@@ -518,6 +559,33 @@ class TaintAnalyzer:
                 right = n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
                     self._assign(taint, node_text(left, self.src), right, "any", n, sites)
+            elif n.type == "invocation_expression" and mode == "any":
+                self._builder_append(n, taint, sites)
+
+    def _builder_append(self, inv, taint: dict, sites: dict):
+        """`sb.Append(x)` / `sb.AppendFormat(fmt, x)` / `sb.Append(a).Append(b)`: the builder takes the taint of
+        what is appended (a builder is never untainted by a later clean append)."""
+        fn = inv.child_by_field_name("function")
+        if fn is None or fn.type != "member_access_expression":
+            return
+        name = node_text(fn.child_by_field_name("name"), self.src).split("<")[0]
+        if name not in BUILDER_APPENDS:
+            return
+        root = fn.child_by_field_name("expression")
+        while root is not None and root.type == "invocation_expression":  # sb.Append(a).Append(b)
+            rfn = root.child_by_field_name("function")
+            if rfn is None or rfn.type != "member_access_expression" or node_text(
+                    rfn.child_by_field_name("name"), self.src) not in BUILDER_APPENDS:
+                return
+            root = rfn.child_by_field_name("expression")
+        if root is None or root.type != "identifier":
+            return
+        for a in call_arguments(inv):
+            origin = self.expr_taint(a, taint)
+            if origin:
+                taint[node_text(root, self.src)] = origin
+                sites[node_text(root, self.src)] = inv
+                return
 
     def _deconstruct(self, taint: dict, targets: list, value, mode: str, node, sites: dict):
         """`var (a, b) = value` / `(a, b) = value`: each name takes the taint of its own element only."""
@@ -713,6 +781,8 @@ class TaintAnalyzer:
             return self.expr_taint(recv, taint) if recv is not None else None
         if t == "invocation_expression":
             _, name = invocation_name(expr, self.src)
+            if self.stored and name in READER_GETTERS and self._is_db_reader(expr):
+                return f"database value '{short(txt, 50)}' (stored data)"
             if (name in NUMERIC_SANITIZERS or name in ENCODERS or SANITIZER_NAME_RE.match(name)
                     or name in {"GetFileName", "GetFileNameWithoutExtension", "nameof", "GetType"}):
                 return None
@@ -744,6 +814,8 @@ class TaintAnalyzer:
             if REQUEST_SOURCE_RE.search(txt) and not self._safe_server_var(expr):
                 return f"HTTP request data '{short(txt, 60)}'"
             recv = expr.child_by_field_name("expression")
+            if self.stored and recv is not None and self._is_db_reader(expr, recv):
+                return f"database value '{short(txt, 50)}' (stored data)"
             return self.expr_taint(recv, taint) if recv is not None else None
         if t == "binary_expression":
             op = expr.child_by_field_name("operator")
@@ -779,6 +851,16 @@ class TaintAnalyzer:
                 if hit:
                     return hit
         return None
+
+    def _is_db_reader(self, expr, recv=None) -> bool:
+        """`reader.GetString(i)` / `reader["col"]` where `reader` is declared as a data reader or built by
+        ExecuteReader() in this file."""
+        if recv is None:
+            fn = expr.child_by_field_name("function")
+            recv = fn.child_by_field_name("expression") if fn is not None and fn.type == "member_access_expression" else None
+        if recv is None or recv.type != "identifier":
+            return False
+        return any(DB_READER_RE.search(t) for t in declared_type_names(expr, node_text(recv, self.src), self.src))
 
     def _safe_server_var(self, expr) -> bool:
         """`Request.ServerVariables["REMOTE_ADDR"]` and other keys the web server fills in itself."""
@@ -847,3 +929,22 @@ class TaintAnalyzer:
                     if idn.type == "identifier":
                         guarded.add(node_text(idn, self.src))
         return guarded
+
+
+def stored_taint(ctx: dict, node, expr) -> str | None:
+    """Second-order origin of `expr` (a value read back from the database), or None. A separate analyzer so that
+    only the rules that opt in (XSS, LDAP, XPath) ever see database values as a source; they report it as low."""
+    if expr is None:
+        return None
+    ta = ctx.get("_stored_taint")
+    if ta is None:
+        base = ctx["taint"]
+        has_reader = b"DataReader" in base.src or b"ExecuteReader" in base.src
+        ta = ctx["_stored_taint"] = TaintAnalyzer(base.root, base.src, stored=True) if has_reader else False
+    if not ta:
+        return None
+    scope = ta.scope_of(node)
+    if scope is None:
+        return None
+    origin = ta.expr_taint(expr, ta.tainted(scope))
+    return origin if origin and "(stored data)" in origin else None

@@ -10,7 +10,8 @@ from ...core import make_finding
 from ..csharp.common import is_test_file  # noqa: F401
 
 NAME = "razor"
-EXTENSIONS = {".cshtml", ".razor"}
+EXTENSIONS = {".cshtml", ".razor", ".aspx", ".ascx", ".master"}
+CLASSIC_EXTS = {".aspx", ".ascx", ".master"}  # WebForms: only `<%= expr %>` output is checked
 FOCUSES = {"security": "razor-security", "practices": "razor-practices"}
 
 RAW_START_RE = re.compile(r"Html\.Raw\s*\(|new\s+MarkupString\s*\(|\(\s*MarkupString\s*\)\s*")
@@ -38,9 +39,39 @@ def _arg_after(text: str, start: int, cast: bool) -> str:
     return text[start:i - 1]
 
 
+ASP_COMMENT_RE = re.compile(r"<%--.*?--%>", re.S)
+ASP_OUTPUT_RE = re.compile(r"<%=(.*?)%>", re.S)
+# request members that carry client data; Request.ApplicationPath, IsAuthenticated... do not
+ASP_REQUEST_RE = re.compile(
+    r"\bRequest\b(?!\s*\.\s*(?!QueryString|Form|Params|Cookies|Headers|RawUrl|PathInfo|Url\b|UserAgent|"
+    r"ServerVariables|Item|Unvalidated|ContentType|UrlReferrer)\w)")
+ASP_ENCODED_RE = re.compile(r"(?i)encode\w*\s*\(|\bint\.Parse|Convert\.To(?:Int|Bool|Decimal)")
+
+
+def _classic_asp(text: str) -> list[dict]:
+    """WebForms `<%= Request.QueryString["x"] %>` writes the value unencoded (`<%: %>` and `<%# %>` do not match)."""
+    text = ASP_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+    out = []
+    for m in ASP_OUTPUT_RE.finditer(text):
+        expr = m.group(1).strip()
+        if not ASP_REQUEST_RE.search(expr) or ASP_ENCODED_RE.search(expr):
+            continue
+        line = text.count("\n", 0, m.start()) + 1
+        f = make_finding(
+            "XSS_RAW_HTML", line, severity="high", source=f"request data '{' '.join(expr.split())[:60]}'",
+            guard="<%= %> writes the value to the page without HTML encoding (use <%: %> or HtmlEncode)",
+            sink="HTML output (<%= %>)",
+            reason="Raw output of request data runs attacker markup in every viewer's browser.")
+        f["module"] = "razor-security"
+        out.append(f)
+    return out
+
+
 def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
     from ...markup import analyze as markup_analyze
     text = source.decode("utf-8", errors="ignore")
+    if path.suffix.lower() in CLASSIC_EXTS:
+        return (_classic_asp(text) if "security" in focuses else []), False
     findings = markup_analyze(text, focuses, NAME)
     if "security" not in focuses:
         return findings, False

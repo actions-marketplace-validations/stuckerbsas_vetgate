@@ -16,4 +16,20 @@ public class LiteralCreds
         if (string.IsNullOrEmpty(password)) return false;
         return password == "letmein"; // EXPECT: HARDCODED_SECRET
     }
+
+    public void Provision()
+    {
+        System.Web.Security.Membership.CreateUser("svc-user", "Pa55word!x"); // EXPECT: HARDCODED_SECRET
+    }
+}
+
+[TestClass]
+public class LiteralCredsTest
+{
+    [TestMethod]
+    public void SeedsATestUser()
+    {
+        // test setup data, not a credential
+        System.Web.Security.Membership.CreateUser("myusername", "mypassword");
+    }
 }
