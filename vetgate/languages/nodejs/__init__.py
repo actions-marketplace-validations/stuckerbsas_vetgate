@@ -70,4 +70,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     findings = [f for f in findings if f.get("rule") == "XSS_RAW_HTML" or "pasted / dropped content" not in str(f.get("source", ""))]
     for f in findings:
         f.setdefault("language", NAME)
+        # a caught error is only a weak carrier of the input (parser messages quote it): report, never block
+        if str(f.get("source", "")).startswith("exception raised by") and f.get("severity") in {"medium", "high"}:
+            f["severity"] = "low"
+            f["confidence"] = min(float(f.get("confidence", 0.6) or 0.6), 0.5)
     return findings, root.has_error

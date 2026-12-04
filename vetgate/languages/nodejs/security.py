@@ -813,7 +813,10 @@ def rule_proto_pollution(node, ctx: Ctx, out):
             return
         if name == "extend" and "true" not in node_text(node.child_by_field_name("arguments"), ctx.src)[:8]:
             return  # $.extend without deep flag
-        for a in call_args(node):
+        cargs = call_args(node)
+        if name in {"set", "setWith"}:
+            cargs = cargs[1:2]  # _.set(obj, path, value): only a request-controlled PATH reaches __proto__
+        for a in cargs:
             origin = ctx.taint.taint_at(node, a)
             if origin:
                 out.append(_f("PROTOTYPE_POLLUTION", node, "medium", source=origin,

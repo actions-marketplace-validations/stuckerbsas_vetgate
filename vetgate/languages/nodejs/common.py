@@ -51,7 +51,12 @@ SANITIZER_NAME_RE = re.compile(r"(?i)^(?:sanitiz|validat|escape|encode|clean|saf
 STRING_BUILDERS = {"join", "resolve", "format", "concat", "String", "toString", "trim", "trimStart", "trimEnd",
                    "toLowerCase", "toUpperCase", "replace", "replaceAll", "slice", "substring", "substr", "split",
                    "decodeURIComponent", "decodeURI", "stringify", "from", "padStart", "padEnd", "normalize",
-                   "at", "flat", "map", "filter"}
+                   "at", "flat", "map", "filter", "dirname", "relative", "toNamespacedPath", "realpathSync", "realpath",
+                   "unescape", "sprintf", "printf", "trimLeft", "trimRight"}
+# parse(x) keeps the taint of x for these libraries: JSON.parse(req.body.s), require("query-string").parse(req.url)
+PARSE_RECV_RE = re.compile(r"(?:^|[.(/\"'`-])(?:url|querystring|querystringify|qs|JSON|query-string|queryString|yaml|YAML)[\"'`)]*$")
+# callbacks whose first parameter receives the (tainted) receiver value or its elements
+CALLBACK_METHODS = {"then", "forEach", "map", "filter", "some", "every", "find", "findIndex", "flatMap"}
 UPLOAD_ORIGIN_RE = re.compile(r"'(?:req|request|ctx(?:\.request)?)\.files?\b")  # origin text of an uploaded-file object
 NON_PROPAGATING = {"length", "size"}
 COMPARISON_OPS = {"==", "===", "!=", "!==", "<", ">", "<=", ">=", "&&", "||", "instanceof", "in"}
@@ -415,6 +420,20 @@ class TaintAnalyzer:
                 elif params[0].type == "object_pattern":
                     for name in self._pattern_names(params[0]):
                         out[name] = label
+        # Callbacks of tainted values: tainted.forEach(x => ...), load(req.query.p).then(v => ...)
+        if scope.type in {"arrow_function", "function_expression", "function"}:
+            recv_node = self._callback_receiver(scope)
+            params = self._params(scope)
+            if recv_node is not None and params:
+                parent = self.scope_of(scope)
+                ptaint = self.tainted(parent, mode) if parent is not None else {}
+                paliases = self.request_aliases(parent)
+                origin = (self.leading_taint(recv_node, ptaint, paliases) if mode == "leading"
+                          else self.expr_taint(recv_node, ptaint, paliases))
+                if origin:
+                    for name in ([node_text(params[0], self.src)] if params[0].type == "identifier"
+                                 else self._pattern_names(params[0])):
+                        out[name] = origin
         # Handler destructuring the request: ({ query, body }) => ...
         if self._is_handler(scope):
             params = self._params(scope)
@@ -423,6 +442,22 @@ class TaintAnalyzer:
                     if name in REQ_FIELDS:
                         out[name] = f"HTTP request data '{name}'"
         return out
+
+    def _callback_receiver(self, fn):
+        """Receiver expression `r` when `fn` is the callback in `r.then(fn)` / `r.forEach(fn)` / `r.map(fn)` ..."""
+        arg_list = fn.parent
+        if arg_list is None or arg_list.type != "arguments" or arg_list.parent is None or \
+                arg_list.parent.type != "call_expression":
+            return None
+        call = arg_list.parent
+        f = call.child_by_field_name("function")
+        if f is None or f.type != "member_expression":
+            return None
+        if node_text(f.child_by_field_name("property"), self.src) not in CALLBACK_METHODS:
+            return None
+        if call_args(call) and call_args(call)[0].id != fn.id:
+            return None  # only the first argument is the value callback
+        return f.child_by_field_name("object")
 
     def _is_route_callback(self, fn) -> bool:
         """Callback of subscribe / map / switchMap / tap on an ActivatedRoute observable."""
@@ -473,6 +508,14 @@ class TaintAnalyzer:
                 left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
                     self._assign(taint, node_text(left, self.src), right, mode, aliases)
+            elif n.type == "catch_clause":
+                param = n.child_by_field_name("parameter")
+                if param is not None and param.type == "identifier":
+                    origin = self._exception_origin(n, taint, aliases)
+                    if origin:
+                        taint[node_text(param, self.src)] = origin
+                    else:
+                        taint.pop(node_text(param, self.src), None)
             elif n.type in {"for_in_statement"}:
                 left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
                 if left is not None and right is not None:
@@ -480,6 +523,26 @@ class TaintAnalyzer:
                     for pn in ([node_text(left, self.src)] if left.type == "identifier" else self._pattern_names(left)):
                         if origin:
                             taint[pn] = origin
+
+    def _exception_origin(self, catch, taint, aliases) -> str | None:
+        """Origin of the caught error when the `try` body passes tainted data to a call (the error text usually
+        quotes the input: JSON.parse(x), a parser, a validator). Output / logging calls are ignored."""
+        try_stmt = catch.parent
+        body = try_stmt.child_by_field_name("body") if try_stmt is not None else None
+        if body is None:
+            return None
+        for c in iter_nodes(body, FUNCTION_LIKE):
+            if c.type != "call_expression":
+                continue
+            recv, name = callee(c, self.src)
+            if recv.split(".")[0] in {"console", "logger", "log", "res", "response", "reply"} or \
+                    name in SANITIZERS or SANITIZER_NAME_RE.match(name or ""):
+                continue
+            for a in call_args(c):
+                hit = self.expr_taint(a, taint, aliases)
+                if hit:
+                    return f"exception raised by {name or 'a call'}() on {hit}"
+        return None
 
     def _assign(self, taint, name, value, mode, aliases):
         if name in self._blocked:
@@ -557,7 +620,7 @@ class TaintAnalyzer:
                     return hit
             args = call_args(expr)
             if name in STRING_BUILDERS or (t == "new_expression" and name in {"URL", "String"}) or \
-                    (name == "parse" and recv.split(".")[-1] in {"url", "querystring", "qs"}) or \
+                    (name == "parse" and PARSE_RECV_RE.search(recv)) or \
                     (name == "exec" and _is_regex_receiver(fn)):  # url.parse(req.url, true), /#(.*)/.exec(location.href)
                 for a in args:
                     hit = self.expr_taint(a, taint, aliases)
