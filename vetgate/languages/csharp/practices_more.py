@@ -134,7 +134,7 @@ def _is_http_client(recv: str, src: bytes) -> bool:
         return True
     text = src.decode("utf-8", errors="ignore")
     t = re.escape(tail)
-    return bool(re.search(r"HttpClient\s+_?" + t + r"|_?" + t + r"\s*=[^;]*(?:CreateClient|new\s+HttpClient)\(", text))
+    return bool(re.search(r"HttpClient\s+_?" + t + r"\b|\b_?" + t + r"\s*=[^;]*(?:CreateClient|new\s+HttpClient)\(", text))
 
 
 def _factory_made_disposable(declarator, src: bytes) -> bool:
