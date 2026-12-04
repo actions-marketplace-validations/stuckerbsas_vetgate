@@ -792,13 +792,19 @@ def module_bindings(root, src: bytes, modules: set[str]) -> tuple[set[str], set[
 
 TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e", "cypress", "playwright", "__mocks__",
              "fixtures", "mocks", "stories", "storybook", "evaluations", "evals"}
+TEST_DIR_RE = re.compile(r"^[\w.@-]*[-_](?:tests?|test[-_]?utils|test[-_]?helpers|testing)$|^test[-_]?(?:utils|helpers|support)$")
 
 
 def is_test_file(path: Path) -> bool:
     parts = {p.lower() for p in path.parts}
     if parts & TEST_DIRS:
         return True
+    # test packages and helpers: app-tests/, integration-tests/, frontend-test-utils/, test-helpers/
+    if any(TEST_DIR_RE.search(p) for p in list(parts)[:-1] if p != path.name.lower()):
+        return True
     name = path.name.lower()
+    if re.match(r"^(?:playwright|vitest|jest|cypress|karma)(?:\.\w+)?\.config\.[cm]?[jt]s$", name):
+        return True
     return bool(re.search(r"[.-](?:test|spec|e2e|e2e-spec|stories|story)s?\.[cm]?[jt]sx?$", name)) or \
         bool(re.search(r"test[-_.]?utils|testutils|\.mock\.|\.fixture\.|seed(?:er|s)?\.[cm]?[jt]s$", name)) or \
         bool(re.search(r"^(?:vitest|jest|karma|playwright)[.\-_]?\w*[.\-_]?setup|^setup[-_.]?(?:tests?|files?|vitest|jest)\b|"

@@ -44,9 +44,7 @@ VALIDATED_RE = re.compile(r"(?i)\b\w*schema\w*\.(?:safe)?parse\w*\s*\(|\bz\.\w+\
 SHELL_RE = re.compile(r"""^\s*['"](?:/bin/|/usr/bin/)?(?:bash|sh|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)['"]""")
 CALL_SINKS = [
     ("medium", "code / command execution",
-     # exec/spawn bare or on a child_process binding only: /re/.exec(text) and db.exec(...) are not commands
-     re.compile(r"(?<![\w.])eval\s*\(|new\s+Function\s*\(|\bvm\.run\w*\s*\(|(?:(?<![\w.$])|\b(?:child_process|"
-                r"childProcess|cp|proc|shell|shelljs|execa)\.)(?:exec|execSync|spawn|spawnSync|"
+     re.compile(r"(?<![\w.])eval\s*\(|new\s+Function\s*\(|\bvm\.run\w*\s*\(|\b(?:exec|execSync|spawn|spawnSync|"
                 r"execFile|execFileSync)\s*\(|Process\.Start\s*\(|CSharpScript\.\w+\s*\(|"
                 r"\b(?:shell_exec|system|passthru|proc_open|popen)\s*\(")),
     ("medium", "raw SQL",
@@ -56,6 +54,9 @@ CALL_SINKS = [
                 r"DB::(?:raw|select|statement|unprepared)\s*\(|new\s+(?:Sql|Npgsql|MySql)Command\s*\(|"
                 r"Html\.Raw\s*\(|new\s+HtmlString\s*\(|insertAdjacentHTML\s*\(|document\.write(?:ln)?\s*\(")),
 ]
+# receiver right before `.exec(` that is a regex or a database handle, not child_process
+NOT_PROCESS_EXEC_RE = re.compile(r"(?:/[dgimsuvy]*|\bRegExp\([^()]*\)|(?<![\w$])(?:db|sql|stmt|statement|cursor|regex|"
+                                 r"regexp|re|pattern|matcher)|\w+(?:Re|Regex|RegExp|Pattern))\.$")
 HTML_CALLS = re.compile(r"Html\.Raw|HtmlString|insertAdjacentHTML|document\.write")
 ASSIGN_SINK_RE = re.compile(r"\.(?:innerHTML|outerHTML)\s*[+]?=\s*(?P<rhs>.+)$|dangerouslySetInnerHTML\s*=\s*"
                             r"\{\{\s*__html\s*:\s*(?P<jsx>[^}]+)\}\}")
@@ -154,6 +155,8 @@ def analyze_function(body_text: str, first_line: int, module: str, raw_text: str
             m = rx.search(ln)
             if not m:
                 continue
+            if kind == "code / command execution" and NOT_PROCESS_EXEC_RE.search(ln[:m.start()]):
+                continue  # /re/.exec(text), new RegExp(p).exec(text), db.exec(sql): not a process
             danger = _dangerous_text(ln, raw_lines[i] if i < len(raw_lines) else ln, m, kind)
             name = _mentions(danger, tainted) if not VALIDATED_RE.search(danger) else None
             if name:

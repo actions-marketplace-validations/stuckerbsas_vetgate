@@ -76,3 +76,9 @@ export async function extractTitle(task: string) {
   const jsonMatch = /\{[\s\S]*\}/.exec(text); // SAFE: regex match, not command execution
   return jsonMatch ? jsonMatch[0] : "";
 }
+
+export async function runViaRequire(task: string) {
+  const resp = await openai.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: task }] });
+  const shellLine = resp.choices[0].message.content;
+  return require("child_process").exec(shellLine); // EXPECT: LLM_OUTPUT_TO_SINK
+}
