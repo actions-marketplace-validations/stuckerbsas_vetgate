@@ -1,0 +1,6 @@
+@model ProfileViewModel
+<div class="profile">
+    <h3>@Model.DisplayName</h3>
+    <div class="bio">@Html.Raw(Model.BioHtml)</div>
+    <span>Joined @Model.Joined.ToShortDateString()</span>
+</div>

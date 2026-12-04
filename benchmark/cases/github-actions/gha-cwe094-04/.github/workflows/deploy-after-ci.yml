@@ -1,0 +1,15 @@
+name: deploy-after-ci
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Announce
+        run: |
+          BRANCH=${{ github.event.workflow_run.head_branch }}
+          echo "deploying $BRANCH"

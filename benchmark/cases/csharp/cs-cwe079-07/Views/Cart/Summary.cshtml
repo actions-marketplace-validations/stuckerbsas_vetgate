@@ -1,0 +1,7 @@
+@using Microsoft.Extensions.Localization
+@inject IStringLocalizer<SharedResource> T
+@model CartViewModel
+<p>@Html.Raw("<strong>Free shipping</strong>")</p>
+<p>@Html.Raw(T["CheckoutHint"])</p>
+<p>Total: @Html.Raw(Model.FormattedTotal)</p>
+<a href="@Url.Action("Index", "Home")">Back</a>

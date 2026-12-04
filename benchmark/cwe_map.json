@@ -1,0 +1,378 @@
+{
+ "source": "Assigned once by the vetgate maintainers from the MITRE CWE catalog (cwe.mitre.org): for each rule, the weakness it describes. No tool output was used to pick a CWE. The alias groups below are written from the maintainers' knowledge of the ids CodeQL and Semgrep tend to use for the same class; they were not generated or validated against tool output. Rules for code quality, performance, accessibility or design hygiene have no neutral CWE and are excluded from the benchmark.",
+ "rules": {
+  "ADMIN_ROUTE_NO_ROLE": {
+   "cwe": "CWE-862",
+   "category": "Admin route without role check"
+  },
+  "AUTH_BYPASS_PATTERN": {
+   "cwe": "CWE-287",
+   "category": "Authentication bypass shortcut"
+  },
+  "AUTH_NO_RATE_LIMIT": {
+   "cwe": "CWE-307",
+   "category": "Login without rate limiting"
+  },
+  "CERT_VALIDATION_DISABLED": {
+   "cwe": "CWE-295",
+   "category": "Certificate validation disabled"
+  },
+  "CLIENT_TRUSTED_PRICE": {
+   "cwe": "CWE-472",
+   "category": "Client-controlled price"
+  },
+  "CMD_INJ": {
+   "cwe": "CWE-78",
+   "category": "OS command injection"
+  },
+  "CODE_INJECTION": {
+   "cwe": "CWE-94",
+   "category": "Code injection"
+  },
+  "CONFIG_HARDCODED_SECRET": {
+   "cwe": "CWE-798",
+   "category": "Hardcoded credentials"
+  },
+  "CORS_PERMISSIVE": {
+   "cwe": "CWE-942",
+   "category": "Permissive CORS"
+  },
+  "COUPON_REUSE_RACE": {
+   "cwe": "CWE-362",
+   "category": "Coupon redemption race"
+  },
+  "CSRF_MISSING": {
+   "cwe": "CWE-352",
+   "category": "Cross-site request forgery"
+  },
+  "DB_EXCESSIVE_GRANT": {
+   "cwe": "CWE-732",
+   "category": "Excessive database grant"
+  },
+  "DB_PLAINTEXT_SENSITIVE_COLUMN": {
+   "cwe": "CWE-312",
+   "category": "Plaintext sensitive column"
+  },
+  "DB_RLS_MISSING": {
+   "cwe": "CWE-862",
+   "category": "Row-level security missing"
+  },
+  "DEV_EXCEPTION_PAGE_UNGUARDED": {
+   "cwe": "CWE-215",
+   "category": "Debug error page exposed"
+  },
+  "DOCKER_ADD_REMOTE_URL": {
+   "cwe": "CWE-494",
+   "category": "Remote download without integrity check"
+  },
+  "DOCKER_CURL_PIPE_SH": {
+   "cwe": "CWE-494",
+   "category": "Pipe-to-shell install"
+  },
+  "DOCKER_DB_PORT_EXPOSED": {
+   "cwe": "CWE-668",
+   "category": "Database port exposed"
+  },
+  "DOCKER_PRIVILEGED": {
+   "cwe": "CWE-250",
+   "category": "Privileged container"
+  },
+  "DOCKER_RUNS_AS_ROOT": {
+   "cwe": "CWE-250",
+   "category": "Container runs as root"
+  },
+  "ENDPOINT_NO_AUTH": {
+   "cwe": "CWE-306",
+   "category": "Missing authentication"
+  },
+  "ENV_FILE_NOT_GITIGNORED": {
+   "cwe": "CWE-540",
+   "category": "Env file not git-ignored"
+  },
+  "ENV_GITIGNORE_GAP": {
+   "cwe": "CWE-540",
+   "category": "Env file not git-ignored"
+  },
+  "EXCEPTION_DETAILS_IN_RESPONSE": {
+   "cwe": "CWE-209",
+   "category": "Error details in response"
+  },
+  "GHA_ACTION_UNPINNED": {
+   "cwe": "CWE-829",
+   "category": "Unpinned GitHub Action"
+  },
+  "GHA_PERMISSIONS_BROAD": {
+   "cwe": "CWE-250",
+   "category": "Broad workflow permissions"
+  },
+  "GHA_PR_TARGET_CHECKOUT": {
+   "cwe": "CWE-829",
+   "category": "Untrusted checkout in pull_request_target"
+  },
+  "GHA_SCRIPT_INJECTION": {
+   "cwe": "CWE-94",
+   "category": "Workflow script injection"
+  },
+  "HARDCODED_SECRET": {
+   "cwe": "CWE-798",
+   "category": "Hardcoded credentials"
+  },
+  "IDOR_UNSCOPED_LOOKUP": {
+   "cwe": "CWE-639",
+   "category": "Insecure direct object reference"
+  },
+  "INSECURE_COOKIE": {
+   "cwe": "CWE-614",
+   "category": "Insecure cookie flags"
+  },
+  "INSECURE_DESERIALIZATION": {
+   "cwe": "CWE-502",
+   "category": "Unsafe deserialization"
+  },
+  "INSECURE_RANDOM": {
+   "cwe": "CWE-330",
+   "category": "Insecure randomness"
+  },
+  "JWT_HTTPS_METADATA_DISABLED": {
+   "cwe": "CWE-319",
+   "category": "JWT metadata over cleartext"
+  },
+  "JWT_VALIDATION_DISABLED": {
+   "cwe": "CWE-347",
+   "category": "JWT validation disabled"
+  },
+  "LDAP_INJ": {
+   "cwe": "CWE-90",
+   "category": "LDAP injection"
+  },
+  "LLM_OUTPUT_TO_SINK": {
+   "cwe": "CWE-1426",
+   "category": "LLM output reaches a sink"
+  },
+  "LOG_SENSITIVE_DATA": {
+   "cwe": "CWE-532",
+   "category": "Sensitive data in logs"
+  },
+  "MASS_ASSIGNMENT_ROLE": {
+   "cwe": "CWE-915",
+   "category": "Mass assignment"
+  },
+  "NOSQL_INJ": {
+   "cwe": "CWE-943",
+   "category": "NoSQL injection"
+  },
+  "OPEN_REDIRECT": {
+   "cwe": "CWE-601",
+   "category": "Open redirect"
+  },
+  "PATH_TRAVERSAL": {
+   "cwe": "CWE-22",
+   "category": "Path traversal"
+  },
+  "PAYMENT_WEBHOOK_UNVERIFIED": {
+   "cwe": "CWE-345",
+   "category": "Unverified payment webhook"
+  },
+  "PROTOTYPE_POLLUTION": {
+   "cwe": "CWE-1321",
+   "category": "Prototype pollution"
+  },
+  "REDOS": {
+   "cwe": "CWE-1333",
+   "category": "Regex denial of service"
+  },
+  "REGEX_INJECTION": {
+   "cwe": "CWE-730",
+   "category": "Regex injection"
+  },
+  "SCRIPT_NO_SRI": {
+   "cwe": "CWE-353",
+   "category": "Missing subresource integrity"
+  },
+  "SECURITY_HEADER_DISABLED": {
+   "cwe": "CWE-693",
+   "category": "Security headers disabled"
+  },
+  "SECURITY_HEADER_MISSING": {
+   "cwe": "CWE-693",
+   "category": "Missing security headers"
+  },
+  "SQL_INJ": {
+   "cwe": "CWE-89",
+   "category": "SQL injection"
+  },
+  "SSRF": {
+   "cwe": "CWE-918",
+   "category": "Server-side request forgery"
+  },
+  "UNBOUNDED_EXPORT": {
+   "cwe": "CWE-770",
+   "category": "Unbounded data export"
+  },
+  "UNSAFE_FILE_UPLOAD": {
+   "cwe": "CWE-434",
+   "category": "Unrestricted file upload"
+  },
+  "WEAK_CRYPTO": {
+   "cwe": "CWE-327",
+   "category": "Weak cryptography"
+  },
+  "WEBSHELL_PATTERN": {
+   "cwe": "CWE-94",
+   "category": "Webshell / request-driven code execution"
+  },
+  "XPATH_INJ": {
+   "cwe": "CWE-643",
+   "category": "XPath injection"
+  },
+  "XSS_RAW_HTML": {
+   "cwe": "CWE-79",
+   "category": "Cross-site scripting"
+  },
+  "XXE": {
+   "cwe": "CWE-611",
+   "category": "XML external entity"
+  }
+ },
+ "excluded_rules": [
+  "ASYNC_NO_TRY_CATCH",
+  "ASYNC_PROMISE_EXECUTOR",
+  "ASYNC_VOID",
+  "BROAD_CATCH_SILENT_RETURN",
+  "CLICK_NO_KEYBOARD",
+  "COUNT_INSTEAD_OF_ANY",
+  "DB_COUPON_NO_UNIQUE",
+  "DB_FK_NO_INDEX",
+  "DB_LIST_IN_COLUMN",
+  "DB_NO_PRIMARY_KEY",
+  "DB_NULLABLE_KEY_COLUMN",
+  "DB_REPEATED_COLUMNS",
+  "DEBUG_CONSOLE_OUTPUT",
+  "DEEP_NESTING",
+  "DEPRECATED_BUFFER_CTOR",
+  "DISPOSABLE_NOT_DISPOSED",
+  "DOCKER_IMAGE_LATEST",
+  "EMPTY_CATCH_BLOCK",
+  "FIRE_AND_FORGET_TASK",
+  "GATE_BYPASS",
+  "GC_COLLECT",
+  "HIGH_COMPLEXITY",
+  "HTTPCLIENT_PER_CALL",
+  "IMG_NO_ALT",
+  "IMPORT_NOT_DECLARED",
+  "LOG_INTERPOLATION",
+  "MIGRATION_DESTRUCTIVE",
+  "NOT_IMPLEMENTED_STUB",
+  "OVERLONG_FILE",
+  "OVERLONG_METHOD",
+  "PAID_API_UNBOUNDED",
+  "PROCESS_EXIT_IN_HANDLER",
+  "PROMISE_WITHOUT_CATCH",
+  "SECURITY_BYPASS_TODO",
+  "SELF_RECURSION",
+  "STRING_CONCAT_IN_LOOP",
+  "SYNC_IO_IN_HANDLER",
+  "SYNC_OVER_ASYNC",
+  "TEST_STUB_LEAK",
+  "TEST_WEAKENED",
+  "THREAD_SLEEP_IN_ASYNC",
+  "THROW_EX_RESETS_STACK"
+ ],
+ "case_level_alternatives": {
+  "UNSAFE_FILE_UPLOAD": [
+   "CWE-22"
+  ],
+  "WEBSHELL_PATTERN": [
+   "CWE-78"
+  ]
+ },
+ "aliases": [
+  [
+   "CWE-614",
+   "CWE-1004"
+  ],
+  [
+   "CWE-78",
+   "CWE-77",
+   "CWE-88"
+  ],
+  [
+   "CWE-330",
+   "CWE-331",
+   "CWE-335",
+   "CWE-338"
+  ],
+  [
+   "CWE-327",
+   "CWE-326",
+   "CWE-328",
+   "CWE-916"
+  ],
+  [
+   "CWE-79",
+   "CWE-80"
+  ],
+  [
+   "CWE-89",
+   "CWE-564"
+  ],
+  [
+   "CWE-22",
+   "CWE-23",
+   "CWE-36",
+   "CWE-73"
+  ],
+  [
+   "CWE-798",
+   "CWE-259",
+   "CWE-321"
+  ],
+  [
+   "CWE-94",
+   "CWE-95",
+   "CWE-96"
+  ],
+  [
+   "CWE-295",
+   "CWE-297"
+  ],
+  [
+   "CWE-345",
+   "CWE-347"
+  ],
+  [
+   "CWE-250",
+   "CWE-269",
+   "CWE-732"
+  ],
+  [
+   "CWE-494",
+   "CWE-829"
+  ],
+  [
+   "CWE-209",
+   "CWE-215"
+  ],
+  [
+   "CWE-639",
+   "CWE-566"
+  ],
+  [
+   "CWE-307",
+   "CWE-799"
+  ],
+  [
+   "CWE-862",
+   "CWE-285"
+  ],
+  [
+   "CWE-306",
+   "CWE-287"
+  ],
+  [
+   "CWE-611",
+   "CWE-776"
+  ]
+ ],
+ "aliases_note": "Groups of CWE ids treated as the same weakness when a tool tags a parent, child or sibling id. Applied symmetrically within each group."
+}

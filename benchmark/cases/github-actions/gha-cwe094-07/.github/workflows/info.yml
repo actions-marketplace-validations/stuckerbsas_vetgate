@@ -1,0 +1,9 @@
+name: info
+on: push
+permissions:
+  contents: read
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "sha=${{ github.sha }} repo=${{ github.repository }} run=${{ github.run_id }}"

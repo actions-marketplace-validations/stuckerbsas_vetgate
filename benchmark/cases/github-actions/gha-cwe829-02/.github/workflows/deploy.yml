@@ -1,0 +1,12 @@
+name: deploy
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: acme-corp/deploy-action@main
+        with:
+          target: production

@@ -1,0 +1,9 @@
+{
+  "name": "shop-api",
+  "version": "1.0.0",
+  "dependencies": {
+    "express": "^4.19.0",
+    "express-rate-limit": "^7.1.0",
+    "bcrypt": "^5.1.1"
+  }
+}
