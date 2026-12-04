@@ -83,6 +83,27 @@ public sealed class RedirectFlowController : ControllerBase
         return Redirect(u);
     }
 
+    [HttpGet("wrapped")]
+    public IActionResult Wrapped([FromQuery] string u, [FromQuery] bool force)
+    {
+        if (force ? true : Url.IsLocalUrl(u)) return Redirect(u); // EXPECT: OPEN_REDIRECT
+        if (Equals(Url.IsLocalUrl(u), false)) return Redirect(u); // EXPECT: OPEN_REDIRECT
+        if (Log(Url.IsLocalUrl(u))) return Redirect(u); // EXPECT: OPEN_REDIRECT
+        return Redirect("/");
+    }
+    private static bool Log(bool b) => true;
+
+    [HttpGet("loop-reassign")]
+    public IActionResult LoopReassign([FromQuery] string u, [FromQuery] string[] next)
+    {
+        foreach (var n in next)
+        {
+            if (Url.IsLocalUrl(u)) Response.Redirect(u); // EXPECT: OPEN_REDIRECT
+            u = n;
+        }
+        return Ok();
+    }
+
     [HttpGet("checked")]
     public IActionResult Checked([FromQuery] string next)
     {

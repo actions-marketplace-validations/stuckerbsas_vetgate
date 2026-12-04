@@ -108,17 +108,24 @@ EXITS = {"return_statement", "throw_statement", "throw_expression", "break_state
 
 
 def _checks(cond, src: bytes, patterns) -> list:
-    """Smallest sub-expressions of cond that are a guard check (IsLocalUrl(u), allowed.Contains(u), ...)."""
-    out = []
+    """Innermost sub-expressions of cond that are a guard check: an invocation whose head (receiver.Method( without
+    the arguments) matches, or a matching member access (u.Host). A wrapper call around a check is not a check."""
+    found = []
     for n in iter_nodes(cond):
-        if n.type in {"invocation_expression", "member_access_expression"} and \
-                any(p.search(node_text(n, src)) for p in patterns):
-            if not any(o.start_byte <= n.start_byte and n.end_byte <= o.end_byte for o in out):
-                out = [o for o in out if not (n.start_byte <= o.start_byte and o.end_byte <= n.end_byte)] + [n]
-    return out
+        if n.type == "invocation_expression":
+            fn = n.child_by_field_name("function")
+            txt = (node_text(fn, src) + "(") if fn is not None else ""
+        elif n.type == "member_access_expression":
+            txt = node_text(n, src)
+        else:
+            continue
+        if any(p.search(txt) for p in patterns):
+            found.append(n)
+    return [n for n in found if not any(o is not n and n.start_byte <= o.start_byte and o.end_byte <= n.end_byte
+                                        for o in found)]
 
 
-def _implied(root, target, value: bool, src: bytes):
+def _implied(root, target, value: bool, src: bytes, call_root: bool = False):
     """Value target must have when root evaluates to `value` (None when root does not decide it). Walks top-down
     through parentheses, `!`, `&&` (only a true && fixes its operands), `||` (only a false || does), `== true/false`,
     `!= true/false` and `is [not] true/false`."""
@@ -130,8 +137,11 @@ def _implied(root, target, value: bool, src: bytes):
         return None
     path.reverse()
     node, val = root, value
+    wrapper = call_root and root.type == "invocation_expression"
     for child in path:
         t = node.type
+        if t not in {"invocation_expression", "argument_list", "argument"}:
+            wrapper = False
         if t == "parenthesized_expression":
             pass
         elif t == "prefix_unary_expression":
@@ -160,10 +170,9 @@ def _implied(root, target, value: bool, src: bytes):
                 return None
             truth = (m.group(2) == "true") != bool(m.group(1))  # `is true` / `is not false` keep the value
             val = val if truth else not val
-        elif t in {"if_statement", "while_statement", "conditional_expression", "expression_statement",
-                   "argument", "argument_list", "invocation_expression", "variable_declarator",
-                   "equals_value_clause"}:
-            pass  # containers between a statement / call and its condition expression
+        elif (t == "invocation_expression" and wrapper and node.id == root.id) or \
+                (t in {"argument_list", "argument"} and wrapper):
+            pass  # Ensure(...) / ThrowIf(...) root call: its argument is the asserted expression
         else:
             return None
         node = child
@@ -183,21 +192,24 @@ def _ids(n, src: bytes) -> set[str]:
 
 
 def _reassigned(body, names: set[str], after: int, before: int, src: bytes) -> set[str]:
-    """Names assigned (=, +=, ++, out) between two byte offsets."""
+    """Names assigned anywhere in the method besides their declaration (=, compound, ++/--, out/ref, tuple
+    deconstruction, inside loops and lambdas): execution order is not tracked, so any later write may run first."""
     hit = set()
     for n in iter_nodes(body):
-        if not after <= n.start_byte < before:
-            continue
         if n.type == "assignment_expression":
             left = n.child_by_field_name("left")
-            if left is not None and node_text(left, src) in names:
-                hit.add(node_text(left, src))
+            if left is not None:
+                hit |= _ids(left, src) & names if left.type != "member_access_expression" else (
+                    {node_text(left, src)} & names)
+        elif n.type in {"postfix_unary_expression", "prefix_unary_expression"} and \
+                re.search(r"\+\+|--", node_text(n, src)):
+            hit |= _ids(n, src) & names
         elif n.type == "argument" and re.match(r"\s*(?:out|ref)\b", node_text(n, src)):
             hit |= _ids(n, src) & names
     return hit
 
 
-ASSERT_RECEIVERS_SKIP = {"Debug", "Trace", "System.Diagnostics.Debug", "System.Diagnostics.Trace"}
+ASSERT_RECEIVERS_SKIP = {"Debug", "Trace", "Contract", "Assert"}
 
 
 def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
@@ -210,9 +222,9 @@ def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
     names: set[str] = set()
     body = scope.child_by_field_name("body") or scope
 
-    def take(root, value, since):
+    def take(root, value, since, call_root=False):
         for chk in _checks(root, src, patterns):
-            if _implied(root, chk, value, src) is True:
+            if _implied(root, chk, value, src, call_root) is True:
                 ids = _ids(chk, src)
                 names.update(ids - _reassigned(body, ids, since, sink.start_byte, src))
 
@@ -256,13 +268,13 @@ def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
             if inv is None:
                 continue
             recv, mname = invocation_name(inv, src)
-            if recv in ASSERT_RECEIVERS_SKIP:
+            if recv.replace("global::", "").split(".")[-1] in ASSERT_RECEIVERS_SKIP:
                 continue
             low = mname.lower()
             if low.startswith("throwif"):
-                take(inv, False, n.end_byte)   # ThrowIfNotLocal-style calls refute the check's failure
-            elif low.startswith(("ensure", "validate", "guard", "assert")):
-                take(inv, True, n.end_byte)
+                take(inv, False, n.end_byte, True)   # ThrowIf(!IsLocalUrl(u)): past it the check held
+            elif low.startswith(("ensure", "validate", "guard")):
+                take(inv, True, n.end_byte, True)
     return names
 
 
