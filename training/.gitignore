@@ -1,0 +1,3 @@
+# Training data and model weights never go into git: they hold code from other repositories.
+data/
+models/
