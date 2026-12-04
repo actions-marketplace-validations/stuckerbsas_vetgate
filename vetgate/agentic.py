@@ -237,8 +237,8 @@ PASS_THROUGH_RE = re.compile(
 # browser bundles: a permission helper there only hides UI, the server must enforce the check
 CLIENT_DIRS = {"assets", "frontend", "components", "ui"}
 SERVER_MARKER_RE = re.compile(rb"""['"]use server['"]|\bexport\s+(?:async\s+)?(?:function|const)\s+(?:loader|action|"""
-                              rb"""middleware|getServerSideProps|GET|POST|PUT|PATCH|DELETE)\b|\b(?:req|res|request|"""
-                              rb"""response)\s*[.:]|require\(\s*['"](?:express|fs|http)['"]|from\s+['"](?:express|fs|"""
+                              rb"""middleware|getServerSideProps|GET|POST|PUT|PATCH|DELETE)|(?<![A-Za-z0-9])_*(?:req|res|"""
+                              rb"""request|response)\s*[.:]|require\(\s*['"](?:express|fs|http)['"]|from\s+['"](?:express|fs|"""
                               rb"""next/server|node:\w+)['"]""")
 SERVER_DIRS = {"api", "server", "routes", "middleware", "middlewares", "pages", "app"}
 
