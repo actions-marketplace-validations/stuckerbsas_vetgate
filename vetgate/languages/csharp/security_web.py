@@ -104,37 +104,70 @@ def _leading(node, expr, ctx, guards, flow: bool = False):
     return taint.leading_taint(expr, lead)
 
 
-NEGATED_RE = re.compile(r"!(?!=)|==\s*false|\bis\s+false\b")
 EXITS = {"return_statement", "throw_statement", "throw_expression", "break_statement", "continue_statement"}
 
 
-def _check_polarity(cond, src: bytes, patterns) -> tuple[str | None, set[str]]:
-    """('pos' | 'neg', names) for the first guard check in cond: 'neg' when the check itself is negated
-    (`!IsLocalUrl(u)`, `IsLocalUrl(u) == false`), else 'pos'. (None, set()) when cond holds no check."""
+def _checks(cond, src: bytes, patterns) -> list:
+    """Smallest sub-expressions of cond that are a guard check (IsLocalUrl(u), allowed.Contains(u), ...)."""
+    out = []
     for n in iter_nodes(cond):
-        if n.type not in {"invocation_expression", "member_access_expression", "identifier"}:
-            continue
-        txt = node_text(n, src)
-        if not any(p.search(txt) for p in patterns):
-            continue
-        neg, a = False, n
-        while a is not None and a.id != cond.id and a.parent is not None:
-            par = a.parent
-            if par.type == "prefix_unary_expression" and node_text(par, src).lstrip().startswith("!"):
-                neg = not neg
-            elif par.type == "binary_expression":
-                op = par.child_by_field_name("operator")
-                other = par.child_by_field_name("right") if par.child_by_field_name("left") == a else par.child_by_field_name("left")
-                if op is not None and other is not None and node_text(other, src) in {"false", "true"}:
-                    if (node_text(op, src) == "==") == (node_text(other, src) == "false"):
-                        neg = not neg
-                elif op is not None and node_text(op, src) == "||":
-                    return None, set()  # `IsLocal(u) || x`: the check alone does not decide the branch
-            elif par.type == "is_pattern_expression" and "false" in node_text(par, src):
-                neg = not neg
-            a = par
-        return ("neg" if neg else "pos"), {node_text(i, src) for i in iter_nodes(n) if i.type == "identifier"}
-    return None, set()
+        if n.type in {"invocation_expression", "member_access_expression"} and \
+                any(p.search(node_text(n, src)) for p in patterns):
+            if not any(o.start_byte <= n.start_byte and n.end_byte <= o.end_byte for o in out):
+                out = [o for o in out if not (n.start_byte <= o.start_byte and o.end_byte <= n.end_byte)] + [n]
+    return out
+
+
+def _implied(root, target, value: bool, src: bytes):
+    """Value target must have when root evaluates to `value` (None when root does not decide it). Walks top-down
+    through parentheses, `!`, `&&` (only a true && fixes its operands), `||` (only a false || does), `== true/false`,
+    `!= true/false` and `is [not] true/false`."""
+    path, a = [], target
+    while a is not None and a.id != root.id:
+        path.append(a)
+        a = a.parent
+    if a is None:
+        return None
+    path.reverse()
+    node, val = root, value
+    for child in path:
+        t = node.type
+        if t == "parenthesized_expression":
+            pass
+        elif t == "prefix_unary_expression":
+            if not node_text(node, src).lstrip().startswith("!"):
+                return None
+            val = not val
+        elif t == "binary_expression":
+            op = node_text(node.child_by_field_name("operator"), src) if node.child_by_field_name("operator") else ""
+            left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+            other = right if left is not None and left.id == child.id else left
+            otext = node_text(other, src).strip() if other is not None else ""
+            if op == "&&":
+                if not val:
+                    return None
+            elif op == "||":
+                if val:
+                    return None
+            elif op in {"==", "!="} and otext in {"true", "false"}:
+                val = (val == (otext == "true")) if op == "==" else (val != (otext == "true"))
+            else:
+                return None
+        elif t == "is_pattern_expression":
+            pat = re.sub(r"\s+", " ", node_text(node, src)[child.end_byte - node.start_byte:]).strip()
+            m = re.fullmatch(r"is (not )?(true|false)", pat)
+            if not m:
+                return None
+            truth = (m.group(2) == "true") != bool(m.group(1))  # `is true` / `is not false` keep the value
+            val = val if truth else not val
+        elif t in {"if_statement", "while_statement", "conditional_expression", "expression_statement",
+                   "argument", "argument_list", "invocation_expression", "variable_declarator",
+                   "equals_value_clause"}:
+            pass  # containers between a statement / call and its condition expression
+        else:
+            return None
+        node = child
+    return val
 
 
 def _exits(branch) -> bool:
@@ -145,25 +178,56 @@ def _inside(node, container) -> bool:
     return container is not None and container.start_byte <= node.start_byte and node.end_byte <= container.end_byte
 
 
+def _ids(n, src: bytes) -> set[str]:
+    return {node_text(i, src) for i in iter_nodes(n) if i.type == "identifier"}
+
+
+def _reassigned(body, names: set[str], after: int, before: int, src: bytes) -> set[str]:
+    """Names assigned (=, +=, ++, out) between two byte offsets."""
+    hit = set()
+    for n in iter_nodes(body):
+        if not after <= n.start_byte < before:
+            continue
+        if n.type == "assignment_expression":
+            left = n.child_by_field_name("left")
+            if left is not None and node_text(left, src) in names:
+                hit.add(node_text(left, src))
+        elif n.type == "argument" and re.match(r"\s*(?:out|ref)\b", node_text(n, src)):
+            hit |= _ids(n, src) & names
+    return hit
+
+
+ASSERT_RECEIVERS_SKIP = {"Debug", "Trace", "System.Diagnostics.Debug", "System.Diagnostics.Trace"}
+
+
 def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
-    """Names a guard protects at this sink: the sink sits in the branch taken when the check passes (if/ternary/
-    while), or an earlier negated check exits (`if (!IsLocalUrl(u)) return ...;`, also through a stored bool
-    `var ok = IsLocalUrl(u); if (!ok) return;`), or an earlier assert-style call (EnsureLocal(u), ThrowIf...).
-    A check around a different use of the same variable, or a sink in the failing branch, is not covered."""
+    """Names a guard protects at this sink: the sink sits in the branch where the check is implied true
+    (if/ternary/while, with !, &&, ||, == false and `is not` handled), or an earlier if exits whenever the check
+    fails (also through a stored bool `var ok = IsLocalUrl(u); if (!ok) return;`), or an earlier throwing guard
+    call (Ensure*/Validate*/Guard* asserting it, ThrowIf* refuting it; Debug/Trace.Assert do not count).
+    Names reassigned between the guard and the sink lose the protection."""
     src = taint.src
     names: set[str] = set()
+    body = scope.child_by_field_name("body") or scope
+
+    def take(root, value, since):
+        for chk in _checks(root, src, patterns):
+            if _implied(root, chk, value, src) is True:
+                ids = _ids(chk, src)
+                names.update(ids - _reassigned(body, ids, since, sink.start_byte, src))
+
     a = sink.parent
     while a is not None and a.id != scope.id:
         if a.type in {"if_statement", "conditional_expression", "while_statement"}:
             cond = a.child_by_field_name("condition")
-            pol, ids = _check_polarity(cond, src, patterns) if cond is not None else (None, set())
             yes = a.child_by_field_name("consequence") or a.child_by_field_name("body")
             no = a.child_by_field_name("alternative")
-            if (pol == "pos" and _inside(sink, yes)) or (pol == "neg" and _inside(sink, no)):
-                names |= ids
+            if cond is not None and _inside(sink, yes):
+                take(cond, True, cond.end_byte)
+            elif cond is not None and _inside(sink, no):
+                take(cond, False, cond.end_byte)
         a = a.parent
-    body = scope.child_by_field_name("body") or scope
-    stored: dict[str, set[str]] = {}  # bool local -> names its initializer checks (positive polarity)
+    stored: dict[str, tuple[set[str], int]] = {}  # bool local -> (names its initializer asserts, decl end)
     for n in iter_nodes(body):
         if n.end_byte > sink.start_byte:
             continue
@@ -171,28 +235,34 @@ def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
             nm = n.child_by_field_name("name") or next((c for c in n.children if c.type == "identifier"), None)
             vals = [c for c in n.children if c.is_named and (nm is None or c.id != nm.id)]
             if nm is not None and vals:
-                pol, ids = _check_polarity(vals[-1], src, patterns)
-                if pol == "pos":
-                    stored[node_text(nm, src)] = ids
+                ids = set()
+                for chk in _checks(vals[-1], src, patterns):
+                    if _implied(vals[-1], chk, True, src) is True:
+                        ids |= _ids(chk, src)
+                if ids:
+                    stored[node_text(nm, src)] = (ids, n.end_byte)
         elif n.type == "if_statement":
             cond = n.child_by_field_name("condition")
-            if cond is None or not _exits(n.child_by_field_name("consequence")):
+            if cond is None or not _exits(n.child_by_field_name("consequence")) or _inside(sink, n):
                 continue
-            pol, ids = _check_polarity(cond, src, patterns)
-            if pol == "neg":
-                names |= ids
-            else:
-                ctext = re.sub(r"\s+", "", node_text(cond, src)).strip("()")
-                for var, vids in stored.items():
-                    if ctext in {f"!{var}", f"{var}==false", f"{var}isfalse"}:
+            take(cond, False, n.end_byte)  # past the if, the condition was false
+            for var, (vids, decl_end) in stored.items():
+                for ref in (i for i in iter_nodes(cond) if i.type == "identifier" and node_text(i, src) == var):
+                    if _implied(cond, ref, False, src) is True and not _reassigned(body, vids | {var}, decl_end,
+                                                                                   sink.start_byte, src):
                         names |= vids
         elif n.type == "expression_statement":
             inv = next((c for c in n.children if c.type == "invocation_expression"), None)
-            if inv is not None:
-                _, mname = invocation_name(inv, src)
-                if mname.lower().startswith(("validate", "ensure", "assert", "throwif", "guard")):
-                    pol, ids = _check_polarity(inv, src, patterns)
-                    names |= ids
+            if inv is None:
+                continue
+            recv, mname = invocation_name(inv, src)
+            if recv in ASSERT_RECEIVERS_SKIP:
+                continue
+            low = mname.lower()
+            if low.startswith("throwif"):
+                take(inv, False, n.end_byte)   # ThrowIfNotLocal-style calls refute the check's failure
+            elif low.startswith(("ensure", "validate", "guard", "assert")):
+                take(inv, True, n.end_byte)
     return names
 
 

@@ -46,6 +46,43 @@ public sealed class RedirectFlowController : ControllerBase
     }
     private static readonly string[] InvalidTargets = { "//evil" };
 
+    [HttpGet("or-cond")]
+    public IActionResult OrCond([FromQuery] string u, [FromQuery] bool force)
+    {
+        if (Url.IsLocalUrl(u) || force) return Redirect(u); // EXPECT: OPEN_REDIRECT
+        return Redirect("/");
+    }
+
+    [HttpGet("and-exit")]
+    public IActionResult AndExit([FromQuery] string u, [FromQuery] bool strict)
+    {
+        if (!Url.IsLocalUrl(u) && strict) return BadRequest();
+        return Redirect(u); // EXPECT: OPEN_REDIRECT
+    }
+
+    [HttpGet("debug-assert")]
+    public IActionResult DebugAssert([FromQuery] string u)
+    {
+        System.Diagnostics.Debug.Assert(Url.IsLocalUrl(u));
+        return Redirect(u); // EXPECT: OPEN_REDIRECT
+    }
+
+    [HttpGet("stale-bool")]
+    public IActionResult StaleBool([FromQuery] string u, [FromQuery] string v)
+    {
+        var ok = Url.IsLocalUrl(u);
+        if (!ok) return BadRequest();
+        u = v;
+        return Redirect(u); // EXPECT: OPEN_REDIRECT
+    }
+
+    [HttpGet("eq-false")]
+    public IActionResult EqFalse([FromQuery] string u)
+    {
+        if (Url.IsLocalUrl(u) == false) return BadRequest();
+        return Redirect(u);
+    }
+
     [HttpGet("checked")]
     public IActionResult Checked([FromQuery] string next)
     {
