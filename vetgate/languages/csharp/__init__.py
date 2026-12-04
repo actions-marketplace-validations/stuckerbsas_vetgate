@@ -44,7 +44,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings = [f for f in findings if not (f["rule"] == "LOOP_INVARIANT_WORK" and f["line"] in concat_lines)]
     from . import cost, parity
     if "security" in focuses:
-        from . import hardening, payments
+        from . import archive, hardening, payments
+        findings.extend(archive.analyze(root, source, code))
         findings.extend(hardening.analyze(root, source, code, path))
         findings.extend(cost.analyze_cost(root, source, code))
         findings.extend(parity.analyze_security(root, source, code))
