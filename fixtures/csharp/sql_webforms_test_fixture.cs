@@ -18,6 +18,7 @@ public class SearchPage : System.Web.UI.Page
     public void Legacy(System.Data.Entity.DbContext context)
     {
         context.Database.ExecuteSqlCommand("DELETE FROM item WHERE name = '" + searchBox.Text + "'"); // EXPECT: SQL_INJ
-        context.Database.SqlQuery<string>($"SELECT name FROM item WHERE id = {searchBox.Text}");
+        context.Database.SqlQuery<string>($"SELECT name FROM item WHERE id = {searchBox.Text}"); // EXPECT: SQL_INJ
+        context.Database.ExecuteSqlCommand($"DELETE FROM item WHERE name = '{searchBox.Text}'"); // EXPECT: SQL_INJ
     }
 }

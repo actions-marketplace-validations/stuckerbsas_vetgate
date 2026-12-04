@@ -74,8 +74,6 @@ DAPPER_DYNAMIC_CALL_RE = re.compile(
 )
 RAW_SQL_METHODS = {"FromSqlRaw", "ExecuteSqlRaw", "ExecuteSqlRawAsync", "SqlQueryRaw", "FromSql",
                    "ExecuteSqlCommand", "ExecuteSqlCommandAsync", "SqlQuery", "CreateSQLQuery", "CreateSqlQuery"}
-# take a FormattableString overload (EF Core 7+): $"..." holes become parameters
-FORMATTABLE_SQL_METHODS = {"FromSql", "SqlQuery", "ExecuteSql", "ExecuteSqlAsync"}
 DAPPER_SQL_METHODS = set(DAPPER_METHODS) | {"ExecuteScalar", "ExecuteScalarAsync", "ExecuteReader",
                                             "ExecuteReaderAsync", "QueryMultiple", "QueryMultipleAsync"}
 # ADO.NET command / adapter constructors take the SQL text first: new MySqlDataAdapter(sql, conn).
@@ -689,7 +687,10 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
         if detail.get("_parts") is not None and _all_parts_safe(detail.pop("_parts")):
             return
         detail.pop("_parts", None)
-        hits.setdefault(line, detail)
+        if line in hits and hits[line].get("_need_origin") and not detail.get("_need_origin"):
+            hits[line] = detail  # an unconditional hit wins over a request-origin-only one on the same line
+        else:
+            hits.setdefault(line, detail)
 
     for m in re.finditer(
         r'(?:FromSqlRaw|FromSqlRawInterpolated|ExecuteSqlRaw|ExecuteSqlRawAsync|SqlCommand)\s*\(\s*\$"([^"]+)"',
@@ -701,6 +702,8 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
 
     if root is not None and src is not None:
         consts = collect_const_names(root, src)
+        # EF Core's Database.SqlQuery($"...") takes a FormattableString; EF6 (System.Data.Entity) splices it raw
+        ef_core = b"Microsoft.EntityFrameworkCore" in src and b"System.Data.Entity" not in src
         tracer = None
         for n in iter_nodes(root):
             expr, anchor = None, None
@@ -711,7 +714,8 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                     expr = args[0] if args else None
                     # FromSql($"...") binds the interpolation holes as parameters (FormattableString overload);
                     # decided per call, not by searching the file for "FormattableString"
-                    if name in FORMATTABLE_SQL_METHODS and expr is not None and expr.type == "interpolated_string_expression":
+                    if expr is not None and expr.type == "interpolated_string_expression" and (
+                            name in {"FromSql", "ExecuteSql", "ExecuteSqlAsync"} or (name == "SqlQuery" and ef_core)):
                         expr = None
                     fn = n.child_by_field_name("function")
                     anchor = (fn.child_by_field_name("name") if fn is not None and fn.type == "member_access_expression" else None) or n
@@ -725,8 +729,16 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                 if ADO_SQL_CTOR_RE.fullmatch(tname) or (include_dapper and tname == "CommandDefinition"):
                     args = call_arguments(n)
                     expr, anchor = (args[0] if args else None), n
-            if expr is None or expr.type == "interpolated_string_expression":
-                continue  # interpolation is handled above (with the safe SET exemption)
+            if expr is None:
+                continue
+            if expr.type == "interpolated_string_expression":
+                # $"..." into a raw-string API (EF6 SqlQuery / ExecuteSqlCommand, NHibernate, Dapper, ADO ctors):
+                # the holes are spliced into the text. The regex pass above already covers FromSqlRaw & co.
+                body = node_text(expr, src).lstrip("$@").strip('"')
+                if SQL_KEYWORD_RE.search(body) and not _is_safe_guid_set_sql(body) and _interp_names(body):
+                    add(line_of(anchor), _sql_detail(_interp_names(body),
+                                                     "unparameterized string interpolation ($\"...\") in raw SQL"))
+                continue
             if expr.type == "binary_expression" and is_string_building(expr, consts, src):
                 parts = [x for x in dynamic_parts(expr, consts, src) if not re.search(r"Sql$", x.strip())]
                 if parts:
