@@ -13,7 +13,9 @@ SQL_KEYWORD_RE = re.compile(r"(?i)\b(?:select\s|insert\s+into|update\s+\w+\s+set
                             r"group\s+by|limit\s|values\s*\(|create\s+table|drop\s+table|alter\s+table|exec\s)")
 SQL_METHODS = {"query", "execute", "raw", "$queryRawUnsafe", "$executeRawUnsafe", "unsafe", "exec", "run", "all",
                "get", "prepare", "whereRaw", "orderByRaw", "havingRaw", "joinRaw", "selectRaw", "fromRaw",
-               "queryRaw", "sql"}
+               "queryRaw", "sql",
+               # pg-promise
+               "any", "many", "manyOrNone", "multi", "multiResult", "none", "one", "oneOrNone", "result"}
 PLACEHOLDER_PART_RE = re.compile(r"=>\s*['\"`](?:\?\??|\$\d*|:\w+)['\"`]|placeholders?|bindings")
 MONGO_LIB_RE = re.compile(r"(?:require\(|from\s+)['\"](?:mongoose|mongodb|monk|mongojs|marsdb|@typegoose/typegoose)['\"]|\.collection\(|Collection\b")
 MONGO_METHODS = {"find", "findOne", "findOneAndUpdate", "findOneAndDelete", "findOneAndReplace", "updateOne",
@@ -104,14 +106,17 @@ def _local_value(ctx: Ctx, ident) -> object | None:
     if ident is None or ident.type != "identifier":
         return None
     name = node_text(ident, ctx.src)
-    fn = enclosing(ident, FUNCTION_LIKE) or ctx.root
-    best = None
-    for d in iter_nodes(fn, FUNCTION_LIKE):
-        if d.type == "variable_declarator" and d.start_byte < ident.start_byte:
-            n = d.child_by_field_name("name")
-            if n is not None and n.type == "identifier" and node_text(n, ctx.src) == name:
-                best = d.child_by_field_name("value")
-    return best
+    fn = enclosing(ident, FUNCTION_LIKE)
+    while True:  # this function first, then the enclosing ones (db.task(t => t.one(query)))
+        best = None
+        for d in iter_nodes(fn or ctx.root, FUNCTION_LIKE):
+            if d.type == "variable_declarator" and d.start_byte < ident.start_byte:
+                n = d.child_by_field_name("name")
+                if n is not None and n.type == "identifier" and node_text(n, ctx.src) == name:
+                    best = d.child_by_field_name("value")
+        if best is not None or fn is None:
+            return best
+        fn = enclosing(fn, FUNCTION_LIKE)
 
 
 # ------------------------------------------------------------------ rules on call/new expressions
@@ -191,6 +196,9 @@ def rule_sql(node, ctx: Ctx, out):
         return
     expr = unwrap(args[0])
     via = ""
+    if expr is not None and expr.type == "object":  # query({ sql: ..., values }) / db.one({ text: ... })
+        props = object_props(expr, ctx.src)
+        expr = unwrap(props.get("sql") or props.get("text"))
     if expr is not None and expr.type == "identifier":
         val = _local_value(ctx, expr)
         if val is not None:
@@ -280,10 +288,11 @@ def _raw_request_value(ctx: Ctx, v, taint, aliases, call) -> str | None:
     if not (origin and (ctx.taint.source_of(v, aliases) or (v.type == "identifier" and "HTTP request data" in origin))):
         return None
     vtxt = re.sub(r"\s+", "", node_text(v, ctx.src)).replace("?.", ".")
+    check = re.compile(rf"typeof\(?{re.escape(vtxt)}(?![\w$.\[])")
     scope = enclosing(call, FUNCTION_LIKE)
-    while scope is not None:
-        body = re.sub(r"\s+", "", node_text(scope, ctx.src)).replace("?.", ".")
-        if f"typeof{vtxt}" in body or f"typeof({vtxt})" in body:
+    while scope is not None:  # a typeof check on the same expression before the call
+        before = ctx.src[scope.start_byte:call.start_byte].decode("utf-8", errors="ignore")
+        if check.search(re.sub(r"\s+", "", before).replace("?.", ".")):
             return None
         scope = enclosing(scope, FUNCTION_LIKE)
     return origin

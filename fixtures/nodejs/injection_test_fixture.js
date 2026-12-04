@@ -104,3 +104,14 @@ app.post("/search", async (req, res) => {
   const sig = require("crypto").createHmac("sha256", "k").update(req.body); // SAFE: hmac, not a query
   res.json({ docs, byName, byTag, removed, ok, ok2, counted, checked, sig });
 });
+
+app.get("/products", async (req, res) => {
+  const q = "SELECT item FROM product WHERE category = '" + req.params.category + "'";
+  const all = await db.any(q); // EXPECT: SQL_INJ
+  const one = await db.task((t) => t.one(q)); // EXPECT: SQL_INJ
+  const viaObj = await db.query({ sql: "SELECT * FROM books WHERE author = " + req.query.author }); // EXPECT: SQL_INJ
+  const bound = await db.query({ sql: "SELECT * FROM books WHERE author = ?", values: [req.query.author] }); // SAFE: bound
+  const safe = await db.one("SELECT * FROM product WHERE id = $1", [req.params.id]); // SAFE: placeholder
+  const picked = [1, 2].some((x) => x > 1); // SAFE: not SQL
+  res.json({ all, one, viaObj, bound, safe, picked });
+});
