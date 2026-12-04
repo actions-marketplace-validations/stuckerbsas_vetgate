@@ -595,6 +595,18 @@ NON_HTML_HEADER_RE = re.compile(r"(?i)(?:setHeader|header|set|writeHead)\([^)]*c
                                 r"application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml))")
 
 
+def _sets_non_html_type(call, ctx: Ctx) -> bool:
+    """res.setHeader / header / set / writeHead with a Content-Type that is not text/html (a computed value counts:
+    we cannot tell, and a response that picks its own type is not the plain `res.send(string)` case)."""
+    recv, name = callee(call, ctx.src)
+    if name not in {"setHeader", "header", "set", "writeHead", "append", "type", "contentType"}:
+        return False
+    text = node_text(call, ctx.src)
+    if name in {"type", "contentType"}:
+        return NON_HTML_TYPE_RE.search("." + text) is not None
+    return re.search(r"(?i)content-type", text) is not None and not re.search(r"(?i)text/html|xhtml", text)
+
+
 def _non_html_header_before(send, ctx: Ctx) -> bool:
     """A non-HTML Content-Type is set before `send` in a block that also contains `send` (not in a sibling branch)."""
     fn = enclosing(send, FUNCTION_LIKE)
@@ -603,7 +615,7 @@ def _non_html_header_before(send, ctx: Ctx) -> bool:
     chain_end = sobj.end_byte if sobj is not None else send.start_byte  # res.set(...).send(x): the header call is in the chain
     while fn is not None:
         for c in iter_nodes(fn, FUNCTION_LIKE):
-            if c.type != "call_expression" or not NON_HTML_HEADER_RE.search(node_text(c, ctx.src)):
+            if c.type != "call_expression" or not _sets_non_html_type(c, ctx):
                 continue
             if not (c.end_byte <= send.start_byte or (c.start_byte >= send.start_byte and c.end_byte <= chain_end)):
                 continue

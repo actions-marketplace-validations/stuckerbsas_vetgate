@@ -56,6 +56,9 @@ STRING_BUILDERS = {"join", "resolve", "format", "concat", "String", "toString", 
 # parse(x) keeps the taint of x for these libraries: JSON.parse(req.body.s), require("query-string").parse(req.url)
 PARSE_RECV_RE = re.compile(r"(?:^|[.(/\"'`-])(?:url|querystring|querystringify|qs|JSON|query-string|queryString|yaml|YAML)[\"'`)]*$")
 # callbacks whose first parameter receives the (tainted) receiver value or its elements
+# calls whose errors do not quote their arguments
+NO_THROW_ON_INPUT = {"assign", "pick", "omit", "join", "val", "text", "attr", "setItem", "getItem", "push", "concat",
+                     "keys", "values", "entries", "log", "info", "warn", "error", "debug"}
 CALLBACK_METHODS = {"then", "forEach", "map", "filter", "some", "every", "find", "findIndex", "flatMap"}
 UPLOAD_ORIGIN_RE = re.compile(r"'(?:req|request|ctx(?:\??\.request)?)\??\.files?\b")  # origin text of an uploaded-file object
 NON_PROPAGATING = {"length", "size"}
@@ -539,7 +542,8 @@ class TaintAnalyzer:
             if c.type != "call_expression":
                 continue
             recv, name = callee(c, self.src)
-            if recv.split(".")[0] in {"console", "logger", "log", "res", "response", "reply"} or \
+            if recv.split(".")[0] in {"console", "logger", "log", "res", "response", "reply", "localStorage",
+                                      "sessionStorage"} or name in NO_THROW_ON_INPUT or \
                     name in SANITIZERS or SANITIZER_NAME_RE.match(name or ""):
                 continue
             for a in call_args(c):
