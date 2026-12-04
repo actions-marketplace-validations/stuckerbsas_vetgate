@@ -329,6 +329,56 @@ def rule_sql(node, ctx: Ctx, out):
                           "values as parameters, or use the driver's tagged template (sql`...`, Prisma $queryRaw`...`).")))
 
 
+AWS_QUERY_KEYS = {"QueryString", "Statement", "Expression", "sql", "Sql"}
+
+
+def _built_with(expr, ctx: Ctx):
+    """Taint origin when `expr` is a template / concatenation that embeds request data (not a bare passthrough)."""
+    expr = unwrap(expr)
+    if expr is None or expr.type not in {"template_string", "binary_expression"}:
+        return None
+    return ctx.taint.taint_at(expr, expr)
+
+
+def rule_sql_clients(node, ctx: Ctx, out):
+    """GraphQL queries and AWS query-language strings (Athena, PartiQL, S3 Select, RDS Data API) built from request data."""
+    if node.type == "call_expression" and "graphql" in ctx.code.lower():
+        recv, name = callee(node, ctx.src)
+        args = call_args(node)
+        if not args:
+            return
+        is_gql = name in {"graphql", "graphqlSync"} or (
+            name == "request" and "graphql" in node_text(args[0], ctx.src).lower())
+        if not is_gql:
+            return
+        for a in args:
+            a = unwrap(a)
+            origin = None
+            if a is not None and a.type == "object":
+                q = object_props(a, ctx.src).get("query") or object_props(a, ctx.src).get("source")
+                origin = _built_with(q, ctx)
+            else:
+                origin = _built_with(a, ctx)
+            if origin:
+                out.append(_f("SQL_INJ", node, "medium", source=origin,
+                              guard="GraphQL query text built by interpolation instead of query variables",
+                              sink=f"GraphQL execution ({name})",
+                              reason=("A quote or brace in the value changes the query (extra fields, other objects). Pass "
+                                      "values as GraphQL variables.")))
+                return
+    elif node.type == "pair" and ("aws-sdk" in ctx.code):
+        k = node.child_by_field_name("key")
+        v = node.child_by_field_name("value")
+        if k is None or v is None or node_text(k, ctx.src).strip("'\"`") not in AWS_QUERY_KEYS:
+            return
+        origin = _built_with(v, ctx)
+        if origin:
+            out.append(_f("SQL_INJ", node, "medium", source=origin,
+                          guard="query text (Athena / PartiQL / S3 Select / RDS Data API) built by interpolation",
+                          sink=f"AWS query API ({node_text(k, ctx.src).strip(chr(39) + chr(34))})",
+                          reason="Quotes in the value change the query: use parameters / ExecutionParameters instead of string building."))
+
+
 def rule_nosql(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -1362,6 +1412,7 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "cmd": bool(ctx.cp_ns or ctx.cp_fns),
         "cmd2": bool(ctx.cp_promised_fns or ctx.cp_promised_ns or ctx.xlib_ns or ctx.xlib_fns or "require(" in code),
         "sql": bool(SQL_KEYWORD_RE.search(code)),
+        "sqlc": "graphql" in code.lower() or "aws-sdk" in code,
         "mongo": any(f".{m}(" in code for m in MONGO_METHODS),
         "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns) or "sendFile" in code or "download(" in code
               or "require(" in code or ".pdf(" in code or ".screenshot(" in code,
@@ -1383,6 +1434,8 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             rule_code_injection(n, ctx, out)
             if has["sql"]:
                 rule_sql(n, ctx, out)
+            if has["sqlc"]:
+                rule_sql_clients(n, ctx, out)
             if has["mongo"]:
                 rule_nosql(n, ctx, out)
             if has["fs"]:
@@ -1417,6 +1470,8 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             rule_secrets(n, ctx, out)
         elif t == "pair":
             rule_props(n, ctx, out)
+            if has["sqlc"]:
+                rule_sql_clients(n, ctx, out)
             if has["html"] or "dangerouslySetInnerHTML" in code:
                 rule_xss_extra(n, ctx, out)
     return out
