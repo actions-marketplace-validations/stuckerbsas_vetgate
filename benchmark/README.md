@@ -3,8 +3,8 @@
 A public, tool-neutral set of small security test cases. Anyone can run vetgate on it, or run
 CodeQL, Semgrep or any tool that writes SARIF, and compare the results on the same cases.
 
-- 857 cases: 484 vulnerable, 373 safe (minimal pairs: most vulnerable cases have a safe twin).
-- 57 weakness categories, 48 CWE ids, six language groups: C#, JavaScript/TypeScript, PHP, SQL, GitHub Actions, config (Docker, compose, env files).
+- 842 cases: 476 vulnerable, 366 safe (minimal pairs: most vulnerable cases have a safe twin).
+- 56 weakness categories, 48 CWE ids, six language groups: C#, JavaScript/TypeScript, PHP, SQL, GitHub Actions, config (Docker, compose, env files).
 - Ground truth is a CWE id and a label per case. It does not depend on vetgate rule ids.
 - Pure Python standard library scorer. No network. Deterministic output.
 
@@ -43,11 +43,14 @@ Case ids look like `cs-cwe089-01` (language, CWE, sequence). The id does not rev
 | `note` | the writer's one-line description of the case |
 | `vetgate_rule` | **a hint only, not part of the neutral ground truth.** The vetgate rule the case was written for. The scorer never uses it. |
 
-CWE assignments are in `cwe_map.json`. They were chosen once by the vetgate maintainers from the MITRE CWE catalog (the weakness each rule describes),
-cross-checked against the CWE tags CodeQL and Semgrep use for the same weakness class. No tool output was used to pick them.
+CWE assignments are in `cwe_map.json`. They were chosen once by the vetgate maintainers from the MITRE CWE catalog (the weakness each rule describes).
+No tool output was used to pick them, and they were not validated against the tags CodeQL or Semgrep actually emit.
 Weaknesses with no sensible CWE (code quality, performance, accessibility, design hygiene) are not in the benchmark.
 A few alias groups (for example `CWE-614` and `CWE-1004`, `CWE-78` and `CWE-77`) are treated as the same weakness, so a tool is not penalised for tagging a parent or sibling id.
+The groups were written from the maintainers' knowledge of the ids other tools tend to use, not from tool output. They are the place to challenge if a tool's tags are not credited.
 `UNSAFE_FILE_UPLOAD` cases also accept CWE-22 and `WEBSHELL_PATTERN` cases also accept CWE-78 (`cwe_alt`): the documented vetgate overlap, where the same line is reported under the more specific rule.
+`cwe_alt` is symmetric: it counts for a detection of a vulnerable case and for a false alarm on a safe case.
+The CWE-730 (regex injection) and CWE-1333 (ReDoS) pair is deliberately not an alias group: they are different weaknesses. (A first run showed an alias there crediting a ReDoS finding on a regex-injection safe case; it was removed.)
 
 ## Run vetgate
 
@@ -94,7 +97,7 @@ If you want per-case isolation for a tool that uses project-wide context, scan e
 - For rules without CWE metadata, give a map: `--rule-map my_rules.txt`, lines `tool_rule=CWE-89` (comma separated for several, `#` comments).
   The scorer prints the rules that fired without any CWE (they cannot match any case).
 - **Vulnerable case: detected** when the tool reports the case's CWE (or a mapped rule, an alias, a `cwe_alt`) anywhere in the case folder at or above `--min-level`.
-- **Safe case: false alarm** when the tool reports the case's CWE (or an alias) anywhere in the case folder at or above `--min-level`. Findings with other CWEs in a safe case are ignored.
+- **Safe case: false alarm** when the tool reports the case's CWE (or an alias, or a `cwe_alt`) anywhere in the case folder at or above `--min-level`. Findings with other CWEs in a safe case are ignored.
 - `--min-level note|warning|error` (aliases `low|medium|high`), default `warning`. The level is the result's SARIF `level`, else the rule's default level, else `warning`.
   vetgate maps low to `note`, medium to `warning`, high to `error`. The report also gives the numbers at any level (`note` and above).
 - Results marked suppressed are ignored. `--language csharp` scores one language only.
@@ -108,17 +111,18 @@ Full tables: [`results/vetgate-0.11.1.md`](results/vetgate-0.11.1.md) and `.json
 
 | Language | Vulnerable | Detection, medium and above | Detection, any level | Safe | False alarms, medium and above | False alarms, any level |
 |---|---|---|---|---|---|---|
-| C# | 148 | 72% | 95% | 114 | 1% | 3% |
-| JavaScript/TypeScript | 145 | 70% | 90% | 111 | 4% | 4% |
-| PHP | 137 | 77% | 93% | 103 | 1% | 3% |
+| C# | 148 | 72% | 95% | 113 | 1% | 3% |
+| JavaScript/TypeScript | 141 | 70% | 89% | 108 | 4% | 5% |
+| PHP | 133 | 76% | 93% | 100 | 1% | 3% |
 | SQL | 12 | 83% | 100% | 9 | 0% | 0% |
 | GitHub Actions | 16 | 62% | 100% | 12 | 0% | 0% |
 | Config | 26 | 65% | 96% | 24 | 0% | 4% |
-| **Total** | 484 | **72%** | **93%** | 373 | **2%** | **3%** |
+| **Total** | 476 | **72%** (342/476) | **93%** | 366 | **2%** (6/366) | **3%** |
 
 Why two columns: vetgate keeps its heuristic and business-logic rules (IDOR, admin route without role, unbounded export, missing authentication and others) at `low`, which never blocks a commit.
 A low finding is reported but is not a gate decision. The first column is what the gate acts on, the second is what vetgate reports at all.
 These rates are not comparable to other tools unless you use the same `--min-level` for them.
+Ten of the 342 medium-and-above detections are credited to a documented overlap (a file-upload case reported as path traversal, a webshell case reported as code injection), not to the rule the case was written for.
 
 ## How the cases were written
 
@@ -131,20 +135,20 @@ These rates are not comparable to other tools unless you use the same `--min-lev
 
 ### Curation (what was dropped)
 
-Starting point: 1,283 candidate cases from the five sets above. Kept: 857.
+Starting point: 1,283 candidate cases from the five sets above. Kept: 842.
 
 | Dropped | Cases | Why |
 |---|---|---|
-| Rules with no neutral CWE | 406 | Quality, performance, accessibility and design rules (for example `DEEP_NESTING`, `ASYNC_VOID`, `DB_NO_PRIMARY_KEY`, `DOCKER_IMAGE_LATEST`). A CWE-based comparison cannot score them. |
-| Credential-shaped strings | 12 | Cases containing provider-format tokens or private-key blocks (AWS, GitHub, Stripe, Google, Azure storage keys, PEM). They are the point of those cases but cannot live in a public repository (secret scanners block them). Most "known token format" hardcoded-secret cases are therefore gone, which weakens the CWE-798 category (7 vulnerable cases remain, all with generic passwords or keys). |
-| Wrong on their own terms | 5 | A vulnerable label that does not hold up: HMAC-SHA1 for signing, `setTimeout` with a constant string, a PHP class method that is not a handler, a coupon counter with no cap to race, an export service method that is not an endpoint. |
+| Rules with no neutral CWE | 420 | Quality, performance, accessibility and design rules (for example `DEEP_NESTING`, `ASYNC_VOID`, `DB_NO_PRIMARY_KEY`, `DOCKER_IMAGE_LATEST`). A CWE-based comparison cannot score them. This includes `PAID_API_UNBOUNDED` (14 cases, JavaScript and PHP): a paid API call inside a loop is a cost-control concern, and mapping it to CWE-770 was a stretch; it was first mapped, then reclassified after reading the PHP cases. |
+| Credential-shaped strings | 12 | Cases containing provider-format tokens or private-key blocks (AWS, GitHub, Stripe, Google, Azure storage keys, PEM). They are the point of those cases but cannot live in a public repository (secret scanners block them). Most "known token format" hardcoded-secret cases are therefore gone, which weakens the CWE-798 category (7 vulnerable cases remain, all with generic passwords, a hex secret or a database URI; none matches a provider format). |
+| Wrong on their own terms | 6 | A label that does not hold up: HMAC-SHA1 for signing, `setTimeout` with a constant string, a PHP class method that is not a handler, a coupon counter with no cap to race, an export service method that is not an endpoint (all labelled vulnerable), and a safe upload case that checks the extension but uses the client file name unsanitised (path traversal). |
 | Near-duplicates | 3 | Same label, text similarity of 0.92 or more with a sibling case. |
 
 Older, single-file blind sets (`csharp`, `nodejs`, `php`, `packs`) also exist in the project history. They are not included: their labels went through three correction rounds, vetgate's recall work was driven by them, and they overlap the v3 rules.
 The empty `.git` folders the writers used to isolate cases were removed; the runner recreates that isolation (see above).
 
-Every vulnerable case vetgate misses and every safe case it flags was read once more after the first full run (45 cases, plus the 5 above).
-The judgment for each ("vetgate gap", "case is wrong", "debatable") is kept by the maintainers. Cases were not changed to make vetgate pass.
+Every vulnerable case vetgate misses and every safe case it flags was read once more after the first full run (45 cases, plus the 6 above).
+The judgment for each ("vetgate gap", "case is wrong", "debatable") is kept by the maintainers. Cases were not changed to make vetgate pass. Two scoring decisions were made after the first full run and are stated above: the removed CWE-730/1333 alias, and the `PAID_API_UNBOUNDED` reclassification.
 Detected cases and correctly-passed safe cases were **not** reviewed one by one, so a label error that happens to agree with vetgate's behaviour can still be present.
 If you find a wrong case, please open an issue with the case id; wrong cases are dropped, never edited to fit a tool.
 
@@ -152,8 +156,9 @@ If you find a wrong case, please open an issue with the case id; wrong cases are
 
 - **This is not an independent comparison.** The cases were authored by the vetgate project. The writers were blind to the detector code, but they were guided by vetgate's own rule list and rule documentation,
   so the cases cover what vetgate has rules for, in the shapes its documentation describes. That favours vetgate's rule coverage. A tool with other strengths (for example deep cross-file taint) is not shown to its best advantage.
-- **The independent yardstick is the CodeQL test suites.** vetgate's accuracy is measured separately against CodeQL's own test cases (see the project README and CLAUDE.md for the target).
-  Use that for claims of recall and precision. Use this benchmark to compare tools on the same cases, to track regressions, and to find gaps.
+- **The independent yardstick is the CodeQL test suites.** vetgate's accuracy is measured separately against CodeQL's own test cases, outside this folder.
+  The latest published figures are in `CHANGELOG.md` (0.11.1: JS 58% recall at 92% precision, C# 72% recall at 86% precision, against CodeQL's cases); the target is in `CLAUDE.md`.
+  Use those for claims of recall and precision. Use this benchmark to compare tools on the same cases, to track regressions, and to find gaps.
 - **The sets were used while vetgate was developed.** Recall work on vetgate followed earlier runs of these cases, so vetgate's numbers here are partly in-sample. The `v4-packs` set in particular was written for rules vetgate had just gained.
 - **Label quality.** Labels come from the writers and from reading the rule documentation, with one partial review (misses and false alarms only, see above). Some cases are debatable on their own terms.
   Weaknesses with no single sink (missing control, absent header, missing rate limit) depend on what the case folder contains; a tool that looks at deployment context outside the folder sees less than a real project would show.
@@ -176,6 +181,8 @@ A case is a folder under `cases/<language>/` plus one line in `manifest.jsonl`. 
 ## Repository hygiene
 
 - `vetgate .` on the repository root does not scan `benchmark/cases`: the root `.vetgate.toml` has `exclude = ["benchmark/cases/**"]` (the post-edit hook and the pre-commit hook honour it too).
-  The built-in `fixtures/` folder is skipped by name in `vetgate/core.py`; a `benchmark/cases` folder is not skipped by name, because a user's own `benchmark/` folder must keep being scanned.
+  The built-in `fixtures/` folder is skipped by name in `vetgate/core.py`; `benchmark` is not added there, because a user's own `benchmark/` source folder must keep being scanned.
+- The two project-wide walks (`vetgate/globallimit.py`, `vetgate/projectfacts.py`) read every file under the repository root, and they do not read `.vetgate.toml`. They skip a folder named `benchmark`, like `fixtures`:
+  without that, the limiters, CSRF and helmet mentions inside the cases silence the absence rules on this repository (11 existing tests and `run_fixtures.py` failed).
 - The folder is not part of the PyPI wheel or sdist: the package list is `vetgate*` only (`[tool.setuptools.packages.find]`) and there is no `MANIFEST.in`.
   `tests/test_benchmark.py` skips itself when `benchmark/` is absent.

@@ -1,5 +1,5 @@
 {
- "case_count": 857,
+ "case_count": 842,
  "cases": {
   "cfg-cwe250-01": {
    "best_level": "warning",
@@ -2488,18 +2488,6 @@
    "reported_at_min_level": false
   },
   "cs-cwe434-06": {
-   "best_level": "none",
-   "category": "Unrestricted file upload",
-   "cwe": "CWE-434",
-   "label": "safe",
-   "language": "csharp",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "cs-cwe434-07": {
    "best_level": "none",
    "category": "Unrestricted file upload",
    "cwe": "CWE-434",
@@ -6948,64 +6936,56 @@
    "reported_at_min_level": false
   },
   "js-cwe770-01": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
+   "best_level": "note",
+   "category": "Unbounded data export",
    "cwe": "CWE-770",
    "label": "vulnerable",
    "language": "javascript",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
+   "located": false,
+   "matched_rules": [],
+   "outcome": "FN",
    "outcome_any_level": "TP",
-   "reported_at_min_level": true
+   "reported_at_min_level": false
   },
   "js-cwe770-02": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
+   "best_level": "note",
+   "category": "Unbounded data export",
    "cwe": "CWE-770",
    "label": "vulnerable",
    "language": "javascript",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
+   "located": false,
+   "matched_rules": [],
+   "outcome": "FN",
    "outcome_any_level": "TP",
-   "reported_at_min_level": true
+   "reported_at_min_level": false
   },
   "js-cwe770-03": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
+   "best_level": "note",
+   "category": "Unbounded data export",
    "cwe": "CWE-770",
    "label": "vulnerable",
    "language": "javascript",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
+   "located": false,
+   "matched_rules": [],
+   "outcome": "FN",
    "outcome_any_level": "TP",
-   "reported_at_min_level": true
+   "reported_at_min_level": false
   },
   "js-cwe770-04": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
+   "best_level": "note",
+   "category": "Unbounded data export",
    "cwe": "CWE-770",
    "label": "vulnerable",
    "language": "javascript",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
+   "located": false,
+   "matched_rules": [],
+   "outcome": "FN",
    "outcome_any_level": "TP",
-   "reported_at_min_level": true
+   "reported_at_min_level": false
   },
   "js-cwe770-05": {
    "best_level": "none",
-   "category": "Unbounded paid API use",
+   "category": "Unbounded data export",
    "cwe": "CWE-770",
    "label": "safe",
    "language": "javascript",
@@ -7017,7 +6997,7 @@
   },
   "js-cwe770-06": {
    "best_level": "none",
-   "category": "Unbounded paid API use",
+   "category": "Unbounded data export",
    "cwe": "CWE-770",
    "label": "safe",
    "language": "javascript",
@@ -7028,90 +7008,6 @@
    "reported_at_min_level": false
   },
   "js-cwe770-07": {
-   "best_level": "none",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "safe",
-   "language": "javascript",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-08": {
-   "best_level": "note",
-   "category": "Unbounded data export",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "javascript",
-   "located": false,
-   "matched_rules": [],
-   "outcome": "FN",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-09": {
-   "best_level": "note",
-   "category": "Unbounded data export",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "javascript",
-   "located": false,
-   "matched_rules": [],
-   "outcome": "FN",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-10": {
-   "best_level": "note",
-   "category": "Unbounded data export",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "javascript",
-   "located": false,
-   "matched_rules": [],
-   "outcome": "FN",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-11": {
-   "best_level": "note",
-   "category": "Unbounded data export",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "javascript",
-   "located": false,
-   "matched_rules": [],
-   "outcome": "FN",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-12": {
-   "best_level": "none",
-   "category": "Unbounded data export",
-   "cwe": "CWE-770",
-   "label": "safe",
-   "language": "javascript",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-13": {
-   "best_level": "none",
-   "category": "Unbounded data export",
-   "cwe": "CWE-770",
-   "label": "safe",
-   "language": "javascript",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "js-cwe770-14": {
    "best_level": "none",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -10036,98 +9932,6 @@
    "reported_at_min_level": false
   },
   "php-cwe770-01": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "php",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": true
-  },
-  "php-cwe770-02": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "php",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": true
-  },
-  "php-cwe770-03": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "php",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": true
-  },
-  "php-cwe770-04": {
-   "best_level": "warning",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "vulnerable",
-   "language": "php",
-   "located": true,
-   "matched_rules": [
-    "PAID_API_UNBOUNDED"
-   ],
-   "outcome": "TP",
-   "outcome_any_level": "TP",
-   "reported_at_min_level": true
-  },
-  "php-cwe770-05": {
-   "best_level": "none",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "safe",
-   "language": "php",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "php-cwe770-06": {
-   "best_level": "none",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "safe",
-   "language": "php",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "php-cwe770-07": {
-   "best_level": "none",
-   "category": "Unbounded paid API use",
-   "cwe": "CWE-770",
-   "label": "safe",
-   "language": "php",
-   "located": null,
-   "matched_rules": [],
-   "outcome": "TN",
-   "outcome_any_level": "TN",
-   "reported_at_min_level": false
-  },
-  "php-cwe770-08": {
    "best_level": "note",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -10139,7 +9943,7 @@
    "outcome_any_level": "TP",
    "reported_at_min_level": false
   },
-  "php-cwe770-09": {
+  "php-cwe770-02": {
    "best_level": "none",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -10151,7 +9955,7 @@
    "outcome_any_level": "FN",
    "reported_at_min_level": false
   },
-  "php-cwe770-10": {
+  "php-cwe770-03": {
    "best_level": "note",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -10163,7 +9967,7 @@
    "outcome_any_level": "TP",
    "reported_at_min_level": false
   },
-  "php-cwe770-11": {
+  "php-cwe770-04": {
    "best_level": "none",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -10175,7 +9979,7 @@
    "outcome_any_level": "TN",
    "reported_at_min_level": false
   },
-  "php-cwe770-12": {
+  "php-cwe770-05": {
    "best_level": "none",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -10187,7 +9991,7 @@
    "outcome_any_level": "TN",
    "reported_at_min_level": false
   },
-  "php-cwe770-13": {
+  "php-cwe770-06": {
    "best_level": "note",
    "category": "Unbounded data export",
    "cwe": "CWE-770",
@@ -11000,7 +10804,7 @@
  },
  "errors": [],
  "findings_outside_cases": 0,
- "manifest_sha256": "f135a3f678272bf2f7453898e6e58698f70828aea2b9a3bdf116d2c9b15cc533",
+ "manifest_sha256": "223b6a0b3a99599747f0d3d61500cde7de44ce6c7022a98bcebc0fdb54ee1f6c",
  "min_level": "warning",
  "summary": {
   "by_category": {
@@ -11648,20 +11452,6 @@
     "safe": 9,
     "vulnerable": 11
    },
-   "Unbounded paid API use": {
-    "cwe": "CWE-770",
-    "detected": 8,
-    "detected_any_level": 8,
-    "detection_rate": 1.0,
-    "detection_rate_any_level": 1.0,
-    "false_alarm_rate": 0.0,
-    "false_alarm_rate_any_level": 0.0,
-    "false_alarms": 0,
-    "false_alarms_any_level": 0,
-    "located_rate": 1.0,
-    "safe": 6,
-    "vulnerable": 8
-   },
    "Unpinned GitHub Action": {
     "cwe": "CWE-829",
     "detected": 0,
@@ -11687,7 +11477,7 @@
     "false_alarms": 0,
     "false_alarms_any_level": 0,
     "located_rate": 1.0,
-    "safe": 9,
+    "safe": 8,
     "vulnerable": 12
    },
    "Unsafe deserialization": {
@@ -11823,11 +11613,11 @@
     "detection_rate": 0.7162,
     "detection_rate_any_level": 0.9459,
     "false_alarm_rate": 0.0088,
-    "false_alarm_rate_any_level": 0.0263,
+    "false_alarm_rate_any_level": 0.0265,
     "false_alarms": 1,
     "false_alarms_any_level": 3,
     "located_rate": 0.9717,
-    "safe": 114,
+    "safe": 113,
     "vulnerable": 148
    },
    "github-actions": {
@@ -11844,30 +11634,30 @@
     "vulnerable": 16
    },
    "javascript": {
-    "detected": 102,
-    "detected_any_level": 130,
-    "detection_rate": 0.7034,
-    "detection_rate_any_level": 0.8966,
-    "false_alarm_rate": 0.036,
-    "false_alarm_rate_any_level": 0.045,
+    "detected": 98,
+    "detected_any_level": 126,
+    "detection_rate": 0.695,
+    "detection_rate_any_level": 0.8936,
+    "false_alarm_rate": 0.037,
+    "false_alarm_rate_any_level": 0.0463,
     "false_alarms": 4,
     "false_alarms_any_level": 5,
-    "located_rate": 0.9902,
-    "safe": 111,
-    "vulnerable": 145
+    "located_rate": 0.9898,
+    "safe": 108,
+    "vulnerable": 141
    },
    "php": {
-    "detected": 105,
-    "detected_any_level": 128,
-    "detection_rate": 0.7664,
-    "detection_rate_any_level": 0.9343,
-    "false_alarm_rate": 0.0097,
-    "false_alarm_rate_any_level": 0.0291,
+    "detected": 101,
+    "detected_any_level": 124,
+    "detection_rate": 0.7594,
+    "detection_rate_any_level": 0.9323,
+    "false_alarm_rate": 0.01,
+    "false_alarm_rate_any_level": 0.03,
     "false_alarms": 1,
     "false_alarms_any_level": 3,
-    "located_rate": 0.981,
-    "safe": 103,
-    "vulnerable": 137
+    "located_rate": 0.9802,
+    "safe": 100,
+    "vulnerable": 133
    },
    "sql": {
     "detected": 10,
@@ -11884,32 +11674,30 @@
    }
   },
   "total": {
-   "detected": 350,
-   "detected_any_level": 451,
-   "detection_rate": 0.7231,
-   "detection_rate_any_level": 0.9318,
-   "false_alarm_rate": 0.0161,
-   "false_alarm_rate_any_level": 0.0322,
+   "detected": 342,
+   "detected_any_level": 443,
+   "detection_rate": 0.7185,
+   "detection_rate_any_level": 0.9307,
+   "false_alarm_rate": 0.0164,
+   "false_alarm_rate_any_level": 0.0328,
    "false_alarms": 6,
    "false_alarms_any_level": 12,
-   "located_rate": 0.9829,
-   "safe": 373,
-   "vulnerable": 484
+   "located_rate": 0.9825,
+   "safe": 366,
+   "vulnerable": 476
   }
  },
  "tool": "vetgate",
  "tool_version": "0.11.1",
  "unmapped_rules": {
-  "ASYNC_NO_TRY_CATCH": 98,
+  "ASYNC_NO_TRY_CATCH": 97,
   "BROAD_CATCH_SILENT_RETURN": 2,
   "DB_NO_PRIMARY_KEY": 1,
   "DEBUG_CONSOLE_OUTPUT": 6,
   "DISPOSABLE_NOT_DISPOSED": 5,
   "HTTPCLIENT_PER_CALL": 4,
   "LOG_INTERPOLATION": 1,
-  "LOOP_INVARIANT_WORK": 1,
-  "PROMISE_WITHOUT_CATCH": 2,
-  "QUERY_IN_LOOP": 4,
+  "QUERY_IN_LOOP": 2,
   "SELF_RECURSION": 1,
   "SYNC_IO_IN_HANDLER": 10,
   "UNUSED_HELPER": 3

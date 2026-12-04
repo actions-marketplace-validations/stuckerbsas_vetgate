@@ -1,10 +1,10 @@
 # Benchmark result: vetgate 0.11.1
 
-- Cases: 857 (manifest sha256 `f135a3f67827`)
+- Cases: 842 (manifest sha256 `223b6a0b3a99`)
 - Counted as a detection / false alarm: findings at level `warning` or above (SARIF levels: note < warning < error; vetgate low = note, medium = warning, high = error)
 - Matching: case folder + CWE (not tool rule ids); see benchmark/README.md
 
-**Total:** detection 72% (350/484), false alarms 2% (6/373).
+**Total:** detection 72% (342/476), false alarms 2% (6/366).
 Any level (note and above): detection 93%, false alarms 3%.
 
 ## Per language
@@ -12,10 +12,10 @@ Any level (note and above): detection 93%, false alarms 3%.
 | Language | Vulnerable | Detected | Detection | Safe | False alarms | FA rate | Detection (any level) | FA rate (any level) |
 |---|---|---|---|---|---|---|---|---|
 | config | 26 | 17 | 65% | 24 | 0 | 0% | 96% | 4% |
-| csharp | 148 | 106 | 72% | 114 | 1 | 1% | 95% | 3% |
+| csharp | 148 | 106 | 72% | 113 | 1 | 1% | 95% | 3% |
 | github-actions | 16 | 10 | 62% | 12 | 0 | 0% | 100% | 0% |
-| javascript | 145 | 102 | 70% | 111 | 4 | 4% | 90% | 4% |
-| php | 137 | 105 | 77% | 103 | 1 | 1% | 93% | 3% |
+| javascript | 141 | 98 | 70% | 108 | 4 | 4% | 89% | 5% |
+| php | 133 | 101 | 76% | 100 | 1 | 1% | 93% | 3% |
 | sql | 12 | 10 | 83% | 9 | 0 | 0% | 100% | 0% |
 
 ## Per category
@@ -48,7 +48,7 @@ Any level (note and above): detection 93%, false alarms 3%.
 | Cross-site request forgery | CWE-352 | 8 | 2 | 25% | 8 | 0 | 100% |
 | Missing subresource integrity | CWE-353 | 4 | 1 | 25% | 3 | 0 | 100% |
 | Coupon redemption race | CWE-362 | 15 | 15 | 100% | 11 | 0 | 100% |
-| Unrestricted file upload | CWE-434 | 12 | 11 | 92% | 9 | 0 | 100% |
+| Unrestricted file upload | CWE-434 | 12 | 11 | 92% | 8 | 0 | 100% |
 | Client-controlled price | CWE-472 | 16 | 11 | 69% | 12 | 0 | 81% |
 | Pipe-to-shell install | CWE-494 | 4 | 3 | 75% | 3 | 0 | 75% |
 | Remote download without integrity check | CWE-494 | 4 | 0 | 0% | 3 | 0 | 100% |
@@ -66,7 +66,6 @@ Any level (note and above): detection 93%, false alarms 3%.
 | Regex injection | CWE-730 | 4 | 4 | 100% | 3 | 0 | 100% |
 | Excessive database grant | CWE-732 | 4 | 4 | 100% | 3 | 0 | 100% |
 | Unbounded data export | CWE-770 | 11 | 0 | 0% | 9 | 0 | 91% |
-| Unbounded paid API use | CWE-770 | 8 | 8 | 100% | 6 | 0 | 100% |
 | Hardcoded credentials | CWE-798 | 7 | 6 | 86% | 12 | 1 | 86% |
 | Unpinned GitHub Action | CWE-829 | 4 | 0 | 0% | 3 | 0 | 100% |
 | Untrusted checkout in pull_request_target | CWE-829 | 4 | 4 | 100% | 3 | 0 | 100% |
@@ -84,16 +83,14 @@ Location check: among detected vulnerable cases that carry a sink line, 98% have
 
 ## Tool rules without a CWE (cannot match any case; map them with --rule-map)
 
-- `ASYNC_NO_TRY_CATCH`: 98 findings
+- `ASYNC_NO_TRY_CATCH`: 97 findings
 - `SYNC_IO_IN_HANDLER`: 10 findings
 - `DEBUG_CONSOLE_OUTPUT`: 6 findings
 - `DISPOSABLE_NOT_DISPOSED`: 5 findings
 - `HTTPCLIENT_PER_CALL`: 4 findings
-- `QUERY_IN_LOOP`: 4 findings
 - `UNUSED_HELPER`: 3 findings
 - `BROAD_CATCH_SILENT_RETURN`: 2 findings
-- `PROMISE_WITHOUT_CATCH`: 2 findings
+- `QUERY_IN_LOOP`: 2 findings
 - `DB_NO_PRIMARY_KEY`: 1 findings
 - `LOG_INTERPOLATION`: 1 findings
-- `LOOP_INVARIANT_WORK`: 1 findings
 - `SELF_RECURSION`: 1 findings

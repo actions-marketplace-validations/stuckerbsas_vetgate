@@ -224,10 +224,10 @@ def test_alias_and_case_alternative(score):
     assert out["c1"]["outcome"] == "TP" and out["c2"]["outcome"] == "TP"
 
 
-def test_case_alternative_never_widens_a_false_alarm(score):
+def test_case_alternative_is_symmetric(score):
     rules = [{"id": "path", "properties": {"tags": ["CWE-22"]}}]
     safe = _case("s1", "safe", cwe="CWE-434", cwe_alt=["CWE-22"])
-    assert _run(score, [safe], _sarif([_res("path", "s1")], rules))["s1"]["outcome"] == "TN"
+    assert _run(score, [safe], _sarif([_res("path", "s1")], rules))["s1"]["outcome"] == "FP"
 
 
 def test_vetgate_builtin_rule_map_applies_only_to_vetgate(score):

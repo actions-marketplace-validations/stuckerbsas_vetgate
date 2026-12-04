@@ -1,5 +1,5 @@
 {
- "source": "Assigned once by the vetgate maintainers from the MITRE CWE catalog (cwe.mitre.org), choosing the weakness each rule describes, cross-checked against the CWE tags CodeQL (external/cwe/*) and Semgrep use for the same weakness class. No tool output was used to pick a CWE. Rules for code quality, performance, accessibility or design hygiene have no neutral CWE and are excluded from the benchmark.",
+ "source": "Assigned once by the vetgate maintainers from the MITRE CWE catalog (cwe.mitre.org): for each rule, the weakness it describes. No tool output was used to pick a CWE. The alias groups below are written from the maintainers' knowledge of the ids CodeQL and Semgrep tend to use for the same class; they were not generated or validated against tool output. Rules for code quality, performance, accessibility or design hygiene have no neutral CWE and are excluded from the benchmark.",
  "rules": {
   "ADMIN_ROUTE_NO_ROLE": {
    "cwe": "CWE-862",
@@ -165,10 +165,6 @@
    "cwe": "CWE-601",
    "category": "Open redirect"
   },
-  "PAID_API_UNBOUNDED": {
-   "cwe": "CWE-770",
-   "category": "Unbounded paid API use"
-  },
   "PATH_TRAVERSAL": {
    "cwe": "CWE-22",
    "category": "Path traversal"
@@ -269,6 +265,7 @@
   "NOT_IMPLEMENTED_STUB",
   "OVERLONG_FILE",
   "OVERLONG_METHOD",
+  "PAID_API_UNBOUNDED",
   "PROCESS_EXIT_IN_HANDLER",
   "PROMISE_WITHOUT_CATCH",
   "SECURITY_BYPASS_TODO",

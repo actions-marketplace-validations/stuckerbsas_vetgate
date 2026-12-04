@@ -277,10 +277,9 @@ def score(cases: list[dict], findings: list[dict], cwe_map: dict, rule_map: dict
 
     out_cases = {}
     for c in cases:
-        # cwe_alt widens what counts as a detection of a vulnerable case; it never widens a false alarm.
-        accept = {norm_cwe(c["cwe"])}
-        if c["label"] == "vulnerable":
-            accept |= {norm_cwe(x) for x in c.get("cwe_alt", [])}
+        # cwe_alt is symmetric: an alternative CWE counts for a detection of a vulnerable case and for a
+        # false alarm on a safe case (a safe case must not contain that weakness either).
+        accept = {norm_cwe(c["cwe"])} | {norm_cwe(x) for x in c.get("cwe_alt", [])}
         for a in list(accept):
             accept |= aliases.get(a, set())
         hits = [f for f in by_case.get(c["id"], []) if f["cwes_all"] & accept]
@@ -470,7 +469,8 @@ def main(argv: list[str] | None = None) -> int:
             pass
     res = score(cases, findings, cwe_map, rule_map, min_level, tool_name)
     res["tool_version"] = version
-    res["manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    # newlines normalised so a CRLF checkout hashes like the repository copy
+    res["manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     res["case_count"] = len(cases)
     res["errors"] = errors
 
