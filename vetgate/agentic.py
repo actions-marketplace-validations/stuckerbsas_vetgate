@@ -235,8 +235,23 @@ PASS_THROUGH_RE = re.compile(
     r"^\{?\s*(?:return\s+(?:await\s+)?(?:next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|true|"
     r"Task\.CompletedTask|_?next\s*\(\s*\w*\s*\))|(?:await\s+)?_?next\s*\(\s*\w*\s*\)\s*;?\s*return\b)")
 # browser bundles: a permission helper there only hides UI, the server must enforce the check
-CLIENT_PATH_RE = re.compile(r"(?i)(?:^|/)(?:assets|wwwroot|frontend|static|public)(?:/|$)|(?:^|/)(?:src/)?(?:components|ui)/")
-CLIENT_SUFFIXES = {".vue", ".svelte", ".jsx", ".tsx"}
+CLIENT_DIRS = {"assets", "frontend", "components", "ui"}
+SERVER_MARKER_RE = re.compile(rb"""['"]use server['"]|export\s+(?:async\s+)?(?:function|const)\s+(?:loader|action|"""
+                              rb"""middleware|getServerSideProps|GET|POST|PUT|PATCH|DELETE)|(?:req|res|request|"""
+                              rb"""response)\s*[.:]|require\(\s*['"](?:express|fs|http)['"]|from\s+['"](?:express|fs|"""
+                              rb"""next/server|node:\w+)['"]""")
+SERVER_DIRS = {"api", "server", "routes", "middleware", "middlewares", "pages", "app"}
+
+
+def _client_only(path, src: bytes, lang: str) -> bool:
+    """Browser-only JS/TS: a client directory among the nearest folders, no server folder, no server markers."""
+    if path is None or lang != "nodejs":
+        return False
+    near = [p.lower() for p in path.parts[-6:-1]]
+    if not CLIENT_DIRS & set(near) or SERVER_DIRS & set(near):
+        return False
+    return not SERVER_MARKER_RE.search(src) and (b"'use client'" in src or b'"use client"' in src or
+                                                 path.suffix.lower() in {".ts", ".js", ".tsx", ".jsx", ".vue"})
 AUTH_PATH_RE = re.compile(r"(?i)(?:^|[/\\._-])(?:auth\w*|middlewares?|guards?|policies|permissions?)(?:[/\\._-]|$)")
 
 
@@ -250,7 +265,7 @@ def _auth_bypass(root, src, masked, lang, path, module):
             continue
         if STUB_CLASS_RE.search(_class_name(fn, src)):
             continue  # AllowAll / Fake / Noop implementations are deliberate (wired up by tests or dev setup)
-        ui_only = path is not None and (CLIENT_PATH_RE.search(path.as_posix()) or path.suffix.lower() in CLIENT_SUFFIXES)
+        ui_only = _client_only(path, src, lang)
         out.append(make_finding(
             "AUTH_BYPASS_PATTERN", _fn_line(fn), severity="low" if ui_only else "high",
             source=f"{name}(...) always returns true" + (" (browser-side code: gates the UI only)" if ui_only else ""),
