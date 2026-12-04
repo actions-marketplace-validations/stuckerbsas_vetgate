@@ -250,6 +250,11 @@ def _classify_pair(key: str, val: str, example: bool) -> tuple[str, str] | None:
         return "client-side / publishable key", "low"
     if v.lower() in DEV_DEFAULTS:
         return "dev-default credential", "low"
+    key_words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", leaf)} | {w.lower() for w in re.split(r"[_.\-]", key) if w}
+    if v.isalpha() and v.lower() in key_words:
+        return "dev-default credential", "low"  # WORDPRESS_DB_PASSWORD=wordpress, MYSQL_USER_PASSWORD=mysql
+    if re.fullmatch(r"[A-Z]+(?:[_-][A-Z]+)+", v):
+        return None  # SET_YOUR_PASSWORD_HERE / CHANGE_ME_IN_PRODUCTION: a constant-style placeholder, no secret material
     return "literal value under a sensitive key", "medium"
 
 
