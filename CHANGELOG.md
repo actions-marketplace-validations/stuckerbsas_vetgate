@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.10.3 (2026-12-03)
+- `action.yml`: unique Marketplace name ("vetgate security gate for AI-written code"). No code changes.
+
 ## 0.10.2 (2026-12-03)
 Web server audit (Apache, nginx, IIS), config pack: scan `.htaccess`, `httpd.conf`, `apache2.conf`, `nginx.conf`, vhost / server-block `*.conf` and `web.config` on a server or in a repo. New rules: `WEBSERVER_DIR_LISTING`, `WEBSERVER_WEAK_TLS`, `WEBSERVER_TRACE_ENABLED`, `WEBSERVER_STATUS_EXPOSED`, `WEBSERVER_PATH_TRAVERSAL`, `WEBSERVER_DEBUG_ERRORS`, `WEBSERVER_VALIDATION_DISABLED`, `WEBSERVER_HARDCODED_KEY`, `WEBSERVER_SESSION_IN_URL` (medium), `WEBSERVER_ROOT_OPEN`, `WEBSERVER_OPEN_PROXY` (high), `WEBSERVER_VERSION_DISCLOSURE`, `WEBSERVER_CORS_WILDCARD` (low). See docs/rules/config.md.
 
