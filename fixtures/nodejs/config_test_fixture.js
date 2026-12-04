@@ -67,3 +67,11 @@ function login(user, password) {
 // ---------------- INSECURE_COOKIE
 app.use(session({ secret: process.env.S, cookie: { secure: false } })); // EXPECT: INSECURE_COOKIE
 app.use(session({ secret: process.env.S, cookie: { secure: process.env.NODE_ENV === "production" } })); // SAFE
+
+// ---------------- HARDCODED_SECRET (low): literal credentials handed to clients
+const pg = require("pg");
+const dbClient = new pg.Client({ user: "app", password: "hgfedcba" }); // EXPECT: HARDCODED_SECRET
+const envClient = new pg.Client({ user: "app", password: process.env.PGPASSWORD }); // SAFE: from env
+require("request").get("https://api.example.com").auth("svc", "hgfedcba"); // EXPECT: HARDCODED_SECRET
+const blank = new pg.Client({ password: "" }); // SAFE: empty
+const formField = { password: "hgfedcba" }; // SAFE: not passed to a call

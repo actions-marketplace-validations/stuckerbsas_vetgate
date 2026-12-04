@@ -977,6 +977,40 @@ def rule_secrets(node, ctx: Ctx, out):
         key = node_text(p.child_by_field_name("left"), ctx.src).split(".")[-1]
     if key and (SECRET_KEY_RE.match(key) or SECRET_SUFFIX_RE.match(key)) and _looks_secret(val) and not _in_example(node, ctx) and not ctx.is_i18n:
         out.append(_secret(node, f"literal assigned to '{key}'", ctx))
+        return
+    # low: a literal credential handed to a client / auth call (pg.Client({ password: 'x' }), request.auth('u', 'p'),
+    # AWS.config.update({ secretAccessKey })): the value may be a dev default, so it never blocks
+    if ctx.is_i18n or _in_example(node, ctx) or PLACEHOLDER_RE.match(val) or val.startswith("${") or not val.strip():
+        return
+    if key and CRED_CONFIG_KEY_RE.match(key) and p.type == "pair" and _in_call_args(p):
+        out.append(_f("HARDCODED_SECRET", node, "low", confidence=0.5,
+                      source=f"string literal for '{key}' in a client/auth configuration (value redacted)",
+                      guard="credential written in source instead of read from the environment / a secret store",
+                      sink="credential passed to a client or auth API",
+                      reason="Anyone with the code (repo, package, bundle) gets the credential. Read it from an env var or a secret manager."))
+    elif p is not None and p.type == "arguments" and p.parent is not None and p.parent.type == "call_expression":
+        recv, fname = callee(p.parent, ctx.src)
+        args = [a for a in p.named_children]
+        idx = next((i for i, a in enumerate(args) if a.id == node.id), -1)
+        if (fname == "auth" and idx in {1, 3}) or (re.match(r"(?i)^(?:basicAuth|loginWith\w*Password|loginWith\w*Secret)$", fname)
+                                                     and idx == 1):
+            out.append(_f("HARDCODED_SECRET", node, "low", confidence=0.5,
+                          source=f"string literal passed as the password/token of {fname}() (value redacted)",
+                          guard="credential written in source instead of read from the environment / a secret store",
+                          sink=f"auth call ({fname})",
+                          reason="Anyone with the code gets the credential. Read it from an env var or a secret manager."))
+
+
+CRED_CONFIG_KEY_RE = re.compile(r"^(?:password|passwd|pass|pwd|secret|clientSecret|client_secret|secretAccessKey|"
+                                r"storageAccessKey|apiKey|api_key|token|bearer|accessToken|access_token)$")
+
+
+def _in_call_args(pair) -> bool:
+    """The pair sits in an object literal that is (possibly nested in) an argument of a call / new expression."""
+    n = pair.parent
+    while n is not None and n.type in {"object", "pair"}:
+        n = n.parent
+    return n is not None and n.type == "arguments"
 
 
 def _looks_secret(val: str) -> bool:
