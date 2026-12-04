@@ -97,6 +97,8 @@ DANGEROUS_FORMATTERS = {
 }
 UNSAFE_TYPENAME_RE = re.compile(r"\bTypeNameHandling\s*\.\s*(All|Objects|Arrays|Auto)\b")
 TYPED_SERIALIZERS = {"DataContractJsonSerializer", "DataContractSerializer", "XmlSerializer"}
+# Type.GetType("My.App.Dto") with a literal name: the payload does not choose the type
+LITERAL_GETTYPE_RE = re.compile(r'\s*(?:System\.)?Type\.GetType\(\s*@?"[^"]*"\s*(?:,[^()]*)?\)\s*!?\s*')
 DESER_REASON = ("This deserializer instantiates types named inside the payload; a crafted payload can trigger "
                 "gadget chains that execute code during deserialization (remote code execution).")
 
@@ -250,6 +252,19 @@ def _numeric_array(n, src: bytes) -> bool:
     return len(elems) >= 8 and all(c.type == "integer_literal" for c in elems)
 
 
+TEST_ATTRS = {"TestClass", "TestFixture", "TestMethod", "Test", "Fact", "Theory", "TestCase", "SetUp", "OneTimeSetUp",
+              "TestInitialize", "ClassInitialize", "AssemblyInitialize"}
+
+
+def _in_test_code(node, src: bytes) -> bool:
+    """Inside a unit-test method or a [TestClass] / [TestFixture] class (setup data, not a deployed credential)."""
+    m = enclosing(node, {"method_declaration", "constructor_declaration"})
+    if m is not None and extract_attribute_names(m, src) & TEST_ATTRS:
+        return True
+    c = enclosing(node, {"class_declaration"})
+    return c is not None and bool(extract_attribute_names(c, src) & TEST_ATTRS)
+
+
 def rule_literal_credentials(node, src: bytes, out: list):
     """Low: a credential written as a literal at its point of use (key bytes, password compare / setter,
     connection-string password, certificate / NetworkCredential password)."""
@@ -284,7 +299,7 @@ def rule_literal_credentials(node, src: bytes, out: list):
         elif tname in CRED_CTOR_PASSWORD_ARG and len(args) > CRED_CTOR_PASSWORD_ARG[tname] and \
                 _plain_literal(args[CRED_CTOR_PASSWORD_ARG[tname]], src):
             what = f"literal password passed to new {tname}"
-    if what:
+    if what and not _in_test_code(node, src):
         out.append(make_finding(
             "HARDCODED_SECRET", line_of(node), severity="low", confidence=0.6,
             source=f"{what} (value redacted)",
@@ -403,7 +418,8 @@ def rule_insecure_deserialization(node, src: bytes, ctx: dict, out: list):
                     sink="type-instantiating deserializer", reason=DESER_REASON))
         elif tname in TYPED_SERIALIZERS:
             args = call_arguments(node)
-            if args and re.search(r"\bType\.GetType\(|Activator\.|Assembly\.", node_text(args[0], src)):
+            if args and re.search(r"\bType\.GetType\(|Activator\.|Assembly\.", node_text(args[0], src)) and not \
+                    LITERAL_GETTYPE_RE.fullmatch(node_text(args[0], src)):
                 out.append(make_finding(
                     "INSECURE_DESERIALIZATION", line_of(node),
                     source=f"runtime-resolved type passed to {tname}: {short(node_text(args[0], src), 60)}",
@@ -745,6 +761,24 @@ def _literal_return_helpers(root, src: bytes) -> set[str]:
     return {n for n, ok in good.items() if ok}
 
 
+def _unused_local(creation, src: bytes) -> bool:
+    """`var x = new T(...)` whose local `x` is never mentioned again in the enclosing method: the object is built and
+    dropped, so nothing executes it."""
+    decl = creation.parent
+    if decl is not None and decl.type == "equals_value_clause":
+        decl = decl.parent
+    if decl is None or decl.type != "variable_declarator":
+        return False
+    name = decl.child_by_field_name("name") or next((c for c in decl.children if c.type == "identifier"), None)
+    scope = enclosing(creation, {"method_declaration", "local_function_statement", "constructor_declaration",
+                                 "lambda_expression", "accessor_declaration"})
+    body = scope.child_by_field_name("body") if scope is not None else None
+    if name is None or body is None:
+        return False
+    uses = [n for n in iter_nodes(body) if n.type == "identifier" and node_text(n, src) == node_text(name, src)]
+    return len(uses) <= 1
+
+
 def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, src: bytes | None = None) -> dict[int, dict]:
     """Line -> {source, guard} for SQL sinks receiving dynamically built text."""
     lines_list = code.splitlines()
@@ -801,7 +835,8 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
             elif n.type == "object_creation_expression":
                 ctype = n.child_by_field_name("type")
                 tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
-                if ADO_SQL_CTOR_RE.fullmatch(tname) or (include_dapper and tname == "CommandDefinition"):
+                if ADO_SQL_CTOR_RE.fullmatch(tname) or (include_dapper and tname == "CommandDefinition"
+                                                        and not _unused_local(n, src)):
                     args = call_arguments(n)
                     expr, anchor = (args[0] if args else None), n
             if expr is None:

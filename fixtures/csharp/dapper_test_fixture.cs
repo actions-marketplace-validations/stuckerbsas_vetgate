@@ -57,5 +57,20 @@ public sealed class DapperVariantsController : ControllerBase
             "UPDATE users SET is_active = @active WHERE id = @id",
             new { id = userId, active });
     }
+
+    // 6. VULNERABLE: CommandDefinition with concatenated SQL, then executed
+    [HttpGet("vuln-command-definition")]
+    public async Task<string?> VulnCommandDefinition([FromQuery] string email)
+    {
+        var def = new CommandDefinition("SELECT name FROM users WHERE email = '" + email + "'"); // EXPECT: SQL_INJ
+        return await _db.QueryFirstOrDefaultAsync<string>(def);
+    }
+
+    // 7. SAFE: the CommandDefinition is built and dropped, nothing executes it
+    [HttpGet("safe-command-definition-unused")]
+    public void SafeCommandDefinitionUnused([FromQuery] string email)
+    {
+        var unused = new CommandDefinition("SELECT name FROM users WHERE email = '" + email + "'");
+    }
 }
 // FIXTURE-RULES: SQL_INJ
