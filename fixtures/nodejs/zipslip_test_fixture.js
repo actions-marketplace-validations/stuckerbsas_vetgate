@@ -23,3 +23,37 @@ fs.createReadStream("c.zip").pipe(unzip.Parse()).on("entry", (entry) => {
     entry.pipe(fs.createWriteStream(fileName)); // SAFE: no leading ../ after normalize
   }
 });
+
+const AdmZip = require("adm-zip");
+
+function extractUnchecked(zipFile, destDir) {
+  const zip = new AdmZip(zipFile);
+  zip.getEntries().forEach((entry) => {
+    const rel = entry.entryName.replace(/^pkg\//, "");
+    const full = path.join(destDir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true }); // EXPECT: PATH_TRAVERSAL
+    fs.writeFileSync(full, entry.getData()); // SAFE: same entry flow, reported once on the first sink
+    fs.chmodSync(full, 0o644); // SAFE: same entry flow, reported once on the first sink
+  });
+}
+
+function extractSecond(zipFile, destDir) {
+  const zip = new AdmZip(zipFile);
+  zip.getEntries().forEach((entry) => {
+    const full = path.join(destDir, entry.entryName);
+    fs.writeFileSync(full, entry.getData()); // EXPECT: PATH_TRAVERSAL
+  });
+}
+
+function extractChecked(zipFile, destDir) {
+  const zip = new AdmZip(zipFile);
+  const root = path.resolve(destDir);
+  zip.getEntries().forEach((entry) => {
+    const full = path.resolve(root, entry.entryName);
+    if (!full.startsWith(root + path.sep)) {
+      throw new Error("zip slip");
+    }
+    fs.mkdirSync(path.dirname(full), { recursive: true }); // SAFE: containment check above
+    fs.writeFileSync(full, entry.getData()); // SAFE: containment check above
+  });
+}

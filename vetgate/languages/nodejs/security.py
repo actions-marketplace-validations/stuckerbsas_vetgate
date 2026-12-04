@@ -101,6 +101,7 @@ class Ctx:
     def __init__(self, root, src: bytes):
         self.root, self.src = root, src
         self.taint = TaintAnalyzer(root, src)
+        self.archive_flows: dict[tuple, dict] = {}  # (scope id, origin) -> first PATH_TRAVERSAL finding of that entry flow
         self.consts = collect_const_names(root, src)
         self.cp_ns, self.cp_fns = module_bindings(root, src, {"child_process", "shelljs", "execa"})
         self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs", "original-fs"})
@@ -613,11 +614,20 @@ def rule_path(node, ctx: Ctx, out):
             continue
         origin = ctx.taint.expr_taint(t, taint, aliases)
         if origin:
+            if origin.startswith("archive entr"):
+                # One extraction loop / callback over archive entries is one issue: report its first filesystem
+                # sink and name the later ones in that finding.
+                first = ctx.archive_flows.get((scope.id, origin))
+                if first is not None:
+                    first["reason"] += f" Also written at line {line_of(node)} ({label})."
+                    return
             out.append(_f("PATH_TRAVERSAL", node, "low" if "(cwd option)" in label else "high", source=origin,
                           guard="no path.basename / resolve+startsWith(base) / allowlist check",
                           sink=f"filesystem access ({label})",
                           reason=("'../' or an absolute path lets the caller read or overwrite files outside the intended "
                                   "folder (source code, .env, keys).")))
+            if origin.startswith("archive entr"):
+                ctx.archive_flows[(scope.id, origin)] = out[-1]
             return
 
 

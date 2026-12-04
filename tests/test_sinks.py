@@ -208,3 +208,30 @@ def test_innerhtml_from_paste_still_high(tmp_path):
     found = _js(tmp_path, "function f(e) { el.innerHTML = e.clipboardData.getData('text/html'); }")
     assert any(f["severity"] == "high" for f in found)
 
+
+ZIP_LOOP = """const fs = require('fs'); const path = require('path'); const AdmZip = require('adm-zip');
+function x(z, d) { new AdmZip(z).getEntries().forEach((e) => {
+  const full = path.join(d, e.entryName);
+%s
+}); }
+"""
+
+
+def test_zip_slip_one_finding_per_entry_flow(tmp_path):
+    body = ("  fs.mkdirSync(path.dirname(full));\n  fs.writeFileSync(full, e.getData());\n  fs.chmodSync(full, 420);")
+    found = [f for f in _js(tmp_path, ZIP_LOOP % body) if f["rule"] == "PATH_TRAVERSAL"]
+    assert len(found) == 1 and found[0]["severity"] == "high"
+    assert "Also written at line" in found[0]["reason"]
+
+
+def test_zip_slip_two_loops_two_findings(tmp_path):
+    one = ZIP_LOOP % "  fs.writeFileSync(full, e.getData());"
+    code = one + one.split("\n", 1)[1].replace("function x", "function y")
+    assert len([f for f in _js(tmp_path, code) if f["rule"] == "PATH_TRAVERSAL"]) == 2
+
+
+def test_zip_slip_containment_check_silences(tmp_path):
+    body = ("  if (!full.startsWith(path.resolve(d) + path.sep)) throw new Error('x');\n"
+            "  fs.mkdirSync(path.dirname(full));\n  fs.writeFileSync(full, e.getData());")
+    code = ZIP_LOOP.replace("path.join(d, e.entryName)", "path.resolve(d, e.entryName)") % body
+    assert not _js(tmp_path, code)
