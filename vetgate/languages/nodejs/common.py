@@ -57,7 +57,7 @@ STRING_BUILDERS = {"join", "resolve", "format", "concat", "String", "toString", 
 PARSE_RECV_RE = re.compile(r"(?:^|[.(/\"'`-])(?:url|querystring|querystringify|qs|JSON|query-string|queryString|yaml|YAML)[\"'`)]*$")
 # callbacks whose first parameter receives the (tainted) receiver value or its elements
 CALLBACK_METHODS = {"then", "forEach", "map", "filter", "some", "every", "find", "findIndex", "flatMap"}
-UPLOAD_ORIGIN_RE = re.compile(r"'(?:req|request|ctx(?:\.request)?)\.files?\b")  # origin text of an uploaded-file object
+UPLOAD_ORIGIN_RE = re.compile(r"'(?:req|request|ctx(?:\??\.request)?)\??\.files?\b")  # origin text of an uploaded-file object
 NON_PROPAGATING = {"length", "size"}
 COMPARISON_OPS = {"==", "===", "!=", "!==", "<", ">", "<=", ">=", "&&", "||", "instanceof", "in"}
 
@@ -274,7 +274,11 @@ class TaintAnalyzer:
         self._seeds_ready = not self.functions
 
     def scope_of(self, node):
-        return enclosing(node, FUNCTION_LIKE)
+        """Enclosing function, or the program node for module-level code (scripts, client bundles)."""
+        fn = enclosing(node, FUNCTION_LIKE)
+        if fn is None and node.id != self.root.id:
+            return self.root
+        return fn
 
     # ---------------------------------------------------------------- request objects
     def request_aliases(self, scope) -> set[str]:
@@ -593,7 +597,7 @@ class TaintAnalyzer:
             return None if nm in self._blocked else taint.get(nm)
         if t in {"member_expression", "subscript_expression"}:
             prop = expr.child_by_field_name("property")
-            if t == "member_expression" and prop is not None and node_text(prop, self.src) == "path":
+            if t == "member_expression" and prop is not None and node_text(prop, self.src) in {"path", "filepath", "tempFilePath"}:
                 # multer / express-fileupload store uploads at a server-generated path; only the client names
                 # (originalname, name, filename of the form field) are attacker-controlled
                 up = self.expr_taint(expr.child_by_field_name("object"), taint, aliases)
@@ -632,6 +636,9 @@ class TaintAnalyzer:
                         hit = self.expr_taint(args[i], taint, aliases)
                         if hit:
                             return f"{hit} -> returned by {name}()"
+                src_hit = self.returns_source(m)
+                if src_hit:
+                    return f"{src_hit} -> returned by {name}()"
             return None
         if t == "template_string":
             for c in expr.children:
@@ -758,6 +765,31 @@ class TaintAnalyzer:
                         if hit:
                             return f"{hit} -> returned by {name}()"
         return None
+
+    def returns_source(self, fn) -> str | None:
+        """Origin when a same-file helper returns request / URL data on its own (no parameter involved)."""
+        key = (fn.id, "source")
+        if key in self._summaries:
+            return self._summaries[key]
+        if key in self._busy:
+            return None
+        self._busy.add(key)
+        out = None
+        body = fn.child_by_field_name("body")
+        if body is not None:
+            aliases = self.request_aliases(fn)
+            taint: dict[str, str] = {}
+            self._propagate(body, taint, "any", aliases)
+            rets = [body] if body.type != "statement_block" else [
+                r for r in iter_nodes(body, FUNCTION_LIKE) if r.type == "return_statement"]
+            for r in rets:
+                val = r if r.type != "return_statement" else next((c for c in r.children if c.is_named), None)
+                out = self.expr_taint(val, taint, aliases) if val is not None else None
+                if out:
+                    break
+        self._busy.discard(key)
+        self._summaries[key] = out
+        return out
 
     def returns_param(self, fn, mode: str = "any") -> set[int]:
         key = (fn.id, mode)
