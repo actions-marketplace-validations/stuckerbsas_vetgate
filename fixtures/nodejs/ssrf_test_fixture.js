@@ -26,3 +26,12 @@ async function render(page, req) {
   await page.goto(req.query.next); // EXPECT: SSRF
 }
 module.exports = { render };
+
+const WebSocket = require("ws");
+http.createServer(function (req, res) {
+  const target = url.parse(req.url, true).query.target;
+  new WebSocket(target); // EXPECT: SSRF
+  new WebSocket("wss://api.example.com/feed"); // SAFE: fixed endpoint
+  new WebSocket("wss://api.example.com/" + target); // SAFE: host is fixed
+  res.end();
+});

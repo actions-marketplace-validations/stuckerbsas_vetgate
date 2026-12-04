@@ -356,6 +356,8 @@ class TaintAnalyzer:
             return f"user-controlled URL data '{short(node_text(expr, self.src), 60)}'"
         if txt.endswith(".getEntries()") and ARCHIVE_LIB_RE.search(self.text):
             return f"archive entries '{short(node_text(expr, self.src), 60)}'"
+        if re.fullmatch(r"(?:window\.|document\.|globalThis\.)?location", txt):
+            return "DOM text read from the page (location object)"
         if DOM_TEXT_RE.match(txt):
             return f"DOM text read from the page '{short(node_text(expr, self.src), 60)}'"
         if BROWSER_INPUT_RE.match(txt):

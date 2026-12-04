@@ -34,3 +34,14 @@ app.get("/more", async (req, res) => {
   cp.execSync("make", { cwd: "/srv/build" }); // SAFE: constant
   res.end();
 });
+
+const execa2 = require("execa");
+app.post("/upload", async (req, res) => {
+  const dest = req.query.dest;
+  req.files.photo.mv(dest); // EXPECT: PATH_TRAVERSAL
+  req.files.photo.mv("/srv/uploads/photo.png"); // SAFE: fixed destination
+  await execa2("cat", { inputFile: dest }); // EXPECT: PATH_TRAVERSAL
+  await execa2("cat", { inputFile: "/etc/hostname" }); // SAFE
+  await execa2("echo", ["x"]).pipeStdout(dest); // EXPECT: PATH_TRAVERSAL
+  res.end();
+});

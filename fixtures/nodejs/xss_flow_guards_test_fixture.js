@@ -59,3 +59,11 @@ app.get("/r3", (req, res) => {
 app.get("/t4", (req, res) => {
   res.status(200).set("Content-Type", "application/json").send("Hello " + req.query.name); // SAFE: JSON in the same chain
 });
+
+const utilFmt = require("util");
+app.get("/fmt", (req, res) => {
+  const who = req.query.who;
+  res.send(utilFmt.format("<div>%s</div>", who)); // EXPECT: XSS_RAW_HTML
+  res.send(utilFmt.format("hello %s", who)); // SAFE: no markup in the template
+  res.send(utilFmt.format("<div>%s</div>", "fixed")); // SAFE: constant argument
+});

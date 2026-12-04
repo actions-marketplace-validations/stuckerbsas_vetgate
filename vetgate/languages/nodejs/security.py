@@ -573,10 +573,19 @@ def rule_path(node, ctx: Ctx, out):
         label, targets = f"page.{name}", [object_props(unwrap(args[0]), ctx.src)["path"]]
     elif name in FS_METHODS and recv and PROMISIFY_RE.search(recv) and re.search(r"\b(?:fs|fse|fsExtra|gracefulFs)\b", recv):
         label, targets = f"fs.{name}", args[:1]  # require("pify")(fs).readFileSync(p) / promisifyAll(fs).readFileSync(p)
+    elif name == "mv" and re.search(r"\bfiles?\b", recv):
+        label, targets = "upload.mv", args[:1]  # req.files.upload.mv(destination)
+    elif name in {"pipeStdout", "pipeStderr", "pipeAll"} and ctx.xlib_ns | ctx.xlib_fns:
+        label, targets = f"execa.{name}", args[:1]  # subprocess.pipeStdout(file): writes the output to the file
     elif _promisified_fs_call(node, ctx):
         label, targets = "promisified fs call", args[:1]  # util.promisify(fs.readFileSync)(p)
     elif ctx.pathlib_ns and ((not recv and name in ctx.pathlib_ns) or (recv in ctx.pathlib_ns and name in {"sync", "resolveConfig", "getFileInfo"})):
         label, targets = f"{recv + '.' if recv else ''}{name}", args[:1]  # open(file), resolve.sync(id), prettier.resolveConfig(p)
+    elif (name in ctx.xlib_fns or name in ctx.xlib_ns or recv in ctx.xlib_ns or name == "$") and any(
+            unwrap(a) is not None and unwrap(a).type == "object" and {"inputFile"} & set(object_props(unwrap(a), ctx.src))
+            for a in args):
+        o = next(unwrap(a) for a in args if unwrap(a) is not None and unwrap(a).type == "object" and "inputFile" in object_props(unwrap(a), ctx.src))
+        label, targets = f"{name} (inputFile option)", [object_props(o, ctx.src)["inputFile"]]
     elif name in CP_EXEC_NAMES and (r in ctx.cp_ns or (not recv and name in ctx.cp_fns)):
         cwd = next((object_props(unwrap(a), ctx.src).get("cwd") for a in args[1:]
                     if unwrap(a) is not None and unwrap(a).type == "object" and "cwd" in object_props(unwrap(a), ctx.src)), None)
@@ -613,7 +622,7 @@ def rule_path(node, ctx: Ctx, out):
 
 
 def rule_ssrf(node, ctx: Ctx, out):
-    if node.type != "call_expression":
+    if node.type not in {"call_expression", "new_expression"}:
         return
     recv, name = callee(node, ctx.src)
     args = call_args(node)
@@ -621,7 +630,10 @@ def rule_ssrf(node, ctx: Ctx, out):
         return
     r = recv.split(".")[-1]
     url = None
-    if not recv and name in HTTP_CLIENT_FNS:
+    if node.type == "new_expression":
+        if name in {"WebSocket", "ws", "EventSource"} and re.search(r"websocket|['\"]ws['\"]|eventsource|WebSocket", ctx.code):
+            url = args[0]  # new WebSocket(url): outbound connection to a caller-chosen host
+    elif not recv and name in HTTP_CLIENT_FNS:
         url = args[0]
     elif name in HTTP_CLIENT_METHODS and r in HTTP_CLIENT_RECEIVERS:
         url = args[0]
@@ -774,7 +786,7 @@ def rule_xss_response(node, ctx: Ctx, out):
     origin = ctx.taint.taint_at(node, a)
     if not origin:
         return
-    html_like = "<" in literal_text(a, ctx.src) or a.type in {"identifier", "member_expression", "subscript_expression"}
+    html_like = "<" in literal_text(a, ctx.src) or a.type in {"identifier", "member_expression", "subscript_expression"} or         (a.type == "call_expression" and callee(a, ctx.src)[1] in {"format", "sprintf", "printf"} and "<" in node_text(a, ctx.src))
     text_like = a.type in {"binary_expression", "template_string"}
     if html_like or text_like:
         out.append(_f("XSS_RAW_HTML", node, "high" if html_like else "low", confidence=1.0 if html_like else 0.6,
@@ -1579,7 +1591,7 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "mongo": any(f".{m}(" in code for m in MONGO_METHODS),
         "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns or ctx.pathlib_ns or ctx.cp_ns or ctx.cp_fns) or "sendFile" in code or "download(" in code
               or "require(" in code or ".pdf(" in code or ".screenshot(" in code,
-        "http": any(k in code for k in ("fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(",
+        "http": any(k in code for k in ("WebSocket", "new ws(", "EventSource", "fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(",
                                         "fromURL(", ".goto(", ".navigate(")),
         "redirect": "redirect" in code or "location" in code,
         "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust",

@@ -26,3 +26,14 @@ app.post("/node", (req, res) => {
   store["fixed"].label = req.body.label; // SAFE: constant key
   res.end();
 });
+
+function locationObject() {
+  $(location); // SAFE: wraps the location object
+  window.location = window.location.toString().split("?")[0] + "?x=1"; // SAFE: own URL
+}
+
+function safeTwins() {
+  new DOMParser().parseFromString(document.location.search, "application/xml"); // SAFE: not parsed as HTML
+  $.jGrowl("fixed message"); // SAFE
+  return new Handlebars.SafeString("<b>fixed</b>"); // SAFE
+}
