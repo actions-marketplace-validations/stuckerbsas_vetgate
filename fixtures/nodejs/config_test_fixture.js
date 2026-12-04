@@ -57,6 +57,11 @@ function login(user, password) {
   console.log(user.encryptedPassword); // SAFE: encrypted value
   const plain_password = decrypt(user.blob);
   console.log(plain_password); // EXPECT: LOG_SENSITIVE_DATA
+  const prefixed_password = "pw:" + password;
+  console.log(prefixed_password); // EXPECT: LOG_SENSITIVE_DATA
+  let reused_password = "123";
+  reused_password = password;
+  console.log(reused_password); // EXPECT: LOG_SENSITIVE_DATA
 }
 
 // ---------------- INSECURE_COOKIE

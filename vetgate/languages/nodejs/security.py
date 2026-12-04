@@ -45,9 +45,9 @@ SENSITIVE_NAME_RE = re.compile(r"(?i)^(?:.*_)?(?:password|passwd|pwd|secret|clie
                                r"authorization)$|(?-i:^[A-Za-z0-9]*"
                                r"(?:Password|Passwd|Secret|ApiKey|PrivateKey|AccessToken|RefreshToken|ConnectionString)$)")
 NOT_SENSITIVE_RE = re.compile(r"(?i)id$|count|length|type|expir|name$|url$|header|provider|policy|status|path|hash$|"
-                              r"^_?(?:encrypted|encoded|hashed|crypted|masked|redacted|obfuscated)")
-# a local whose value is a literal (a fixed sample) or a hash / encryption of the secret
-LOG_SAFE_INIT_RE = re.compile(r"(?i)^(?:['\"`][^'\"`]*['\"`]|\d+|(?:await\s+)?[\w.$]*(?:hash|bcrypt|scrypt|encrypt|digest|mask|redact)\w*\()")
+                              r"^_?(?:encrypted|hashed|masked|redacted)")
+# callee names of one-way / masking transforms (a whole-call initializer, checked on the AST)
+LOG_SAFE_FN_RE = re.compile(r"^(?:hash\w*|\w*Hash(?:Sync)?|bcrypt\w*|scrypt\w*|encrypt\w*|digest|mask\w*|redact\w*)$")
 SECRET_KEY_RE = re.compile(r"(?i)^(?:secret|client_?secret|jwt_?secret|session_?secret|api_?key|apikey|password|"
                            r"private_?key|access_?token|auth_?token|signing_?key|token_?secret|cookie_?secret)$")
 SECRET_SUFFIX_RE = re.compile(r"(?i)^[a-z0-9_.$]*?(?:secret|password|passwd|api_?key|private_?key|access_?token|"
@@ -789,6 +789,23 @@ def rule_random(node, ctx: Ctx, out):
                   reason="Math.random() is predictable; tokens, codes and passwords built from it can be guessed. Use crypto.randomBytes / randomUUID / getRandomValues."))
 
 
+def _log_safe_init(ctx: Ctx, ident, init) -> bool:
+    """`const x = <literal>` or `const x = [await] hash(...)` / bcrypt.hashSync(...) (whole initializer), and x is
+    never reassigned before the log call."""
+    decl = init.parent.parent if init.parent is not None else None
+    if decl is None or decl.type != "lexical_declaration" or not node_text(decl, ctx.src).startswith("const"):
+        return False
+    v = unwrap(init)
+    if v is not None and v.type == "await_expression" and v.named_children:
+        v = unwrap(v.named_children[0])
+    if v is None:
+        return False
+    if v.type in {"string", "number"} or (v.type == "template_string" and
+                                          not any(c.type == "template_substitution" for c in v.children)):
+        return True
+    return v.type == "call_expression" and bool(LOG_SAFE_FN_RE.match(callee(v, ctx.src)[1] or ""))
+
+
 def rule_logs(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -813,7 +830,7 @@ def rule_logs(node, ctx: Ctx, out):
                         continue
                     if n.type == "identifier":
                         init = _local_value(ctx, n)
-                        if init is not None and LOG_SAFE_INIT_RE.match(node_text(init, ctx.src).strip()):
+                        if init is not None and _log_safe_init(ctx, n, init):
                             continue  # const sample_password = "123" / const stored = bcrypt.hash(password)
                     names.append(nm)
     if names:
