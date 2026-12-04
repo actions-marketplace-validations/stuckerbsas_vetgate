@@ -570,6 +570,13 @@ class TaintAnalyzer:
             if name in STRING_PASSTHROUGH and fn is not None and fn.type == "member_access_expression":
                 recv = fn.child_by_field_name("expression")
                 return self.leading_taint(recv, taint) if recv is not None else None
+            if name == "Format" and fn is not None and node_text(fn, self.src).replace(" ", "") in {
+                    "string.Format", "String.Format", "System.String.Format"}:
+                fargs = call_arguments(expr)
+                lead = re.match(r'@?"\s*\{(\d+)', node_text(fargs[0], self.src)) if fargs else None
+                if lead and int(lead.group(1)) + 1 < len(fargs):  # string.Format("{0}.asp?x", url): url leads
+                    return self.leading_taint(fargs[int(lead.group(1)) + 1], taint)
+                return None
             if name in {"Get", "GetValues"} and fn is not None and fn.type == "member_access_expression":
                 recv = fn.child_by_field_name("expression")  # Request.Params.Get("x"), Request.Form.Get("x")
                 if recv is not None and REQUEST_SOURCE_RE.search(node_text(recv, self.src)):

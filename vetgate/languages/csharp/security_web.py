@@ -33,8 +33,11 @@ SSRF_GUARDS = [re.compile(p) for p in (
     r"\bIs(?:Allowed|Trusted|Safe|Valid)\w*\(", r"\.StartsWith\(",
 )]
 REDIRECT_METHODS = {"Redirect", "RedirectPermanent", "RedirectPreserveMethod", "RedirectPermanentPreserveMethod"}
+LOCATION_HEADER_METHODS = {"Add", "Append", "AddHeader", "AppendHeader", "SetCommaSeparatedValues",
+                           "AppendCommaSeparatedValues", "TryAdd"}
 REDIRECT_GUARDS = [re.compile(p) for p in (
-    r"IsLocalUrl\(", r"\.StartsWith\(", r"\b\w*(?:Allow|allow|Trusted|trusted)\w*\s*\.\s*Contains\(",
+    r"IsLocalUrl\(", r"IsUrlLocalToHost\(", r"\.StartsWith\(",
+    r"(?i)\b\w*(?:allow|trusted|valid|whitelist|known|permitted)\w*\s*\.\s*Contains(?:Key)?\(",
     r"\bIs(?:Allowed|Trusted|Safe|Valid|Local)\w*\(", r"UriKind\.Relative", r"\.Host\b",
 )]
 HTML_TYPE_RE = re.compile(r'"\s*text/html', re.IGNORECASE)
@@ -92,12 +95,49 @@ def _guarded(taint: TaintAnalyzer, scope, patterns) -> set[str]:
     return taint.guarded_names(scope, patterns) if scope is not None else set()
 
 
-def _leading(node, expr, ctx, guards):
+def _leading(node, expr, ctx, guards, flow: bool = False):
     taint, scope = _taint_ctx(node, ctx)
     if scope is None or expr is None:
         return None
-    lead = {k: v for k, v in taint.tainted(scope, "leading").items() if k not in _guarded(taint, scope, guards)}
+    guarded = _guarded_at(taint, scope, node, guards) if flow else _guarded(taint, scope, guards)
+    lead = {k: v for k, v in taint.tainted(scope, "leading").items() if k not in guarded}
     return taint.leading_taint(expr, lead)
+
+
+NEGATED_RE = re.compile(r"!(?!=)|==\s*false|\bis\s+false\b")
+EXITS = {"return_statement", "throw_statement", "throw_expression", "break_statement", "continue_statement"}
+
+
+def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
+    """Names a guard protects at this sink: an enclosing if/while whose condition is the check, an earlier if whose
+    branch exits (`if (!IsLocalUrl(u)) return ...;`), or an earlier statement that stores / asserts the check. A
+    check wrapped around a different use of the same variable does not cover this one."""
+    src = taint.src
+    names: set[str] = set()
+
+    def take(cond):
+        if cond is not None and any(p.search(node_text(cond, src)) for p in patterns):
+            names.update(node_text(i, src) for i in iter_nodes(cond) if i.type == "identifier")
+
+    a = sink.parent
+    while a is not None and a.id != scope.id:
+        if a.type in {"if_statement", "while_statement", "conditional_expression"}:
+            take(a.child_by_field_name("condition"))
+        a = a.parent
+    body = scope.child_by_field_name("body") or scope
+    for n in iter_nodes(body):
+        if n.end_byte > sink.start_byte:
+            continue
+        if n.type == "if_statement":
+            branch = n.child_by_field_name("consequence")
+            cond = n.child_by_field_name("condition")
+            # only a failed check exits: `if (!IsLocalUrl(u)) return`, not `if (IsLocalUrl(u)) return Redirect(u)`
+            if branch is not None and cond is not None and NEGATED_RE.search(node_text(cond, src)) and (
+                    branch.type in EXITS or any(c.type in EXITS for c in iter_nodes(branch))):
+                take(cond)
+        elif n.type in {"local_declaration_statement", "expression_statement"}:
+            take(n)
+    return names
 
 
 def _is_literal_true_lambda(expr, src: bytes) -> bool:
@@ -245,6 +285,14 @@ def rule_open_redirect(node, src: bytes, ctx: dict, out: list):
         args = call_arguments(node)
         if name in REDIRECT_METHODS and args and recv.split(".")[-1] in {"", "Results", "TypedResults", "Response", "this", "base"}:
             target = args[0]
+        elif name in LOCATION_HEADER_METHODS and len(args) >= 2 and recv.split(".")[-1] in {"Headers", "Response"} \
+                and node_text(args[0], src).strip('@"').lower() == "location":
+            target = args[1]  # Response.Headers.Append("Location", x) / Response.AddHeader("Location", x)
+    elif node.type == "assignment_expression":
+        lname, right, _ = _assignment_parts(node, src)
+        left = node.child_by_field_name("left")
+        if lname == "Location" and left is not None and re.search(r"(?i)headers|response", node_text(left, src)):
+            target = right  # Response.Headers.Location = x / typedHeaders.Location = new Uri(x)
     elif node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")
         if ctype is not None and node_text(ctype, src).split(".")[-1] in {"RedirectResult"}:
@@ -252,7 +300,7 @@ def rule_open_redirect(node, src: bytes, ctx: dict, out: list):
             target = args[0] if args else None
     if target is None:
         return
-    origin = _leading(node, target, ctx, REDIRECT_GUARDS)
+    origin = _leading(node, target, ctx, REDIRECT_GUARDS, flow=True)
     if origin:
         out.append(make_finding(
             "OPEN_REDIRECT", line_of(node), severity=RULE_SEVERITY["OPEN_REDIRECT"],
@@ -486,7 +534,7 @@ def run(node, src: bytes, ctx: dict, out: list, hints: dict):
     t = node.type
     if t in {"invocation_expression", "object_creation_expression", "assignment_expression"} and hints["http"]:
         rule_ssrf(node, src, ctx, out)
-    if t in {"invocation_expression", "object_creation_expression"} and hints["redirect"]:
+    if t in {"invocation_expression", "object_creation_expression", "assignment_expression"} and hints["redirect"]:
         rule_open_redirect(node, src, ctx, out)
     if t in {"invocation_expression", "object_creation_expression", "cast_expression"} and hints["html"]:
         rule_xss_raw_html(node, src, ctx, out)
