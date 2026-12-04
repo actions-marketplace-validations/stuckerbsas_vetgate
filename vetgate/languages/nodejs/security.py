@@ -835,6 +835,8 @@ def _dom_url_sink(node, recv, name, args, ctx: Ctx, out) -> bool:
             return False
     elif name == "importScripts" and (not recv or recv in {"self", "window", "globalThis"}) and args:
         target, label = args[0], "importScripts"
+    elif name == "navigate" and recv == "navigation" and args:
+        target, label = args[0], "navigation.navigate()"
     elif name in {"push", "replace"} and args and recv.split(".")[-1] in {"history", "myHistory", "router", "browserHistory"}:
         target, label, sev = args[0], f"{recv}.{name}()", "low"
     elif name == "setAttribute" and len(args) >= 2 and attr_key(args[0]) in URL_ATTR_NAMES:
@@ -874,7 +876,14 @@ def rule_dom_xss(node, ctx: Ctx, out):
     value, label = None, None
     if node.type == "new_expression":
         recv, name = callee(node, ctx.src)
-        _dom_url_sink(node, recv, name, call_args(node), ctx, out)
+        nargs = call_args(node)
+        if name == "SafeString" and nargs and not is_constant(nargs[0], ctx.consts, ctx.src):
+            origin = ctx.taint.taint_at(node, nargs[0])
+            if origin:
+                out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard="Handlebars SafeString marks the value as trusted markup",
+                              sink="DOM (Handlebars.SafeString)", reason="The value skips template escaping and is written as markup."))
+            return
+        _dom_url_sink(node, recv, name, nargs, ctx, out)
         return
     if node.type == "assignment_expression":
         left = node.child_by_field_name("left")
@@ -906,6 +915,12 @@ def rule_dom_xss(node, ctx: Ctx, out):
             value, label = args[0], "document.write"
         elif name in ANGULAR_BYPASS and args:
             value, label = args[0], name  # Angular DomSanitizer.bypassSecurityTrust*
+        elif name == "parseFromString" and len(args) > 1 and re.search(r"html", node_text(args[1], ctx.src)) and "xmldom" not in ctx.code:
+            value, label = args[0], "parseFromString"  # new DOMParser().parseFromString(x, ...): markup / XML parsed from the value
+        elif name == "jGrowl" and recv in {"$", "jQuery"} and args:
+            value, label = args[0], "$.jGrowl"  # jGrowl renders its message as HTML
+        elif name in {"setInnerHTMLUnsafe", "setOuterHTMLUnsafe"} and len(args) >= 2:
+            value, label = args[1], f"WinJS {name}"
         elif args and (name in {"createContextualFragment", "trustAsHtml", "trustAsCss", "trustAsJs",
                                 "trustAsResourceUrl"} or (name == "trustAs" and len(args) >= 2)):
             value, label = args[-1], name  # range.createContextualFragment(x) / AngularJS $sce.trustAs*(x)
@@ -938,6 +953,8 @@ def rule_dom_xss(node, ctx: Ctx, out):
                 first = first.child_by_field_name("left")
             markup = first is not None and first.type == "string" and node_text(first, ctx.src).strip("'\"`").lstrip().startswith("<")
             origin = ctx.taint.taint_at(node, value, "leading") or (markup and ctx.taint.taint_at(node, value))
+            if origin and "(location object)" in origin:
+                return  # $(location) wraps the object, it does not parse it
             if origin and not _sanitized_call(value, ctx):
                 out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard="$(...) parses a string starting with '<' as HTML",
                               sink="DOM (jQuery $(html))", reason="URL / request data passed to $() creates attacker-controlled elements and runs their scripts."))
@@ -1024,6 +1041,9 @@ def rule_proto_pollution(node, ctx: Ctx, out):
                 return
     elif node.type == "assignment_expression":
         left = node.child_by_field_name("left")
+        if left is not None and left.type == "member_expression":
+            _proto_single_key(node, left, ctx, out)
+            return
         if left is None or left.type != "subscript_expression":
             return
         inner = left.child_by_field_name("object")
@@ -1040,6 +1060,32 @@ def rule_proto_pollution(node, ctx: Ctx, out):
                           guard="nested obj[key1][key2] = value with request-controlled keys",
                           sink="object graph (dynamic property write)",
                           reason="key1='__proto__' makes the write land on Object.prototype. Reject __proto__/constructor/prototype keys or use Map."))
+
+
+PROTO_SINGLE_GUARDS = [re.compile(p) for p in (r"hasOwn", r"__proto__", r"\bconstructor\b", r"\.includes\(", r"\.has\(",
+                                                 r"\.startsWith\(", r"Object\.keys\(")]
+
+
+def _proto_single_key(node, left, ctx: Ctx, out):
+    """`obj[key].prop = value` with a request-controlled key: key='__proto__' writes to Object.prototype. Low: in-memory
+    stores (`users[id].name = ...`) look the same."""
+    inner = left.child_by_field_name("object")
+    if inner is None or inner.type != "subscript_expression":
+        return
+    base, key = inner.child_by_field_name("object"), inner.child_by_field_name("index")
+    if base is None or key is None or base.type not in {"identifier", "member_expression"} or "this" == node_text(base, ctx.src):
+        return
+    scope = ctx.taint.scope_of(node)
+    origin = ctx.taint.taint_at(node, key)
+    if not origin or "HTTP request data" not in origin:
+        return
+    names = {node_text(i, ctx.src) for i in iter_nodes(key) if i.type == "identifier"}
+    if names & ctx.taint.guarded_names(scope, PROTO_SINGLE_GUARDS, at=node):
+        return
+    out.append(_f("PROTOTYPE_POLLUTION", node, "low", confidence=0.5, source=origin,
+                  guard="property write through obj[requestKey] without rejecting __proto__ / constructor",
+                  sink="object graph (obj[key].prop = value)",
+                  reason="key='__proto__' makes the write land on Object.prototype. Reject __proto__/constructor/prototype keys, use Map, or Object.create(null)."))
 
 
 PROTO_KEY_GUARD_RE = re.compile(r"(?i)(?:unsafe|dangerous|forbidden|blocked|reserved)_?keys?|is_?safe_?\w*key|"
