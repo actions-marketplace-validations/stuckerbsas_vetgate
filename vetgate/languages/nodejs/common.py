@@ -537,7 +537,8 @@ class TaintAnalyzer:
                 if hit and name not in {"test", "includes", "startsWith", "endsWith", "has", "indexOf", "match"}:
                     return hit
             args = call_args(expr)
-            if name in STRING_BUILDERS or (t == "new_expression" and name in {"URL", "String"}):
+            if name in STRING_BUILDERS or (t == "new_expression" and name in {"URL", "String"}) or \
+                    (name == "parse" and recv.split(".")[-1] in {"url", "querystring", "qs"}):  # url.parse(req.url, true)
                 for a in args:
                     hit = self.expr_taint(a, taint, aliases)
                     if hit:
@@ -619,6 +620,11 @@ class TaintAnalyzer:
         if t in {"identifier", "member_expression", "subscript_expression", "call_expression"} and \
                 re.match(r"^(?:(?:req|request|ctx)\.(?:originalUrl|url|path|baseUrl)|(?:window\.|document\.)?location\.(?:href|pathname|origin)|document\.URL)\b", node_text(expr, self.src)):
             return None  # path of this server's own request: same origin
+        if t == "member_expression":  # new URL(a, b).href follows the URL's origin; .pathname/.search never do
+            obj, prop = unwrap(expr.child_by_field_name("object")), expr.child_by_field_name("property")
+            if obj is not None and obj.type == "new_expression" and callee(obj, self.src)[1] == "URL" and prop is not None:
+                p = node_text(prop, self.src)
+                return self.leading_taint(obj, taint, aliases) if p in {"href", "origin", "host", "hostname"} else None
         if t in {"identifier", "member_expression", "subscript_expression"}:
             return self.expr_taint(expr, taint, aliases)
         if t == "template_string":
@@ -648,8 +654,13 @@ class TaintAnalyzer:
             recv, name = callee(expr, self.src)
             args = call_args(expr)
             if name == "URL" and args:
-                # new URL(path, base): the base fixes the origin unless path is absolute; flag only single-arg
-                return self.leading_taint(args[0], taint, aliases) if len(args) == 1 else None
+                # new URL(path, base): an absolute path decides the origin; a relative literal path leaves it to base
+                hit = self.leading_taint(args[0], taint, aliases)
+                a0 = unwrap(args[0])
+                if not hit and len(args) > 1 and a0 is not None and a0.type == "string" and \
+                        not re.match(r"^['\"]\s*(?:[a-zA-Z][\w+.-]*:|//)", node_text(a0, self.src)):
+                    hit = self.leading_taint(args[1], taint, aliases)
+                return hit
             src_hit = self.source_of(expr, aliases)
             if src_hit:
                 return src_hit

@@ -69,6 +69,9 @@ RANDOM_BENIGN_RE = re.compile(r"(?i)jitter|delay|backoff|retry|sample|shuffle|co
                               r"noise|animation|position|width|height|offset|percent|chart|mock|avatar|placeholder")
 PATH_GUARDS = [re.compile(p) for p in (r"\.includes\(\s*['\"]\.\.", r"\.startsWith\(", r"\.test\(", r"\bisValid\w*\(",
                                          r"\b\w*(?:allow|Allow|whitelist|Whitelist)\w*\.(?:includes|has)\(")]
+# .replace(/\.\./g, '') / .replace(/[..]/g, "") / .replace(/^(\.\.[\/\\])+/, ''): removes dots from a path
+DOT_STRIP_RE = re.compile(r"\.replace(?:All)?\(\s*/(?:[^/\\\n\[]|\\.|\[[^\]\n]*\])*?(?:\\\.|\[[^\]\n]*\.[^\]\n]*\])"
+                          r"(?:[^/\\\n\[]|\\.|\[[^\]\n]*\])*/[a-z]*\s*,\s*(?:''|\"\"|``)\s*\)")
 URL_GUARDS = [re.compile(p) for p in (r"\.hostname\b", r"\.host\b", r"\.origin\b", r"\.startsWith\(",
                                         r"\b\w*(?:allow|Allow|trusted|Trusted|whitelist)\w*\.(?:includes|has)\(",
                                         r"\bis\w*(?:Allowed|Authori[sz]ed|Safe|Trusted|Valid|Local|Relative|Whitelisted)\w*\(", r"\bvalidate\w*(?:Url|Uri|Redirect)\w*\(")]
@@ -355,9 +358,13 @@ def rule_path(node, ctx: Ctx, out):
     if re.search(r"\.resolve\(|\.normalize\(", body) and ".startsWith(" in body:
         return
     guarded = ctx.taint.guarded_names(scope, PATH_GUARDS)
+    # p = p.replace(/\.\./g, ''): the dots are stripped before the path is used
+    guarded |= {m.group(1) for m in re.finditer(rf"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*\1{DOT_STRIP_RE.pattern}", body)}
     taint = ctx.taint.tainted_excluding(scope, "any", guarded)
     aliases = ctx.taint.request_aliases(scope)
     for t in targets:
+        if DOT_STRIP_RE.search(node_text(t, ctx.src)):
+            continue
         origin = ctx.taint.expr_taint(t, taint, aliases)
         if origin:
             out.append(_f("PATH_TRAVERSAL", node, "high", source=origin,
@@ -381,10 +388,18 @@ def rule_ssrf(node, ctx: Ctx, out):
         url = args[0]
     elif name in HTTP_CLIENT_METHODS and r in HTTP_CLIENT_RECEIVERS:
         url = args[0]
+    elif name == "fromURL" and r == "JSDOM":
+        url = args[0]
+    elif (name == "goto" and r in {"page", "Page"}) or (name == "navigate" and r == "Page"):
+        url = args[0]  # puppeteer page.goto(url), chrome-remote-interface client.Page.navigate({ url })
     if url is None:
         return
     u = unwrap(url)
-    if u is not None and u.type == "object":
+    if u is not None and u.type == "identifier":  # options = {}; options.url = x; request(options)
+        field = _object_field(ctx, u, node, {"url", "uri", "baseURL"})
+        if field is not None:
+            url = field
+    elif u is not None and u.type == "object":
         url = object_props(u, ctx.src).get("url") or object_props(u, ctx.src).get("baseURL")
         if url is None:
             return
@@ -400,6 +415,38 @@ def rule_ssrf(node, ctx: Ctx, out):
                       reason=("The server fetches a URL chosen by the caller: internal services, cloud metadata "
                               "(169.254.169.254) and localhost admin ports become reachable. Fix the base URL and "
                               "allowlist hosts.")))
+
+
+def _object_field(ctx: Ctx, ident, call, fields: set[str]):
+    """Value stored in a field of the local object `ident` before `call`: `{ url: x }` initializer or `o.url = x`
+    (last write wins), searched in this function and the enclosing ones. None when ident is not such an object."""
+    name = node_text(ident, ctx.src)
+    scope = enclosing(call, FUNCTION_LIKE)
+    while True:
+        best, is_obj = None, False
+        for d in iter_nodes(scope if scope is not None else ctx.root, FUNCTION_LIKE):
+            if d.start_byte >= call.start_byte:
+                break
+            if d.type == "variable_declarator":
+                n, val = d.child_by_field_name("name"), unwrap(d.child_by_field_name("value"))
+                if n is not None and node_text(n, ctx.src) == name:
+                    is_obj = val is not None and val.type == "object"
+                    best = None
+                    if is_obj:
+                        props = object_props(val, ctx.src)
+                        best = next((props[f] for f in fields if f in props), None)
+            elif d.type == "assignment_expression":
+                left = d.child_by_field_name("left")
+                if left is not None and left.type == "member_expression":
+                    obj, prop = left.child_by_field_name("object"), left.child_by_field_name("property")
+                    if obj is not None and node_text(obj, ctx.src) == name and prop is not None and \
+                            node_text(prop, ctx.src) in fields:
+                        best = d.child_by_field_name("right")
+        if is_obj or best is not None:
+            return best
+        if scope is None:
+            return None
+        scope = enclosing(scope, FUNCTION_LIKE)
 
 
 def rule_redirect(node, ctx: Ctx, out):
