@@ -792,7 +792,9 @@ def module_bindings(root, src: bytes, modules: set[str]) -> tuple[set[str], set[
 
 TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e", "cypress", "playwright", "__mocks__",
              "fixtures", "mocks", "stories", "storybook", "evaluations", "evals"}
-TEST_DIR_RE = re.compile(r"^[\w.@-]*[-_](?:tests?|test[-_]?utils|test[-_]?helpers|testing)$|^test[-_]?(?:utils|helpers|support)$")
+TEST_DIR_RE = re.compile(r"^(?:[\w.@-]+[-_])?test[-_]?(?:utils|helpers|support)$|"
+                         r"^(?:api|app|e2e|unit|integration|acceptance|functional|smoke|nodes|playwright|cypress)"
+                         r"[-_](?:tests?|testing)$")
 
 
 def is_test_file(path: Path) -> bool:
@@ -800,7 +802,7 @@ def is_test_file(path: Path) -> bool:
     if parts & TEST_DIRS:
         return True
     # test packages and helpers: app-tests/, integration-tests/, frontend-test-utils/, test-helpers/
-    if any(TEST_DIR_RE.search(p) for p in list(parts)[:-1] if p != path.name.lower()):
+    if any(TEST_DIR_RE.fullmatch(p.lower()) for p in path.parts[-5:-1]):  # nearest folders only, in order
         return True
     name = path.name.lower()
     if re.match(r"^(?:playwright|vitest|jest|cypress|karma)(?:\.\w+)?\.config\.[cm]?[jt]s$", name):
