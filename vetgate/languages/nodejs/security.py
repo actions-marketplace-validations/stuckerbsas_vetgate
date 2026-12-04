@@ -342,6 +342,16 @@ def _filter_field_source(ctx: Ctx, ident, call, taint, aliases):
         scope = enclosing(scope, FUNCTION_LIKE)
 
 
+def _dot_stripped(t, src: bytes) -> bool:
+    """The target had its dots stripped. A leading-only strip (`^(../)+`) is not enough without a normalize()."""
+    text = node_text(t, src)
+    if not DOT_STRIP_RE.search(text):
+        return False
+    if re.search(r"\.replace(?:All)?\(\s*/\^", text) and "normalize(" not in text:
+        return False
+    return True
+
+
 def rule_path(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -375,15 +385,18 @@ def rule_path(node, ctx: Ctx, out):
     if scope is None:
         return
     body = node_text(scope, ctx.src)
-    if re.search(r"\.resolve\(|\.normalize\(", body) and ".startsWith(" in body:
+    before = ctx.src[scope.start_byte:node.start_byte].decode("utf-8", errors="ignore")
+    # resolve/normalize + a startsWith check that actually covers this call (inside it, or before it with an early exit)
+    if re.search(r"\.resolve\(|\.normalize\(", before) and \
+            ctx.taint.guarded_names(scope, [re.compile(r"\.startsWith\(")], at=node):
         return
-    guarded = ctx.taint.guarded_names(scope, PATH_GUARDS)
+    guarded = ctx.taint.guarded_names(scope, PATH_GUARDS, at=node)
     # p = p.replace(/\.\./g, ''): the dots are stripped before the path is used
     guarded |= {m.group(1) for m in re.finditer(rf"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*\1{DOT_STRIP_RE.pattern}", body)}
     taint = ctx.taint.tainted_excluding(scope, "any", guarded)
     aliases = ctx.taint.request_aliases(scope)
     for t in targets:
-        if DOT_STRIP_RE.search(node_text(t, ctx.src)):
+        if _dot_stripped(t, ctx.src):
             continue
         origin = ctx.taint.expr_taint(t, taint, aliases)
         if origin:

@@ -724,7 +724,37 @@ class TaintAnalyzer:
         self._summaries[key] = out
         return out
 
-    def guarded_names(self, scope, patterns) -> set[str]:
+    def _exits(self, node) -> bool:
+        """The branch leaves the function / loop (return, throw, break, continue, process.exit, a response call)."""
+        for n in iter_nodes(node, FUNCTION_LIKE):
+            if n.type in {"return_statement", "throw_statement", "break_statement", "continue_statement"}:
+                return True
+            if n.type == "call_expression":
+                recv, name = callee(n, self.src)
+                if name in {"next", "exit", "abort", "sendStatus", "redirect", "end", "send", "json", "status"} and                         (not recv or recv.split(".")[0] in {"res", "response", "reply", "ctx", "process"}):
+                    return True
+        return False
+
+    def guard_applies(self, node, cond, at) -> bool:
+        """Does the check `node` (an if/while with condition `cond`) protect the position `at`?
+        Inside its branches (not the branch the check rejects), or after it when a branch leaves the function."""
+        if node.start_byte <= at.start_byte and at.end_byte <= node.end_byte:
+            ctext = re.sub(r"\s+", "", node_text(cond, self.src))
+            neg = re.match(r"^\(+!(?!=)", ctext) is not None and not re.search(r"\|\||&&", ctext)
+            if neg and node.type == "if_statement":
+                cons = node.child_by_field_name("consequence")
+                if cons is not None and cons.start_byte <= at.start_byte and at.end_byte <= cons.end_byte:
+                    return False  # `if (!isSafe(p)) { use(p) }`: wrong polarity
+            return True
+        if node.end_byte > at.start_byte:
+            return False
+        if node.type == "while_statement":
+            return True
+        cons, alt = node.child_by_field_name("consequence"), node.child_by_field_name("alternative")
+        return alt is not None or (cons is not None and self._exits(cons))
+
+    def guarded_names(self, scope, patterns, at=None) -> set[str]:
+        """Names mentioned by a check that matches `patterns`. With `at`, only checks that protect that position."""
         if scope is None:
             return set()
         body = scope.child_by_field_name("body") or scope
@@ -733,10 +763,15 @@ class TaintAnalyzer:
             cond = None
             if n.type in {"if_statement", "while_statement"}:
                 cond = n.child_by_field_name("condition")
+                if cond is not None and at is not None and not self.guard_applies(n, cond, at):
+                    continue
             elif n.type == "call_expression":
                 _, name = callee(n, self.src)
                 if re.match(r"(?i)^(?:validate|assert|ensure|check|guard)", name or ""):
                     cond = n
+                    if at is not None and n.end_byte > at.start_byte and not (
+                            n.start_byte <= at.start_byte and at.end_byte <= n.end_byte):
+                        continue
             if cond is None:
                 continue
             ctext = node_text(cond, self.src)
