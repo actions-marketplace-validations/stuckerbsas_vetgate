@@ -69,3 +69,10 @@ export async function allowListedAction(task: string) {
   const spec = allowed[parsed.action];
   if (spec) execFile(spec[0], spec[1]);
 }
+
+export async function extractTitle(task: string) {
+  const resp = await openai.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: task }] });
+  const text = resp.choices[0].message.content;
+  const jsonMatch = /\{[\s\S]*\}/.exec(text); // SAFE: regex match, not command execution
+  return jsonMatch ? jsonMatch[0] : "";
+}

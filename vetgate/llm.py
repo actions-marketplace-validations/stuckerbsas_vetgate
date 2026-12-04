@@ -44,7 +44,9 @@ VALIDATED_RE = re.compile(r"(?i)\b\w*schema\w*\.(?:safe)?parse\w*\s*\(|\bz\.\w+\
 SHELL_RE = re.compile(r"""^\s*['"](?:/bin/|/usr/bin/)?(?:bash|sh|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)['"]""")
 CALL_SINKS = [
     ("medium", "code / command execution",
-     re.compile(r"(?<![\w.])eval\s*\(|new\s+Function\s*\(|\bvm\.run\w*\s*\(|\b(?:exec|execSync|spawn|spawnSync|"
+     # exec/spawn bare or on a child_process binding only: /re/.exec(text) and db.exec(...) are not commands
+     re.compile(r"(?<![\w.])eval\s*\(|new\s+Function\s*\(|\bvm\.run\w*\s*\(|(?:(?<![\w.$])|\b(?:child_process|"
+                r"childProcess|cp|proc|shell|shelljs|execa)\.)(?:exec|execSync|spawn|spawnSync|"
                 r"execFile|execFileSync)\s*\(|Process\.Start\s*\(|CSharpScript\.\w+\s*\(|"
                 r"\b(?:shell_exec|system|passthru|proc_open|popen)\s*\(")),
     ("medium", "raw SQL",
