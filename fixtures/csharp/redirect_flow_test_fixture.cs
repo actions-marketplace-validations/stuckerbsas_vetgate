@@ -19,6 +19,33 @@ public sealed class RedirectFlowController : ControllerBase
         return Redirect(returnUrl); // EXPECT: OPEN_REDIRECT
     }
 
+    [HttpGet("ternary")]
+    public IActionResult Ternary([FromQuery] string u)
+        => Url.IsLocalUrl(u) ? Redirect(u) : Redirect("/");
+
+    [HttpGet("failing-branch")]
+    public IActionResult FailingBranch([FromQuery] string u)
+    {
+        if (Url.IsLocalUrl(u)) return Redirect("/home");
+        else return Redirect(u); // EXPECT: OPEN_REDIRECT
+    }
+
+    [HttpGet("stored")]
+    public IActionResult Stored([FromQuery] string u)
+    {
+        var ok = Url.IsLocalUrl(u);
+        if (!ok) return BadRequest();
+        return Redirect(u);
+    }
+
+    [HttpGet("invalid-list")]
+    public IActionResult InvalidList([FromQuery] string u)
+    {
+        if (InvalidTargets.Contains(u)) return BadRequest();
+        return Redirect(u); // EXPECT: OPEN_REDIRECT
+    }
+    private static readonly string[] InvalidTargets = { "//evil" };
+
     [HttpGet("checked")]
     public IActionResult Checked([FromQuery] string next)
     {

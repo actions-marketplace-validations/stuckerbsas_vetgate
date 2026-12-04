@@ -37,7 +37,7 @@ LOCATION_HEADER_METHODS = {"Add", "Append", "AddHeader", "AppendHeader", "SetCom
                            "AppendCommaSeparatedValues", "TryAdd"}
 REDIRECT_GUARDS = [re.compile(p) for p in (
     r"IsLocalUrl\(", r"IsUrlLocalToHost\(", r"\.StartsWith\(",
-    r"(?i)\b\w*(?:allow|trusted|valid|whitelist|known|permitted)\w*\s*\.\s*Contains(?:Key)?\(",
+    r"(?i)\b_?(?:s_|m_)?(?:allow(?:ed)?|trusted|valid|whitelist(?:ed)?|known|permitted|safe)\w*\s*\.\s*Contains(?:Key)?\(",
     r"\bIs(?:Allowed|Trusted|Safe|Valid|Local)\w*\(", r"UriKind\.Relative", r"\.Host\b",
 )]
 HTML_TYPE_RE = re.compile(r'"\s*text/html', re.IGNORECASE)
@@ -108,35 +108,91 @@ NEGATED_RE = re.compile(r"!(?!=)|==\s*false|\bis\s+false\b")
 EXITS = {"return_statement", "throw_statement", "throw_expression", "break_statement", "continue_statement"}
 
 
+def _check_polarity(cond, src: bytes, patterns) -> tuple[str | None, set[str]]:
+    """('pos' | 'neg', names) for the first guard check in cond: 'neg' when the check itself is negated
+    (`!IsLocalUrl(u)`, `IsLocalUrl(u) == false`), else 'pos'. (None, set()) when cond holds no check."""
+    for n in iter_nodes(cond):
+        if n.type not in {"invocation_expression", "member_access_expression", "identifier"}:
+            continue
+        txt = node_text(n, src)
+        if not any(p.search(txt) for p in patterns):
+            continue
+        neg, a = False, n
+        while a is not None and a.id != cond.id and a.parent is not None:
+            par = a.parent
+            if par.type == "prefix_unary_expression" and node_text(par, src).lstrip().startswith("!"):
+                neg = not neg
+            elif par.type == "binary_expression":
+                op = par.child_by_field_name("operator")
+                other = par.child_by_field_name("right") if par.child_by_field_name("left") == a else par.child_by_field_name("left")
+                if op is not None and other is not None and node_text(other, src) in {"false", "true"}:
+                    if (node_text(op, src) == "==") == (node_text(other, src) == "false"):
+                        neg = not neg
+                elif op is not None and node_text(op, src) == "||":
+                    return None, set()  # `IsLocal(u) || x`: the check alone does not decide the branch
+            elif par.type == "is_pattern_expression" and "false" in node_text(par, src):
+                neg = not neg
+            a = par
+        return ("neg" if neg else "pos"), {node_text(i, src) for i in iter_nodes(n) if i.type == "identifier"}
+    return None, set()
+
+
+def _exits(branch) -> bool:
+    return branch is not None and (branch.type in EXITS or any(c.type in EXITS for c in iter_nodes(branch)))
+
+
+def _inside(node, container) -> bool:
+    return container is not None and container.start_byte <= node.start_byte and node.end_byte <= container.end_byte
+
+
 def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
-    """Names a guard protects at this sink: an enclosing if/while whose condition is the check, an earlier if whose
-    branch exits (`if (!IsLocalUrl(u)) return ...;`), or an earlier statement that stores / asserts the check. A
-    check wrapped around a different use of the same variable does not cover this one."""
+    """Names a guard protects at this sink: the sink sits in the branch taken when the check passes (if/ternary/
+    while), or an earlier negated check exits (`if (!IsLocalUrl(u)) return ...;`, also through a stored bool
+    `var ok = IsLocalUrl(u); if (!ok) return;`), or an earlier assert-style call (EnsureLocal(u), ThrowIf...).
+    A check around a different use of the same variable, or a sink in the failing branch, is not covered."""
     src = taint.src
     names: set[str] = set()
-
-    def take(cond):
-        if cond is not None and any(p.search(node_text(cond, src)) for p in patterns):
-            names.update(node_text(i, src) for i in iter_nodes(cond) if i.type == "identifier")
-
     a = sink.parent
     while a is not None and a.id != scope.id:
-        if a.type in {"if_statement", "while_statement", "conditional_expression"}:
-            take(a.child_by_field_name("condition"))
+        if a.type in {"if_statement", "conditional_expression", "while_statement"}:
+            cond = a.child_by_field_name("condition")
+            pol, ids = _check_polarity(cond, src, patterns) if cond is not None else (None, set())
+            yes = a.child_by_field_name("consequence") or a.child_by_field_name("body")
+            no = a.child_by_field_name("alternative")
+            if (pol == "pos" and _inside(sink, yes)) or (pol == "neg" and _inside(sink, no)):
+                names |= ids
         a = a.parent
     body = scope.child_by_field_name("body") or scope
+    stored: dict[str, set[str]] = {}  # bool local -> names its initializer checks (positive polarity)
     for n in iter_nodes(body):
         if n.end_byte > sink.start_byte:
             continue
-        if n.type == "if_statement":
-            branch = n.child_by_field_name("consequence")
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name") or next((c for c in n.children if c.type == "identifier"), None)
+            vals = [c for c in n.children if c.is_named and (nm is None or c.id != nm.id)]
+            if nm is not None and vals:
+                pol, ids = _check_polarity(vals[-1], src, patterns)
+                if pol == "pos":
+                    stored[node_text(nm, src)] = ids
+        elif n.type == "if_statement":
             cond = n.child_by_field_name("condition")
-            # only a failed check exits: `if (!IsLocalUrl(u)) return`, not `if (IsLocalUrl(u)) return Redirect(u)`
-            if branch is not None and cond is not None and NEGATED_RE.search(node_text(cond, src)) and (
-                    branch.type in EXITS or any(c.type in EXITS for c in iter_nodes(branch))):
-                take(cond)
-        elif n.type in {"local_declaration_statement", "expression_statement"}:
-            take(n)
+            if cond is None or not _exits(n.child_by_field_name("consequence")):
+                continue
+            pol, ids = _check_polarity(cond, src, patterns)
+            if pol == "neg":
+                names |= ids
+            else:
+                ctext = re.sub(r"\s+", "", node_text(cond, src)).strip("()")
+                for var, vids in stored.items():
+                    if ctext in {f"!{var}", f"{var}==false", f"{var}isfalse"}:
+                        names |= vids
+        elif n.type == "expression_statement":
+            inv = next((c for c in n.children if c.type == "invocation_expression"), None)
+            if inv is not None:
+                _, mname = invocation_name(inv, src)
+                if mname.lower().startswith(("validate", "ensure", "assert", "throwif", "guard")):
+                    pol, ids = _check_polarity(inv, src, patterns)
+                    names |= ids
     return names
 
 
