@@ -1434,6 +1434,13 @@ def rule_secrets(node, ctx: Ctx, out):
         if pat.search(val):
             out.append(_secret(node, kind, ctx))
             return
+    mb = re.fullmatch(r"Basic\s+[A-Za-z0-9_.-]{3,}:([A-Za-z0-9_.!@#%^&*-]{6,})", val)
+    if mb and not PLACEHOLDER_RE.match(mb.group(1)) and len(set(mb.group(1))) > 3 and not _in_example(node, ctx) and not ctx.is_i18n:
+        out.append(_f("HARDCODED_SECRET", node, "low", confidence=0.5,
+                      source="Basic authorization header with a literal user:password (value redacted)",
+                      guard="credential written in source instead of read from the environment / a secret store",
+                      sink="HTTP Authorization header", reason="Anyone with the code gets the login. Read it from an env var or a secret manager."))
+        return
     m = CONN_URI_RE.search(val)
     if m and not PLACEHOLDER_RE.match(m.group("pw")) and not m.group("pw").startswith("${"):
         out.append(_secret(node, "connection URI with password", ctx))
@@ -1453,7 +1460,14 @@ def rule_secrets(node, ctx: Ctx, out):
     # AWS.config.update({ secretAccessKey })): the value may be a dev default, so it never blocks
     if ctx.is_i18n or _in_example(node, ctx) or PLACEHOLDER_RE.match(val) or val.startswith("${") or not val.strip():
         return
-    if key and CRED_CONFIG_KEY_RE.match(key) and p.type == "pair" and _in_call_args(p):
+    if key and p.type == "variable_declarator" and re.fullmatch(r"(?i)user(?:name)?|pass(?:word)?", key) and len(val) >= 3 and \
+            _literal_pair_in_scope(node, ctx):
+        # `const USER = "x"; const PASS = "y"` in one function: the two literals are a working login
+        out.append(_f("HARDCODED_SECRET", node, "low", confidence=0.4,
+                      source=f"string literal for '{key}' next to a literal login/password (value redacted)",
+                      guard="login name or password written in source together with its counterpart",
+                      sink="credential pair", reason="The pair is a working login for anyone with the code. Read both from env vars or a secret manager."))
+    elif key and CRED_CONFIG_KEY_RE.match(key) and p.type == "pair" and _in_call_args(p):
         out.append(_f("HARDCODED_SECRET", node, "low", confidence=0.5,
                       source=f"string literal for '{key}' in a client/auth configuration (value redacted)",
                       guard="credential written in source instead of read from the environment / a secret store",
@@ -1470,6 +1484,14 @@ def rule_secrets(node, ctx: Ctx, out):
                           guard="credential written in source instead of read from the environment / a secret store",
                           sink=f"auth call ({fname})",
                           reason="Anyone with the code gets the credential. Read it from an env var or a secret manager."))
+
+
+def _literal_pair_in_scope(node, ctx: Ctx) -> bool:
+    """The function around `node` declares both a user-name and a password variable from string literals."""
+    fn = enclosing(node, FUNCTION_LIKE)
+    text = node_text(fn, ctx.src) if fn is not None else ctx.code
+    return bool(re.search(r"(?i)\b(?:const|let|var)\s+user(?:name)?\s*=\s*['\"][^'\"]{3,}['\"]", text)) and \
+        bool(re.search(r"(?i)\b(?:const|let|var)\s+pass(?:word)?\s*=\s*['\"][^'\"\s]{6,}['\"]", text))
 
 
 CRED_CONFIG_KEY_RE = re.compile(r"^(?:password|passwd|pass|pwd|secret|clientSecret|client_secret|secretAccessKey|"
