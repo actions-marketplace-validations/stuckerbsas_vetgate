@@ -104,6 +104,26 @@ public sealed class RedirectFlowController : ControllerBase
         return Ok();
     }
 
+    public sealed class Model { public string ReturnUrl { get; set; } }
+
+    [HttpPost("member-reassign")]
+    public IActionResult MemberReassign([FromBody] Model m, [FromQuery] string evil)
+    {
+        if (Url.IsLocalUrl(m.ReturnUrl))
+        {
+            m.ReturnUrl = evil;
+            return Redirect(m.ReturnUrl); // EXPECT: OPEN_REDIRECT
+        }
+        return Ok();
+    }
+
+    [HttpGet("guard-variant")]
+    public IActionResult GuardVariant([FromQuery] string u)
+    {
+        Guard.Against(Url.IsLocalUrl(u), "x");
+        return Redirect(u); // EXPECT: OPEN_REDIRECT
+    }
+
     [HttpGet("checked")]
     public IActionResult Checked([FromQuery] string next)
     {

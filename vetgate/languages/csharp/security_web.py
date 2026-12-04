@@ -199,8 +199,8 @@ def _reassigned(body, names: set[str], after: int, before: int, src: bytes) -> s
         if n.type == "assignment_expression":
             left = n.child_by_field_name("left")
             if left is not None:
-                hit |= _ids(left, src) & names if left.type != "member_access_expression" else (
-                    {node_text(left, src)} & names)
+                # m.ReturnUrl = x / this.u = x: any identifier in the target (root object included) counts
+                hit |= (_ids(left, src) | {node_text(left, src).removeprefix("this.")}) & names
         elif n.type in {"postfix_unary_expression", "prefix_unary_expression"} and \
                 re.search(r"\+\+|--", node_text(n, src)):
             hit |= _ids(n, src) & names
@@ -270,11 +270,16 @@ def _guarded_at(taint: TaintAnalyzer, scope, sink, patterns) -> set[str]:
             recv, mname = invocation_name(inv, src)
             if recv.replace("global::", "").split(".")[-1] in ASSERT_RECEIVERS_SKIP:
                 continue
-            low = mname.lower()
-            if low.startswith("throwif"):
-                take(inv, False, n.end_byte, True)   # ThrowIf(!IsLocalUrl(u)): past it the check held
-            elif low.startswith(("ensure", "validate", "guard")):
-                take(inv, True, n.end_byte, True)
+            # exact polarity only, single boolean argument: ThrowIf(c) / ThrowIfTrue(c) refute c,
+            # ThrowIfFalse(c) / Ensure(c) / Ensure.True(c) / Guard.IsTrue(c) assert it; other variants do not count
+            if len(call_arguments(inv)) != 1:
+                continue
+            asserted = {"ThrowIf": False, "ThrowIfTrue": False, "ThrowIfFalse": True, "Ensure": True,
+                        "EnsureTrue": True, "True": True, "IsTrue": True}.get(mname)
+            if mname in {"True", "IsTrue"} and recv.split(".")[-1] not in {"Ensure", "Guard", "Requires"}:
+                asserted = None
+            if asserted is not None:
+                take(inv, asserted, n.end_byte, True)
     return names
 
 
