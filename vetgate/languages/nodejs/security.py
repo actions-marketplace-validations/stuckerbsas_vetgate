@@ -17,7 +17,9 @@ SQL_METHODS = {"query", "execute", "raw", "$queryRawUnsafe", "$executeRawUnsafe"
 PLACEHOLDER_PART_RE = re.compile(r"=>\s*['\"`](?:\?\??|\$\d*|:\w+)['\"`]|placeholders?|bindings")
 MONGO_LIB_RE = re.compile(r"(?:require\(|from\s+)['\"](?:mongoose|mongodb|monk|mongojs|marsdb|@typegoose/typegoose)['\"]|\.collection\(|Collection\b")
 MONGO_METHODS = {"find", "findOne", "findOneAndUpdate", "findOneAndDelete", "findOneAndReplace", "updateOne",
-                 "updateMany", "deleteOne", "deleteMany", "countDocuments", "replaceOne", "findById"}
+                 "updateMany", "deleteOne", "deleteMany", "countDocuments", "replaceOne", "findById", "count",
+                 "remove", "update", "findOneAndRemove"}
+HASH_RECEIVER_RE = re.compile(r"(?i)hmac|hash|digest|cipher|crypto|sign|verif|md5|sha\d*")
 FS_METHODS = {"readFile", "readFileSync", "createReadStream", "createWriteStream", "writeFile", "writeFileSync",
               "appendFile", "appendFileSync", "unlink", "unlinkSync", "rm", "rmSync", "rmdir", "readdir",
               "readdirSync", "open", "openSync", "copyFile", "copyFileSync", "rename", "renameSync", "access",
@@ -218,8 +220,10 @@ def rule_nosql(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
     recv, name = callee(node, ctx.src)
-    if name not in MONGO_METHODS or not recv or not ctx.is_mongo:
+    if name not in MONGO_METHODS or not recv or not ctx.is_mongo or recv.split(".")[-1] in {"err", "error", "e"}:
         return
+    if name in {"update", "count"} and HASH_RECEIVER_RE.search(recv):
+        return  # hmac.update(body), crypto.createHash(...).update(...)
     args = call_args(node)
     if not args:
         return
@@ -236,6 +240,15 @@ def rule_nosql(node, ctx: Ctx, out):
                           sink=f"MongoDB query ({name})",
                           reason=("A body like {\"$ne\": null} or {\"$where\": ...} becomes a query operator: login bypass, "
                                   "data dump. Build the filter from validated scalar fields.")))
+        elif not origin and a0.type == "identifier":
+            hit = _filter_field_source(ctx, a0, node, taint, aliases)
+            if hit:
+                key, origin = hit
+                out.append(_f("NOSQL_INJ", node, "medium", confidence=0.8, source=origin,
+                              guard=f"request value stored in filter field '{key}' without String()/type validation",
+                              sink=f"MongoDB query ({name})",
+                              reason=("Body/query values can be objects ({\"$gt\": \"\"}), turning an equality check into an "
+                                      "operator (auth bypass). Coerce with String(...) or validate with a schema.")))
         return
     if a0.type == "object":
         for key, val in object_props(a0, ctx.src).items():
@@ -247,14 +260,64 @@ def rule_nosql(node, ctx: Ctx, out):
                                   sink=f"MongoDB query ({name})", reason="$where runs JavaScript on the database server."))
                     return
             if v is not None and v.type in {"member_expression", "subscript_expression", "identifier"}:
-                origin = ctx.taint.expr_taint(v, taint, aliases)
-                if origin and ctx.taint.source_of(v, aliases) or (origin and v.type == "identifier" and "HTTP request data" in origin):
+                origin = _raw_request_value(ctx, v, taint, aliases, node)
+                if origin:
                     out.append(_f("NOSQL_INJ", node, "medium", confidence=0.8, source=origin,
                                   guard=f"request value used as filter field '{key}' without String()/type validation",
                                   sink=f"MongoDB query ({name})",
                                   reason=("Body/query values can be objects ({\"$gt\": \"\"}), turning an equality check into an "
                                           "operator (auth bypass). Coerce with String(...) or validate with a schema.")))
                     return
+
+
+def _raw_request_value(ctx: Ctx, v, taint, aliases, call) -> str | None:
+    """Origin when v is request data itself (req.body.x) or a local holding it, not a value derived from it,
+    and the enclosing functions never check its type (`typeof v`)."""
+    v = unwrap(v)
+    if v is None or v.type not in {"member_expression", "subscript_expression", "identifier"}:
+        return None
+    origin = ctx.taint.expr_taint(v, taint, aliases)
+    if not (origin and (ctx.taint.source_of(v, aliases) or (v.type == "identifier" and "HTTP request data" in origin))):
+        return None
+    vtxt = re.sub(r"\s+", "", node_text(v, ctx.src)).replace("?.", ".")
+    scope = enclosing(call, FUNCTION_LIKE)
+    while scope is not None:
+        body = re.sub(r"\s+", "", node_text(scope, ctx.src)).replace("?.", ".")
+        if f"typeof{vtxt}" in body or f"typeof({vtxt})" in body:
+            return None
+        scope = enclosing(scope, FUNCTION_LIKE)
+    return origin
+
+
+def _filter_field_source(ctx: Ctx, ident, call, taint, aliases):
+    """(field, origin) when the filter variable `ident` is an object whose fields are request values: built as
+    `{ f: req.body.f }` or filled with `q.f = req.body.f` before the call, in this function or an enclosing one."""
+    name = node_text(ident, ctx.src)
+    scope = enclosing(call, FUNCTION_LIKE)
+    while True:
+        root = scope if scope is not None else ctx.root
+        for d in iter_nodes(root, FUNCTION_LIKE):
+            if d.start_byte >= call.start_byte:
+                break
+            if d.type == "variable_declarator":
+                n, val = d.child_by_field_name("name"), unwrap(d.child_by_field_name("value"))
+                if n is not None and node_text(n, ctx.src) == name and val is not None and val.type == "object":
+                    for key, v in object_props(val, ctx.src).items():
+                        o = _raw_request_value(ctx, v, taint, aliases, call)
+                        if o:
+                            return key, o
+            elif d.type == "assignment_expression":
+                left, right = d.child_by_field_name("left"), d.child_by_field_name("right")
+                if left is not None and left.type in {"member_expression", "subscript_expression"}:
+                    obj = left.child_by_field_name("object")
+                    if obj is not None and obj.type == "identifier" and node_text(obj, ctx.src) == name:
+                        o = _raw_request_value(ctx, right, taint, aliases, call)
+                        if o:
+                            prop = left.child_by_field_name("property") or left.child_by_field_name("index")
+                            return (node_text(prop, ctx.src) if prop is not None else "?"), o
+        if scope is None:
+            return None
+        scope = enclosing(scope, FUNCTION_LIKE)
 
 
 def rule_path(node, ctx: Ctx, out):

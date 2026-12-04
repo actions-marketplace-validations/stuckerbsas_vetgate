@@ -83,3 +83,24 @@ app.post("/login", async (req, res) => {
   const items = [1, 2, 3].find((x) => x === 2); // SAFE: Array.find
   res.json({ ok: !!user || !!byName || !!safe || items });
 });
+
+app.post("/search", async (req, res) => {
+  const filter = {};
+  filter.title = req.body.title;
+  const docs = await User.find(filter); // EXPECT: NOSQL_INJ
+  const named = { name: req.body.name };
+  const byName = await User.find(named); // EXPECT: NOSQL_INJ
+  const byTag = await User.count({ tags: req.query.tag }); // EXPECT: NOSQL_INJ
+  const removed = await User.remove(req.query.cond); // EXPECT: NOSQL_INJ
+  const clean = {};
+  clean.title = String(req.body.title);
+  const ok = await User.find(clean); // SAFE: coerced
+  const fixed = { title: "news" };
+  const ok2 = await User.find(fixed); // SAFE: constant filter
+  const counted = await User.count({ tags: "fixed" }); // SAFE: constant
+  const id = req.body.id;
+  if (typeof id !== "string") return res.status(400).end();
+  const checked = await User.update({ _id: id }, { $set: { seen: true } }); // SAFE: typeof checked
+  const sig = require("crypto").createHmac("sha256", "k").update(req.body); // SAFE: hmac, not a query
+  res.json({ docs, byName, byTag, removed, ok, ok2, counted, checked, sig });
+});
