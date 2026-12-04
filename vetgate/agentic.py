@@ -234,6 +234,9 @@ SKIP_FLAG_RE = re.compile(
 PASS_THROUGH_RE = re.compile(
     r"^\{?\s*(?:return\s+(?:await\s+)?(?:next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|true|"
     r"Task\.CompletedTask|_?next\s*\(\s*\w*\s*\))|(?:await\s+)?_?next\s*\(\s*\w*\s*\)\s*;?\s*return\b)")
+# browser bundles: a permission helper there only hides UI, the server must enforce the check
+CLIENT_PATH_RE = re.compile(r"(?i)(?:^|/)(?:assets|wwwroot|frontend|static|public)(?:/|$)|(?:^|/)(?:src/)?(?:components|ui)/")
+CLIENT_SUFFIXES = {".vue", ".svelte", ".jsx", ".tsx"}
 AUTH_PATH_RE = re.compile(r"(?i)(?:^|[/\\._-])(?:auth\w*|middlewares?|guards?|policies|permissions?)(?:[/\\._-]|$)")
 
 
@@ -247,8 +250,10 @@ def _auth_bypass(root, src, masked, lang, path, module):
             continue
         if STUB_CLASS_RE.search(_class_name(fn, src)):
             continue  # AllowAll / Fake / Noop implementations are deliberate (wired up by tests or dev setup)
+        ui_only = path is not None and (CLIENT_PATH_RE.search(path.as_posix()) or path.suffix.lower() in CLIENT_SUFFIXES)
         out.append(make_finding(
-            "AUTH_BYPASS_PATTERN", _fn_line(fn), severity="high", source=f"{name}(...) always returns true",
+            "AUTH_BYPASS_PATTERN", _fn_line(fn), severity="low" if ui_only else "high",
+            source=f"{name}(...) always returns true" + (" (browser-side code: gates the UI only)" if ui_only else ""),
             guard="the check ignores its input and allows every caller",
             sink=f"access decision in {name}",
             reason="An access check that always succeeds lets anyone through. Implement the real check (verify the "
