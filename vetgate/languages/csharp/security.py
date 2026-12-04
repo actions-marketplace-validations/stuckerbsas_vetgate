@@ -4,7 +4,7 @@ Every finding carries source / guard / sink / reason so a developer or reviewing
 """
 import re
 
-from . import security_extra, security_web
+from . import recall, security_extra, security_web
 from .common import (
     FUNCTION_LIKE, HTTP_ATTR_NAMES, REQUEST_SOURCE_RE, SAFE_TYPE_RE, STRING_NODES, TaintAnalyzer, call_arguments, collect_const_names,
     dynamic_parts, enclosing, enclosing_member_name, extract_attribute_names, invocation_name,
@@ -265,6 +265,28 @@ def _in_test_code(node, src: bytes) -> bool:
     return c is not None and bool(extract_attribute_names(c, src) & TEST_ATTRS)
 
 
+def _mock_target(creation, src: bytes) -> bool:
+    """`MembershipUser mockUser = new MembershipUser(...)`: a fake user built for a test double."""
+    d = creation.parent
+    if d is not None and d.type == "equals_value_clause":
+        d = d.parent
+    name = d.child_by_field_name("name") if d is not None and d.type == "variable_declarator" else None
+    return name is not None and re.search(r"(?i)mock|fake|stub|dummy", node_text(name, src)) is not None
+
+
+def _named_literal_arg(creation, name: str, src: bytes) -> bool:
+    """`new T(..., name: "literal", ...)`: the argument called `name:` is a plain string literal."""
+    arglist = next((c for c in creation.children if c.type == "argument_list"), None)
+    for a in (arglist.children if arglist is not None else []):
+        if a.type != "argument" or len(a.children) < 3:
+            continue
+        label = a.children[0]  # `name: value` parses as identifier ":" value (older grammars: name_colon)
+        if a.children[1].type == ":" or label.type == "name_colon":
+            if node_text(label, src).rstrip(": ").strip() == name and _plain_literal(a.children[-1], src):
+                return True
+    return False
+
+
 def rule_literal_credentials(node, src: bytes, out: list):
     """Low: a credential written as a literal at its point of use (key bytes, password compare / setter,
     connection-string password, certificate / NetworkCredential password)."""
@@ -287,7 +309,7 @@ def rule_literal_credentials(node, src: bytes, out: list):
         if PASSWORD_SETTER_RE.match(name or "") and any(_plain_literal(a, src) for a in call_arguments(node)):
             what = f"literal password passed to {name}()"
         elif name in {"CreateUser", "CreateUserAsync"} and len(call_arguments(node)) >= 2 and \
-                _plain_literal(call_arguments(node)[1], src):
+                _plain_literal(call_arguments(node)[1], src) and not _in_test_code(node, src):
             what = f"literal password passed to {name}()"  # Membership.CreateUser(user, password, ...)
     elif node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")
@@ -299,7 +321,9 @@ def rule_literal_credentials(node, src: bytes, out: list):
         elif tname in CRED_CTOR_PASSWORD_ARG and len(args) > CRED_CTOR_PASSWORD_ARG[tname] and \
                 _plain_literal(args[CRED_CTOR_PASSWORD_ARG[tname]], src):
             what = f"literal password passed to new {tname}"
-    if what and not _in_test_code(node, src):
+        elif tname == "MembershipUser" and _named_literal_arg(node, "name", src) and not _mock_target(node, src):
+            what = "literal user name passed to new MembershipUser"
+    if what:
         out.append(make_finding(
             "HARDCODED_SECRET", line_of(node), severity="low", confidence=0.6,
             source=f"{what} (value redacted)",
@@ -559,6 +583,7 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
     check_crypto = any(k in code_txt for k in ("MD5", "SHA1", "DES", "RC2"))
     web_hints = security_web.hints_for(code_txt)
     extra_hints = security_extra.hints_for(code_txt)
+    recall_hints = recall.hints_for(code_txt)
 
     for node in iter_nodes(root):
         t = node.type
@@ -580,6 +605,7 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
             rule_insecure_deserialization(node, src, ctx, findings)
         security_web.run(node, src, ctx, findings, web_hints)
         security_extra.run(node, src, ctx, findings, extra_hints)
+        recall.run(node, src, ctx, findings, recall_hints)
     return findings
 
 

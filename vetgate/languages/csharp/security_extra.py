@@ -4,8 +4,8 @@ import re
 
 from ... import redos
 from .common import (
-    TaintAnalyzer, call_arguments, enclosing, enclosing_member_name, invocation_name, iter_nodes, line_of,
-    make_finding, node_text, short,
+    TaintAnalyzer, call_arguments, declared_type_names, enclosing, enclosing_member_name, invocation_name, iter_nodes, line_of,
+    make_finding, node_text, short, stored_taint,
 )
 
 RULE_SEVERITY = {
@@ -78,6 +78,9 @@ def rule_ldap(node, src: bytes, ctx: dict, out: list):
             if lname == "Filter" and (any(k in recv for k in ("search", "ds", "ldap", "query"))
                                       or _is_ldap_search_var(node, recv_raw, src)):
                 expr = node.child_by_field_name("right")
+            elif lname == "Path" and re.fullmatch(r"\w+", recv_raw) and any(
+                    re.search(r"DirectoryEntry", t) for t in declared_type_names(node, recv_raw, src)):
+                expr = node.child_by_field_name("right")  # DirectoryEntry.Path = "LDAP://CN=" + name
         elif left is not None and node_text(left, src) == "Filter" and node.parent is not None \
                 and node.parent.type == "initializer_expression":
             creation = node.parent.parent
@@ -92,10 +95,17 @@ def rule_ldap(node, src: bytes, ctx: dict, out: list):
             expr = args[1] if len(args) >= 2 else args[0]
         elif tname == "SearchRequest" and len(args) >= 2:
             expr = args[1]
+        elif tname == "DirectoryEntry" and args:
+            expr = args[0]  # new DirectoryEntry("LDAP://CN=" + name): the distinguished name is the path
     origin = _taint(node, ctx, expr)
+    stored = False
+    if not origin:  # second order: a value read back from the database (low)
+        origin = stored_taint(ctx, node, expr)
+        stored = bool(origin)
     if origin:
         out.append(make_finding(
-            "LDAP_INJ", line_of(node), severity=RULE_SEVERITY["LDAP_INJ"],
+            "LDAP_INJ", line_of(node), severity="low" if stored else RULE_SEVERITY["LDAP_INJ"],
+            confidence=0.5 if stored else 1.0,
             source=origin, guard="LDAP filter built from request data without escaping (RFC 4515)",
             sink="directory search filter",
             reason=("Characters like *, (, ) and \\ in the value rewrite the filter, letting an attacker enumerate "
@@ -103,20 +113,32 @@ def rule_ldap(node, src: bytes, ctx: dict, out: list):
         ))
 
 
+def _is_navigator(node, recv: str, src: bytes) -> bool:
+    """`nav.Matches(xpath)`: nav is an XPathNavigator (declared, or built by CreateNavigator()); not Regex.Matches."""
+    if not re.fullmatch(r"\w+", recv or ""):
+        return False
+    return any(re.search(r"\bXPathNavigator\b|\bCreateNavigator\s*\(", t) for t in declared_type_names(node, recv, src))
+
+
 def rule_xpath(node, src: bytes, ctx: dict, out: list):
     if node.type != "invocation_expression":
         return
-    _, name = invocation_name(node, src)
-    if name not in XPATH_METHODS:
+    recv, name = invocation_name(node, src)
+    if name not in XPATH_METHODS and not (name == "Matches" and _is_navigator(node, recv, src)):
         return
     args = call_arguments(node)
     if not args or args[0].type not in {"interpolated_string_expression", "binary_expression", "identifier",
                                         "invocation_expression"}:
         return
     origin = _taint(node, ctx, args[0])
+    stored = False
+    if not origin:  # second order: a value read back from the database (low)
+        origin = stored_taint(ctx, node, args[0])
+        stored = bool(origin)
     if origin:
         out.append(make_finding(
-            "XPATH_INJ", line_of(node), severity=RULE_SEVERITY["XPATH_INJ"],
+            "XPATH_INJ", line_of(node), severity="low" if stored else RULE_SEVERITY["XPATH_INJ"],
+            confidence=0.5 if stored else 1.0,
             source=origin, guard="XPath expression built from request data (no XsltArgumentList/variables)",
             sink=f"XPath query ({name})",
             reason=("Quotes in the value change the XPath predicate ('or 1=1'), exposing or matching nodes the "
@@ -213,6 +235,53 @@ def _sensitive_idents(expr, src: bytes) -> list[str]:
     return hits
 
 
+CALL_PREFIX_RE = re.compile(r"(?i)^(?:get|read|load|fetch|retrieve|decrypt|find)_?")
+PRIVATE_NAME_RE = re.compile(r"(?i)^(?:telephone|phone|phone_?number|postcode|post_?code|postal_?code|zip_?code|ssn|"
+                             r"social_?security_?number|date_?of_?birth|birth_?date|credit_?card\w*|card_?number|iban)$")
+PASSWORD_BOX_RE = re.compile(r"(\w+)\s*\.\s*(?:PasswordChar|UseSystemPasswordChar)\s*=|(\w+)\s*\.\s*TextMode\s*=\s*"
+                             r"(?:\w+\.)*TextBoxMode\.Password")
+TEXT_MEMBERS = {"Text", "Value"}
+
+
+def _password_boxes(ctx: dict, src: bytes) -> set[str]:
+    """Names of TextBox controls that are switched to password entry anywhere in the file."""
+    if "_pwd_boxes" not in ctx:
+        txt = src.decode("utf-8", errors="ignore")
+        ctx["_pwd_boxes"] = {g for m in PASSWORD_BOX_RE.finditer(txt) for g in m.groups() if g}
+    return ctx["_pwd_boxes"]
+
+
+def _sensitive_calls_and_controls(expr, src: bytes, ctx: dict) -> tuple[list[str], list[str]]:
+    """Secrets / personal data that arrive through a getter call (`GetPassword()`) or a control's text
+    (`passwordBox.Text`, a TextBox switched to password entry). Same masking rules as plain identifiers."""
+    secret, private = [], []
+    for n in iter_nodes(expr):
+        label = None
+        if n.type == "invocation_expression":
+            fn = n.child_by_field_name("function")
+            _, mname = invocation_name(n, src)
+            if fn is None or not CALL_PREFIX_RE.match(mname or ""):
+                continue
+            rem = CALL_PREFIX_RE.sub("", mname)
+            if SENSITIVE_NAME_RE.match(rem) and not NOT_SENSITIVE_RE.search(rem):
+                label = (f"{mname}()", True)
+            elif PRIVATE_NAME_RE.match(rem):
+                label = (f"{mname}()", False)
+        elif n.type == "member_access_expression":
+            nm, rc = n.child_by_field_name("name"), n.child_by_field_name("expression")
+            if nm is None or rc is None or rc.type != "identifier" or node_text(nm, src) not in TEXT_MEMBERS:
+                continue
+            rname = node_text(rc, src).lstrip("_@")
+            if rname in _password_boxes(ctx, src) or (
+                    SENSITIVE_NAME_RE.match(rname) and not NOT_SENSITIVE_RE.search(rname)):
+                label = (f"{rname}.{node_text(nm, src)}", True)
+            elif PRIVATE_NAME_RE.match(rname):
+                label = (f"{rname}.{node_text(nm, src)}", False)
+        if label and not _is_masked(n, expr, src):
+            (secret if label[1] else private).append(label[0])
+    return secret, private
+
+
 def _is_masked(ident, root, src: bytes) -> bool:
     """True if the value is truncated/masked before logging (apiKey[..8], Substring, Mask(...), Hash(...))."""
     curr = ident.parent
@@ -233,16 +302,21 @@ def rule_log_sensitive(node, src: bytes, ctx: dict, out: list):
     recv, name = invocation_name(node, src)
     if name not in LOG_METHODS or not re.search(r"(?i)log", recv or "log"):
         return
-    names = []
+    names, private = [], []
     for a in call_arguments(node):
         if a.type in {"string_literal", "verbatim_string_literal", "raw_string_literal"}:
             continue
         names += _sensitive_idents(a, src)
-    if names:
+        s, p = _sensitive_calls_and_controls(a, src, ctx)
+        names += s
+        private += p
+    if names or private:
         out.append(make_finding(
-            "LOG_SENSITIVE_DATA", line_of(node), severity=RULE_SEVERITY["LOG_SENSITIVE_DATA"],
-            source=f"logged value(s): {', '.join(sorted(set(names)))}",
-            guard="secret value passed to the logger without masking",
+            "LOG_SENSITIVE_DATA", line_of(node), severity=RULE_SEVERITY["LOG_SENSITIVE_DATA"] if names else "low",
+            confidence=1.0 if names else 0.5,
+            source=f"logged value(s): {', '.join(sorted(set(names or private)))}",
+            guard="secret value passed to the logger without masking" if names
+            else "personal data (phone, postcode, SSN, card number) passed to the logger",
             sink=f"application logs ({name})",
             reason=("Logs are copied to consoles, files and third-party sinks with weak access control; secrets "
                     "written there are effectively disclosed. Log a masked value or an identifier instead."),
@@ -447,7 +521,7 @@ def rule_exception_leak(node, src: bytes, ctx: dict, out: list):
 
 def hints_for(code: str) -> dict:
     return {
-        "ldap": any(k in code for k in ("DirectorySearcher", "SearchRequest", "Ldap")),
+        "ldap": any(k in code for k in ("DirectorySearcher", "SearchRequest", "Ldap", "DirectoryEntry")),
         "xpath": any(k in code for k in ("XPath", "SelectNodes", "SelectSingleNode")),
         "regex": "Regex" in code or "GeneratedRegex" in code,
         "cookie": "Cookie" in code,
