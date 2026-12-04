@@ -53,7 +53,7 @@ DAPPER_METHODS = (
 SINK_HINTS = (
     "fromsqlraw", "fromsqlrawinterpolated", "executesqlraw", "executesqlrawasync",
     "sqlcommand", "executereader", "executereaderasync", "executenonquery", "executenonqueryasync", "fromsql(",
-    "dataadapter", "command(",
+    "dataadapter", "command(", "createsqlquery", "executesqlcommand", "sqlquery", "commanddefinition",
 )
 DAPPER_HINTS = tuple(m.lower() + "(" for m in DAPPER_METHODS)
 SQL_KEYWORD_RE = re.compile(
@@ -72,7 +72,12 @@ DAPPER_DYNAMIC_CALL_RE = re.compile(
     r"\.\s*(?:" + "|".join(DAPPER_METHODS) + r")\s*(?:<[^>]+>)?\s*\(\s*(\$[\"'][^;\n]+|[^,\)\n]+\+[^;\n]+)",
     re.IGNORECASE,
 )
-RAW_SQL_METHODS = {"FromSqlRaw", "ExecuteSqlRaw", "ExecuteSqlRawAsync", "SqlQueryRaw", "FromSql"}
+RAW_SQL_METHODS = {"FromSqlRaw", "ExecuteSqlRaw", "ExecuteSqlRawAsync", "SqlQueryRaw", "FromSql",
+                   "ExecuteSqlCommand", "ExecuteSqlCommandAsync", "SqlQuery", "CreateSQLQuery", "CreateSqlQuery"}
+# take a FormattableString overload (EF Core 7+): $"..." holes become parameters
+FORMATTABLE_SQL_METHODS = {"FromSql", "SqlQuery", "ExecuteSql", "ExecuteSqlAsync"}
+DAPPER_SQL_METHODS = set(DAPPER_METHODS) | {"ExecuteScalar", "ExecuteScalarAsync", "ExecuteReader",
+                                            "ExecuteReaderAsync", "QueryMultiple", "QueryMultipleAsync"}
 # ADO.NET command / adapter constructors take the SQL text first: new MySqlDataAdapter(sql, conn).
 ADO_SQL_CTOR_RE = re.compile(r"(?:Sql|MySql|Npgsql|Sqlite|SQLite|OleDb|Odbc|Oracle)(?:Command|DataAdapter)")
 # EF Core <= 2.x FromSql(string) runs the text raw; EF Core 7+ FromSql takes a FormattableString (parameterized).
@@ -701,12 +706,12 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
             expr, anchor = None, None
             if n.type == "invocation_expression":
                 _, name = invocation_name(n, src)
-                if name in RAW_SQL_METHODS:
+                if name in RAW_SQL_METHODS or (include_dapper and name in DAPPER_SQL_METHODS):
                     args = call_arguments(n)
                     expr = args[0] if args else None
                     # FromSql($"...") binds the interpolation holes as parameters (FormattableString overload);
                     # decided per call, not by searching the file for "FormattableString"
-                    if name == "FromSql" and expr is not None and expr.type == "interpolated_string_expression":
+                    if name in FORMATTABLE_SQL_METHODS and expr is not None and expr.type == "interpolated_string_expression":
                         expr = None
                     fn = n.child_by_field_name("function")
                     anchor = (fn.child_by_field_name("name") if fn is not None and fn.type == "member_access_expression" else None) or n
@@ -716,7 +721,8 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                     expr, anchor = n.child_by_field_name("right"), n
             elif n.type == "object_creation_expression":
                 ctype = n.child_by_field_name("type")
-                if ctype is not None and ADO_SQL_CTOR_RE.fullmatch(node_text(ctype, src).split(".")[-1]):
+                tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
+                if ADO_SQL_CTOR_RE.fullmatch(tname) or (include_dapper and tname == "CommandDefinition"):
                     args = call_arguments(n)
                     expr, anchor = (args[0] if args else None), n
             if expr is None or expr.type == "interpolated_string_expression":
@@ -725,6 +731,10 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                 parts = [x for x in dynamic_parts(expr, consts, src) if not re.search(r"Sql$", x.strip())]
                 if parts:
                     add(line_of(anchor), _sql_detail(parts, "string concatenation (+) into SQL text instead of parameters"))
+            elif expr.type in {"member_access_expression", "element_access_expression"}:
+                # request data passed straight in (box.Text, Request.Form["q"]): reported only with a request origin
+                add(line_of(anchor), _sql_detail([node_text(expr, src)], "request data used as the SQL text") |
+                    {"_need_origin": True})
             elif expr.type in {"identifier", "invocation_expression"}:
                 # SQL text that arrives through a same-file helper: a parameter fed by callers, a local, or the
                 # return value of a helper that builds it.
@@ -814,6 +824,8 @@ def run_sql_taint(code: str, include_dapper: bool = False, regex_code: str | Non
     out = []
     for ln, d in sql_hits.items():
         origin = _sql_request_origin(root, flow, ln, d.get("_all") or []) if flow is not None else "unknown"
+        if d.get("_need_origin") and (not origin or origin == "unresolved dynamic SQL part"):
+            continue
         if origin:
             out.append(make_finding("SQL_INJ", ln, confidence=0.9, source=d["source"], guard=d["guard"],
                                     sink="SQL command execution", reason=SQL_REASON))

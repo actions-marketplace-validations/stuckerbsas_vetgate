@@ -33,7 +33,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
             continue
         findings.extend(_focus_module(focus).analyze(
             root, source, code,
-            include_dapper=bool(options.get("include_dapper", False)),
+            include_dapper=bool(options.get("include_dapper", False)) or b"using Dapper" in source,
             thresholds=options.get("thresholds"),
         ))
     if {"quality", "performance"} & set(focuses):  # one walk: structure rules (quality) + loop rules (performance)

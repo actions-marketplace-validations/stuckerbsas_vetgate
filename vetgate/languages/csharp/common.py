@@ -46,6 +46,8 @@ REQUEST_SOURCE_RE = re.compile(
     r"Params|ServerVariables|RawUrl|PathInfo|Files|InputStream|Unvalidated)\b"
     r"|\bRequest\s*\[\s*\""
 )
+# WebForms controls whose .Text / .Value comes from the posted form
+WEBFORMS_INPUT_TYPES = {"TextBox", "HtmlInputText", "HtmlTextArea", "HtmlInputHidden", "HiddenField", "HtmlInputPassword"}
 # ServerVariables keys that the web server fixes itself or that are IP/number/enum shaped.
 # Client-derived ones (SERVER_NAME, REMOTE_HOST, AUTH_USER, LOGON_USER, HTTP_*, ...) are NOT here.
 _SV_KEYS = (r"REMOTE_ADDR|LOCAL_ADDR|SERVER_PORT|SERVER_PORT_SECURE|HTTPS|REQUEST_METHOD|INSTANCE_ID|"
@@ -325,6 +327,7 @@ class TaintAnalyzer:
         # this file passes request data in that position). Still single-file: nothing crosses files.
         self.methods: dict[str, list] = {}
         self.class_names: set[str] = set()
+        self.webform_inputs: set[str] = set()
         for n in iter_nodes(root):
             if n.type in {"method_declaration", "local_function_statement"}:
                 name = n.child_by_field_name("name")
@@ -334,6 +337,18 @@ class TaintAnalyzer:
                 name = n.child_by_field_name("name")
                 if name is not None:
                     self.class_names.add(node_text(name, source_bytes))
+            elif n.type in {"field_declaration", "property_declaration"}:
+                # WebForms input controls declared in the page class: their .Text / .Value is what the user typed
+                decl = n.child_by_field_name("type") or next(
+                    (c.child_by_field_name("type") for c in n.children if c.type == "variable_declaration"), None)
+                if decl is not None and node_text(decl, source_bytes).split(".")[-1] in WEBFORMS_INPUT_TYPES:
+                    for c in iter_nodes(n):
+                        if c.type == "variable_declarator" or (c.type == "identifier" and c.parent is n):
+                            nm = c.child_by_field_name("name") if c.type == "variable_declarator" else c
+                            if nm is None and c.type == "variable_declarator":
+                                nm = next((x for x in c.children if x.type == "identifier"), None)
+                            if nm is not None:
+                                self.webform_inputs.add(node_text(nm, source_bytes))
         self.call_seeds: dict[tuple, str] = {}
         self._seeds_ready = not self.methods
         self._summaries: dict[int, set[int]] = {}
@@ -630,6 +645,9 @@ class TaintAnalyzer:
             if REQUEST_SOURCE_RE.search(txt) and not self._safe_server_var(expr):
                 return f"HTTP request data '{short(txt, 60)}'"
             recv = expr.child_by_field_name("expression")
+            if (name is not None and node_text(name, self.src) in {"Text", "Value"} and recv is not None
+                    and node_text(recv, self.src).removeprefix("this.") in self.webform_inputs):
+                return f"WebForms input '{short(txt, 60)}'"
             return self.expr_taint(recv, taint) if recv is not None else None
         if t == "invocation_expression":
             _, name = invocation_name(expr, self.src)
