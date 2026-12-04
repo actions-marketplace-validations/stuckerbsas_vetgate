@@ -928,7 +928,7 @@ def _sanitized_call(value, ctx: Ctx) -> bool:
     if v is None or v.type != "call_expression":
         return False
     _, vname = callee(v, ctx.src)
-    return bool(re.match(r"(?i)sanitiz|purify|escape|encode|text$", vname or "")) or \
+    return bool(re.match(r"(?i)sanitiz|purify|escape|encode", vname or "")) or (vname == "text" and bool(call_args(v))) or \
         bool(re.search(r"(?i)DOMPurify|sanitize|xss\(|escape", node_text(v, ctx.src)[:60]))
 
 

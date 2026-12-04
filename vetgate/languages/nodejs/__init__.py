@@ -68,8 +68,12 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings += markup_analyze(source.decode("utf-8", errors="ignore"), focuses, NAME)
     # clipboard / drag-drop data is a source for markup sinks only (XSS); elsewhere it is the user's own input
     findings = [f for f in findings if f.get("rule") == "XSS_RAW_HTML" or "pasted / dropped content" not in str(f.get("source", ""))]
+    findings = [f for f in findings if f.get("rule") == "XSS_RAW_HTML" or "DOM text read from the page" not in str(f.get("source", ""))]
     for f in findings:
         f.setdefault("language", NAME)
+        if "DOM text read from the page" in str(f.get("source", "")) and f.get("severity") in {"medium", "high"}:
+            f["severity"] = "low"
+            f["confidence"] = min(float(f.get("confidence", 0.6) or 0.6), 0.5)
         # a caught error is only a weak carrier of the input (parser messages quote it): report, never block
         if str(f.get("source", "")).startswith("exception raised by") and f.get("severity") in {"medium", "high"}:
             f["severity"] = "low"

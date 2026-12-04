@@ -41,6 +41,16 @@ CLIENT_SOURCE_RE = re.compile(r"^(?:window\.|document\.|globalThis\.)?location\.
 BROWSER_INPUT_RE = re.compile(r"^(?:await\s+)?[\w$.?]*(?:clipboardData|dataTransfer)\.getData\(\s*['\"](?:text/html|html)['\"]\s*\)")
 # Angular ActivatedRoute: this.route.snapshot.queryParams['x'], route.paramMap.get('id'), activatedRoute.fragment
 ANGULAR_ROUTE_RE = re.compile(r"^(?:await)?(?:this\.)?\w*[Rr]oute\.(?:snapshot\.)?(?:queryParams|params|paramMap|queryParamMap|fragment)\b")
+# text read back from the page (form fields, element text / attributes): reaching a markup sink = XSS through the DOM.
+# Always reported low and only for XSS (nodejs/__init__.py): it is the page's own content, not request data.
+DOM_TEXT_RE = re.compile(
+    r"^(?:await)?(?:"
+    r"\$\((?!this\))[^()]*\)(?:\.(?:find|closest|children|first|last|eq|parent)\([^()]*\))*\.(?:val|text)\(\)$|"
+    r"\$\((?!this\))[^()]*\)(?:\.(?:find|closest|children|first|last|eq|parent)\([^()]*\))*\.(?:attr|prop)\(['\"][\w-]+['\"]\)$|"
+    r"document\.(?:getElementById|querySelector)\([^()]*\)\.(?:innerText|textContent|value)$|"
+    r"document\.(?:querySelectorAll|getElementsByName|getElementsByClassName|getElementsByTagName)\([^()]*\)\[\d+\]\.(?:innerText|textContent|value)$|"
+    r"document\.(?:getElementById|querySelector)\([^()]*\)\.getAttribute\(['\"][\w-]+['\"]\)$|"
+    r"(?:e|ev|evt|event)\.target\.(?:value|files\[0\]\.name)$)")
 SEARCH_PARAMS_RE = re.compile(r"searchParams\s*\.\s*(?:get|getAll)\s*\(|URLSearchParams\(")
 
 SANITIZERS = {"parseInt", "parseFloat", "Number", "Boolean", "encodeURIComponent", "encodeURI", "escape",
@@ -342,6 +352,8 @@ class TaintAnalyzer:
                 return f"HTTP request data '{short(node_text(expr, self.src), 60)}'"
         if SEARCH_PARAMS_RE.search(txt) or CLIENT_SOURCE_RE.match(txt) or ANGULAR_ROUTE_RE.match(txt):
             return f"user-controlled URL data '{short(node_text(expr, self.src), 60)}'"
+        if DOM_TEXT_RE.match(txt):
+            return f"DOM text read from the page '{short(node_text(expr, self.src), 60)}'"
         if BROWSER_INPUT_RE.match(txt):
             return f"pasted / dropped content '{short(node_text(expr, self.src), 60)}'"
         return None
