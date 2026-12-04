@@ -463,7 +463,7 @@ def rule_redirect(node, ctx: Ctx, out):
     elif name == "redirect" and not recv:
         target = args[0]  # next/navigation redirect(), remix redirect()
     elif name in {"assign", "replace"} and r == "location":
-        target = args[0]
+        target = args[0]  # location.assign(x), window.location.replace(x), win.location.assign(x)
     if target is None:
         return
     scope = ctx.taint.scope_of(node)
@@ -513,6 +513,7 @@ def rule_xss_response(node, ctx: Ctx, out):
                               "Escape it, render with a template engine, or send JSON.")))
 
 
+DOM_URL_PROPS = {"href", "src", "action", "formAction", "formaction"}
 ANGULAR_BYPASS = {"bypassSecurityTrustHtml", "bypassSecurityTrustScript", "bypassSecurityTrustStyle",
                   "bypassSecurityTrustUrl", "bypassSecurityTrustResourceUrl"}
 
@@ -532,6 +533,14 @@ def rule_dom_xss(node, ctx: Ctx, out):
                 if origin:
                     out.append(_f("OPEN_REDIRECT", node, "medium", source=origin, guard="location set from URL data",
                                   sink="client-side navigation", reason="javascript: URLs or external hosts in the value give XSS or phishing redirects."))
+                return
+            elif prop in DOM_URL_PROPS:  # link.href / iframe.src / form.action = URL data
+                tgt = node.child_by_field_name("right")
+                origin = ctx.taint.taint_at(node, tgt, "leading")
+                if origin and "user-controlled URL data" in origin:
+                    out.append(_f("OPEN_REDIRECT", node, "medium", source=origin, guard=f"element {prop} set from URL data",
+                                  sink=f"DOM URL attribute ({prop})",
+                                  reason="javascript: URLs or external hosts in the value give XSS or phishing navigation when the element is used."))
                 return
     elif node.type == "call_expression":
         recv, name = callee(node, ctx.src)

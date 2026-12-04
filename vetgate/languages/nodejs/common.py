@@ -227,6 +227,21 @@ def literal_text(expr, src: bytes) -> str:
 # Taint
 # --------------------------------------------------------------------------------------
 
+def _is_regex_receiver(fn) -> bool:
+    """fn is `<regex literal>.exec` or `new RegExp(...).exec`: the match groups are slices of the argument."""
+    if fn is None or fn.type != "member_expression":
+        return False
+    obj = unwrap(fn.child_by_field_name("object"))
+    if obj is None:
+        return False
+    if obj.type == "regex":
+        return True
+    if obj.type == "new_expression":
+        c = obj.child_by_field_name("constructor")
+        return c is not None and c.type == "identifier" and c.text == b"RegExp"
+    return False
+
+
 class TaintAnalyzer:
     def __init__(self, root, src: bytes):
         self.root, self.src = root, src
@@ -538,7 +553,8 @@ class TaintAnalyzer:
                     return hit
             args = call_args(expr)
             if name in STRING_BUILDERS or (t == "new_expression" and name in {"URL", "String"}) or \
-                    (name == "parse" and recv.split(".")[-1] in {"url", "querystring", "qs"}):  # url.parse(req.url, true)
+                    (name == "parse" and recv.split(".")[-1] in {"url", "querystring", "qs"}) or \
+                    (name == "exec" and _is_regex_receiver(fn)):  # url.parse(req.url, true), /#(.*)/.exec(location.href)
                 for a in args:
                     hit = self.expr_taint(a, taint, aliases)
                     if hit:
