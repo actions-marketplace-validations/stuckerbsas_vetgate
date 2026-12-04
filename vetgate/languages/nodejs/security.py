@@ -439,7 +439,7 @@ def rule_ssrf(node, ctx: Ctx, out):
     scope = ctx.taint.scope_of(node)
     if scope is None:
         return
-    guarded = ctx.taint.guarded_names(scope, URL_GUARDS)
+    guarded = ctx.taint.guarded_names(scope, URL_GUARDS, at=node)
     lead = ctx.taint.tainted_excluding(scope, "leading", guarded)
     origin = ctx.taint.leading_taint(url, lead, ctx.taint.request_aliases(scope))
     if origin:
@@ -502,7 +502,7 @@ def rule_redirect(node, ctx: Ctx, out):
     scope = ctx.taint.scope_of(node)
     if scope is None:
         return
-    guarded = ctx.taint.guarded_names(scope, URL_GUARDS)
+    guarded = ctx.taint.guarded_names(scope, URL_GUARDS, at=node)
     lead = ctx.taint.tainted_excluding(scope, "leading", guarded)
     origin = ctx.taint.leading_taint(target, lead, ctx.taint.request_aliases(scope))
     if origin:
@@ -514,6 +514,22 @@ def rule_redirect(node, ctx: Ctx, out):
 NON_HTML_TYPE_RE = re.compile(r"(?i)\.(?:type|contentType)\(\s*['\"`](?:text/plain|application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml)|image/)")
 NON_HTML_HEADER_RE = re.compile(r"(?i)(?:setHeader|header|set|writeHead)\([^)]*content-type['\"`]\s*[,:]\s*['\"`](?:text/plain|"
                                 r"application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml))")
+
+
+def _non_html_header_before(send, ctx: Ctx) -> bool:
+    """A non-HTML Content-Type is set before `send` in a block that also contains `send` (not in a sibling branch)."""
+    fn = enclosing(send, FUNCTION_LIKE)
+    while fn is not None:
+        for c in iter_nodes(fn, FUNCTION_LIKE):
+            if c.type != "call_expression" or c.end_byte > send.start_byte or not NON_HTML_HEADER_RE.search(node_text(c, ctx.src)):
+                continue
+            blk = c.parent
+            while blk is not None and blk.type not in {"statement_block", "program"} and blk is not fn:
+                blk = blk.parent
+            if blk is None or (blk.start_byte <= send.start_byte and send.end_byte <= blk.end_byte):
+                return True
+        fn = enclosing(fn, FUNCTION_LIKE)
+    return False
 
 
 def rule_xss_response(node, ctx: Ctx, out):
@@ -529,9 +545,8 @@ def rule_xss_response(node, ctx: Ctx, out):
         return
     if NON_HTML_TYPE_RE.search(recv):
         return  # res.status(200).type('text/plain').send(...): the browser does not render it as markup
-    fn = enclosing(node, FUNCTION_LIKE)
-    if fn is not None and NON_HTML_HEADER_RE.search(node_text(fn, ctx.src)):
-        return  # the handler sets a non-HTML Content-Type before sending
+    if _non_html_header_before(node, ctx):
+        return  # the handler sets a non-HTML Content-Type before sending, on the path that reaches this send
     a = unwrap(args[0])
     if a is None or a.type in {"object", "array"} or (a.type == "call_expression" and callee(a, ctx.src)[1] in {"stringify"}):
         return

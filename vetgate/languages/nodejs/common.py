@@ -751,7 +751,14 @@ class TaintAnalyzer:
         if node.type == "while_statement":
             return True
         cons, alt = node.child_by_field_name("consequence"), node.child_by_field_name("alternative")
-        return alt is not None or (cons is not None and self._exits(cons))
+        if alt is not None:
+            return True
+        if cons is None or not self._exits(cons):
+            return False
+        # `if (next.startsWith('/')) { ...; return }`: the code after it is the path that failed the check
+        ctext = re.sub(r"\s+", "", node_text(cond, self.src))
+        positive_safe = not re.match(r"^\(+!(?!=)", ctext) and re.search(r"\.startsWith\(|is[A-Z]\w*\(", ctext)
+        return not positive_safe
 
     def guarded_names(self, scope, patterns, at=None) -> set[str]:
         """Names mentioned by a check that matches `patterns`. With `at`, only checks that protect that position."""
