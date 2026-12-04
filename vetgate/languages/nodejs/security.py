@@ -26,6 +26,12 @@ FS_METHODS = {"readFile", "readFileSync", "createReadStream", "createWriteStream
               "appendFile", "appendFileSync", "unlink", "unlinkSync", "rm", "rmSync", "rmdir", "readdir",
               "readdirSync", "open", "openSync", "copyFile", "copyFileSync", "rename", "renameSync", "access",
               "stat", "statSync", "mkdir", "mkdirSync", "readlink", "lstat", "exists", "existsSync"}
+# fs-extra / newer fs methods (only on an fs / fs-extra binding: names like remove/copy are generic)
+FSX_METHODS = {"opendir", "opendirSync", "emptyDir", "emptyDirSync", "emptydir", "emptydirSync", "outputFile",
+               "outputFileSync", "outputJson", "outputJsonSync", "outputJSON", "readJson", "readJsonSync", "readJSON",
+               "writeJson", "writeJsonSync", "writeJSON", "remove", "removeSync", "ensureDir", "ensureDirSync",
+               "ensureFile", "ensureFileSync", "mkdirs", "mkdirsSync", "mkdirp", "mkdirpSync", "move", "moveSync",
+               "copy", "copySync", "truncate", "truncateSync", "chmod", "chmodSync", "symlink", "symlinkSync"}
 HTTP_CLIENT_FNS = {"fetch", "got", "needle", "ky", "request", "superagent", "axios"}
 HTTP_CLIENT_METHODS = {"get", "post", "put", "patch", "delete", "head", "request", "options"}
 HTTP_CLIENT_RECEIVERS = {"axios", "got", "http", "https", "needle", "superagent", "ky", "undici", "request",
@@ -96,6 +102,7 @@ class Ctx:
         self.cp_ns, self.cp_fns = module_bindings(root, src, {"child_process", "shelljs", "execa"})
         self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs"})
         self.vm_ns, self.vm_fns = module_bindings(root, src, {"vm"})
+        self.dirlib_ns, self.dirlib_fns = module_bindings(root, src, {"rimraf", "mkdirp", "make-dir", "del", "trash"})
         self.lodash_ns, self.lodash_fns = module_bindings(root, src, {"lodash", "lodash.merge", "deepmerge", "merge",
                                                                        "lodash.set", "jquery", "extend", "deep-extend"})
         self.crypto_ns, _ = module_bindings(root, src, {"crypto"})
@@ -349,6 +356,16 @@ def rule_path(node, ctx: Ctx, out):
         if opts is not None and "root" in object_props(unwrap(opts), ctx.src):
             return  # express rejects ../ outside `root`
         label, targets = f"res.{name}", args[:1]
+    elif name in FSX_METHODS and (r in ctx.fs_ns or r in {"fs", "fse"}):
+        label, targets = f"fs.{name}", args[:1]
+    elif (not recv and (name in ctx.dirlib_ns or name in ctx.dirlib_fns)) or \
+            (recv and recv.split(".")[0] in ctx.dirlib_ns):
+        label, targets = f"{recv + '.' if recv else ''}{name}", args[:1]  # rimraf.sync(p), mkdirp(p), del(p)
+    elif not recv and name == "require" and node.type == "call_expression":
+        label, targets = "require()", args[:1]  # loads (and runs) a module from a caller-chosen path
+    elif name in {"pdf", "screenshot"} and r in {"page", "Page"} and unwrap(args[0]) is not None and \
+            unwrap(args[0]).type == "object" and "path" in object_props(unwrap(args[0]), ctx.src):
+        label, targets = f"page.{name}", [object_props(unwrap(args[0]), ctx.src)["path"]]
     else:
         return
     scope = ctx.taint.scope_of(node)
@@ -1041,8 +1058,10 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "cmd": bool(ctx.cp_ns or ctx.cp_fns),
         "sql": bool(SQL_KEYWORD_RE.search(code)),
         "mongo": any(f".{m}(" in code for m in MONGO_METHODS),
-        "fs": bool(ctx.fs_ns or ctx.fs_fns) or "sendFile" in code or "download(" in code,
-        "http": any(k in code for k in ("fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(")),
+        "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns) or "sendFile" in code or "download(" in code
+              or "require(" in code or ".pdf(" in code or ".screenshot(" in code,
+        "http": any(k in code for k in ("fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(",
+                                        "fromURL(", ".goto(", ".navigate(")),
         "redirect": "redirect" in code or "location" in code,
         "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust")),
         "merge": bool(ctx.lodash_ns or ctx.lodash_fns) or "merge" in code or "extend(" in code,
