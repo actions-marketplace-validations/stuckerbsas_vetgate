@@ -50,6 +50,13 @@ function etagFor(body) {
 function login(user, password) {
   console.log("login", user.email, password); // EXPECT: LOG_SENSITIVE_DATA
   logger.info({ email: user.email, tokenType: "bearer" }); // SAFE
+  const sample_password = "123";
+  console.log(sample_password); // SAFE: fixed literal
+  const stored_password = bcrypt.hashSync(password, 10);
+  console.log(stored_password); // SAFE: hash of the secret
+  console.log(user.encryptedPassword); // SAFE: encrypted value
+  const plain_password = decrypt(user.blob);
+  console.log(plain_password); // EXPECT: LOG_SENSITIVE_DATA
 }
 
 // ---------------- INSECURE_COOKIE

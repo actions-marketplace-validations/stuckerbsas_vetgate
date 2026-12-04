@@ -44,7 +44,10 @@ SENSITIVE_NAME_RE = re.compile(r"(?i)^(?:.*_)?(?:password|passwd|pwd|secret|clie
                                r"refresh_?token|id_?token|token|private_?key|connection_?string|otp|jwt|"
                                r"authorization)$|(?-i:^[A-Za-z0-9]*"
                                r"(?:Password|Passwd|Secret|ApiKey|PrivateKey|AccessToken|RefreshToken|ConnectionString)$)")
-NOT_SENSITIVE_RE = re.compile(r"(?i)id$|count|length|type|expir|name$|url$|header|provider|policy|status|path|hash$")
+NOT_SENSITIVE_RE = re.compile(r"(?i)id$|count|length|type|expir|name$|url$|header|provider|policy|status|path|hash$|"
+                              r"^_?(?:encrypted|encoded|hashed|crypted|masked|redacted|obfuscated)")
+# a local whose value is a literal (a fixed sample) or a hash / encryption of the secret
+LOG_SAFE_INIT_RE = re.compile(r"(?i)^(?:['\"`][^'\"`]*['\"`]|\d+|(?:await\s+)?[\w.$]*(?:hash|bcrypt|scrypt|encrypt|digest|mask|redact)\w*\()")
 SECRET_KEY_RE = re.compile(r"(?i)^(?:secret|client_?secret|jwt_?secret|session_?secret|api_?key|apikey|password|"
                            r"private_?key|access_?token|auth_?token|signing_?key|token_?secret|cookie_?secret)$")
 SECRET_SUFFIX_RE = re.compile(r"(?i)^[a-z0-9_.$]*?(?:secret|password|passwd|api_?key|private_?key|access_?token|"
@@ -808,6 +811,10 @@ def rule_logs(node, ctx: Ctx, out):
                     if re.search(r"(?i)mask|redact|slice\(|substring\(|length|hash", parent_txt) or \
                             (n.parent is not None and n.parent.type == "unary_expression"):
                         continue
+                    if n.type == "identifier":
+                        init = _local_value(ctx, n)
+                        if init is not None and LOG_SAFE_INIT_RE.match(node_text(init, ctx.src).strip()):
+                            continue  # const sample_password = "123" / const stored = bcrypt.hash(password)
                     names.append(nm)
     if names:
         out.append(_f("LOG_SENSITIVE_DATA", node, "medium", source=f"logged value(s): {', '.join(sorted(set(names)))}",
