@@ -36,6 +36,16 @@ app.get("/trim", (req, res) => {
   res.json({ t, parts, ext, words });
 });
 
+app.get("/find", (req, res) => {
+  const title = "Quarterly report";
+  const hit = title.match(req.query.q); // EXPECT: REGEX_INJECTION
+  const pos = title.search(req.query.q); // EXPECT: REGEX_INJECTION
+  const plain = title.includes(req.query.q); // SAFE: substring test, no regex
+  const lit = req.query.q.match(/^[a-z]+$/); // SAFE: literal regex, subject is the request value
+  const found = searchClient.search(req.query.q); // SAFE: not a string receiver
+  res.json({ hit, pos, plain, lit, found });
+});
+
 // ---------------- safe
 app.get("/safe", (req, res) => {
   const a = SAFE_VERSION_RE.test(req.query.v);

@@ -10,7 +10,7 @@ from ..csharp.debug import STUB_NAME_RE, STUB_VALUE_RE
 from ... import redos
 from ...core import short
 from ...thresholds import get as threshold
-from .common import (FUNCTION_LIKE, STRING_NODES, TaintAnalyzer, callee, call_args, iter_nodes, line_of,
+from .common import (FUNCTION_LIKE, STRING_NODES, TaintAnalyzer, callee, call_args, enclosing, iter_nodes, line_of,
                      literal_text, make_finding, node_text, object_props, unwrap)
 
 MUTATING = {"post", "put", "patch", "delete", "del"}
@@ -64,6 +64,18 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
                               sink="new RegExp(...)",
                               reason="A crafted pattern causes catastrophic backtracking (ReDoS) that blocks the event "
                                      "loop; escape it (lodash.escapeRegExp) or use a literal string match."))
+        # REGEX_INJECTION via String.prototype.match/search(x): a string argument is compiled with new RegExp(x)
+        if n.type == "call_expression" and name in {"match", "search"} and recv and len(args) == 1:
+            a0 = unwrap(args[0])
+            if a0 is not None and a0.type not in {"regex", "new_expression"} | STRING_NODES:
+                origin = taint.taint_at(n, a0)
+                stringy = _is_string_value(n.child_by_field_name("function").child_by_field_name("object"), src)
+                if origin and (stringy or name == "match") and not re.search(r"(?i)escape|quote|sanitiz", node_text(a0, src)):
+                    out.append(_f("REGEX_INJECTION", n, "medium" if stringy else "low", "nodejs-security", source=origin,
+                                  guard=f"request data passed to String.{name}(), which compiles it as a regex",
+                                  sink=f"{name}(...) -> new RegExp(...)",
+                                  reason="A string argument to match()/search() becomes a regex: a crafted pattern causes "
+                                         "catastrophic backtracking (ReDoS); use includes()/indexOf() or escape it."))
         # ENDPOINT_NO_AUTH (low)
         if n.type == "call_expression" and name in MUTATING and ROUTER_RE.match(recv) and len(args) == 2 and \
                 args[0].type in STRING_NODES and args[1].type in FUNCTION_LIKE and not file_has_auth:
@@ -75,6 +87,28 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
                                  "public on purpose with a vetgate-ignore comment."))
     out.extend(_redos(root, src, taint))
     return out
+
+
+def _is_string_value(expr, src: bytes) -> bool:
+    """expr is a string literal / template, String(...) / .toString(), or a local initialised from a literal."""
+    expr = unwrap(expr)
+    if expr is None:
+        return False
+    if expr.type in STRING_NODES:
+        return True
+    if expr.type == "call_expression":
+        return callee(expr, src)[1] in {"String", "toString", "toLowerCase", "toUpperCase", "trim"}
+    if expr.type == "identifier":
+        name = node_text(expr, src)
+        fn = enclosing(expr, FUNCTION_LIKE)
+        if fn is None:
+            return False
+        for d in iter_nodes(fn, FUNCTION_LIKE):
+            if d.type == "variable_declarator" and d.start_byte < expr.start_byte:
+                nm, val = d.child_by_field_name("name"), unwrap(d.child_by_field_name("value"))
+                if nm is not None and node_text(nm, src) == name and val is not None and val.type in STRING_NODES:
+                    return True
+    return False
 
 
 # ---------------------------------------------------------------------------------------- REDOS
