@@ -254,7 +254,9 @@ def _classify_pair(key: str, val: str, example: bool) -> tuple[str, str] | None:
     if v.isalpha() and v.lower() in key_words:
         return "dev-default credential", "low"  # WORDPRESS_DB_PASSWORD=wordpress, MYSQL_USER_PASSWORD=mysql
     if re.fullmatch(r"[A-Z]+(?:[_-][A-Z]+)+", v):
-        return None  # SET_YOUR_PASSWORD_HERE / CHANGE_ME_IN_PRODUCTION: a constant-style placeholder, no secret material
+        # CHANGE_ME_IN_PRODUCTION-style value: usually a placeholder, but a capitalised word passphrase has the same
+        # shape, so it stays visible at low (never blocks, never makes ENV_FILE_NOT_GITIGNORED high)
+        return "constant-style value (likely a placeholder)", "low"
     return "literal value under a sensitive key", "medium"
 
 
