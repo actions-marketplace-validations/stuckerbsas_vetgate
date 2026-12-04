@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.1 (2026-12-04)
+Measured against CodeQL: JS 54% -> 58% recall at 92% precision, C# 67% -> 72% recall at 86% precision. Calibration over real repositories: 686 -> 686, no rule went up.
+- C# `SQL_INJ` false alarms fixed: top-level statements are now a taint scope, tuple deconstruction (`var (a, b) = cond ? (..) : (..)`) carries each element's own taint, and SQL built in a helper is judged by what the visible same-file call passes. A migration runner or interpolated literals are `low`, not `high`; request data through the same shapes stays `high`.
+- C# `EXCEPTION_DETAILS_IN_RESPONSE`: `Response.Write(ex...)` and WebForms control text (`System.Web` files only).
+- C# `INSECURE_RANDOM`: same-file helper that builds a secret-named value with `System.Random`.
+- Node.js `XSS_RAW_HTML`: `new Response(x)` as HTML, JSDOM `runScripts: "dangerously"`, `dangerouslySetInnerHTML` in a props object, `createContextualFragment`, `$sce.trustAs*`, jQuery `.html()` / `.append()` / `$("<..." + x)` with tainted data, pasted / dropped HTML (`getData('text/html')`); `res.send("..." + x)` at low.
+
 ## 0.11.0 (2026-12-04)
 Recall and precision pass, measured against CodeQL (JS: 35% -> 54% recall, 89% -> 92% precision; C#: 44% -> 67% recall, 78% -> 85% precision). Calibration over real repositories: 705 -> 686 findings, no rule went up.
 - Node.js `SQL_INJ` / `NOSQL_INJ`: pg-promise methods, `{sql|text}` query objects, Mongo field-assignment filters and more Mongo methods.

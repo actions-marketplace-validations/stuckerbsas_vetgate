@@ -8,15 +8,22 @@ the reasoning about business logic. Every finding explains itself with `source` 
 `guard` (the missing control), `sink` (where it lands) and `reason` (why that is exploitable).
 
 - Repo: https://github.com/stuckerbsas/vetgate (public, MIT). PyPI: `pip install vetgate`.
-- Status (0.5.2 on PyPI): C#, Node.js / TypeScript, HTML/Vue/Svelte markup; PHP pack on `feat/php`.
+- Status (0.11.1 on PyPI and npm): C#, Node.js / TypeScript, PHP, HTML/Vue/Svelte markup, GitHub Actions, config / Docker / web servers.
+- Direction: the gate for agent-written code first, with SAST depth underneath. Target per language, measured against
+  CodeQL's test cases plus one independent benchmark: 85% recall at 90%+ precision (medium/high). Roadmap order:
+  deep mode (C#, JS), Python, gap closing, Go, Java/Kotlin, secrets / IaC, learned layer.
 - Every pack implements the shared baseline in `docs/rules/baseline.md`; new packs start from that list.
 
 ## Principles (do not break)
 
 1. **Low noise beats coverage.** Medium/high findings must be close to 0 false positives on real code.
    Anything noisy goes to `low` (reported, never blocks).
-2. **Single-file scope.** Taint is tracked per method/lambda and through private/static helpers *in the same
-   file*. No cross-file taint, and no business logic, IDOR or tenant isolation. The only repo-wide checks are
+2. **Two modes: single-file in the hooks, cross-file in deep (planned).** Today taint is tracked per method/lambda
+   and through private/static helpers *in the same file*. The post-edit hook, `--diff` and `--files-from` stay
+   single-file and instant, always. The planned `deep` mode (full scans and CI only) follows data across files
+   through per-file summaries (what each function propagates, sanitizes or sinks); new packs are written against
+   that contract. Principle 1 holds in deep mode too. Business logic (IDOR, tenant isolation) is reported only
+   as `low` candidates; the learned layer (principle 6) may confirm them. Until deep ships, the only repo-wide checks are
    the helper rules in `vetgate/repo.py` (full scans with `--focus quality`, never in the hooks or `--diff`) and the
    project walk of `vetgate/projectfacts.py` / `globallimit.py` behind the absence rules (CSRF_MISSING, SECURITY_HEADER_MISSING,
    AUTH_NO_RATE_LIMIT): full scan and pre-commit only. In the post-edit hook and `--diff` / `--files-from` only the touched file is read,
@@ -30,7 +37,9 @@ the reasoning about business logic. Every finding explains itself with `source` 
    live only in `vetgate/thresholds.py`.
 5. **English only** in code, comments, CLI flags, fixtures and docs.
 6. **No ML in the default path.** The old GGNN experiment was removed (it was trained on synthetic
-   JavaScript). The plan for a learned second layer is to train on real labeled cases from the case log.
+   JavaScript). The learned second layer is our own small local model, opt-in, trained on real labeled cases
+   from the case log. It ranks findings and confirms `low` candidates; it never deletes a finding, never changes
+   a rule without a person approving it, and never sends code anywhere.
 7. **Privacy.** Nothing is ever sent automatically. The case log is local, and `vetgate report` only
    prepares an issue for the user to review. Never store or export secrets, so snippets must fail closed.
    The only network call is the opt-in `deps` focus (OSV.dev: ecosystem, name, version only); it is never part of
