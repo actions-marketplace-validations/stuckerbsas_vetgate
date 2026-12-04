@@ -1,0 +1,2 @@
+GRANT ALL ON ALL TABLES IN SCHEMA public TO migration_runner;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO app_user;

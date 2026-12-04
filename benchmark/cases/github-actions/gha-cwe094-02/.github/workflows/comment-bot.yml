@@ -1,0 +1,15 @@
+name: comment-bot
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  issues: write
+jobs:
+  respond:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const body = `${{ github.event.comment.body }}`;
+            core.info(`comment length ${body.length}`);

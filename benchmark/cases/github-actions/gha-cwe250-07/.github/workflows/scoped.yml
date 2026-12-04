@@ -1,0 +1,14 @@
+name: scoped
+on: push
+permissions:
+  contents: read
+  packages: write
+jobs:
+  push-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/push-image.sh

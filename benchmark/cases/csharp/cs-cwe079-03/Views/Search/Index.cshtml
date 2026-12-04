@@ -1,0 +1,13 @@
+@{
+    ViewData["Title"] = "Search results";
+}
+<h2>Results</h2>
+<p class="notice">
+    You searched for: @Html.Raw(Context.Request.Query["q"])
+</p>
+<ul>
+@foreach (var r in Model.Items)
+{
+    <li>@r.Title</li>
+}
+</ul>

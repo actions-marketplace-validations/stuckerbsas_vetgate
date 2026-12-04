@@ -1,0 +1,2 @@
+GRANT SELECT ON orders TO app_user;
+GRANT INSERT, UPDATE, DELETE ON orders TO PUBLIC;

@@ -1,0 +1,9 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://db:5432/app
+    username: app
+    password: ${DB_PASSWORD:}
+security:
+  jwt-secret: changeme
+  api-key: <your-api-key>
+  signing-key: secretref:jwt-signing

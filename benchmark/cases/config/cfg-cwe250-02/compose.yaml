@@ -1,0 +1,10 @@
+services:
+  web:
+    image: nginx:1.25
+    ports:
+      - "8080:80"
+  runner:
+    image: acme/ci-runner:3.2
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    privileged: true

@@ -1,0 +1,9 @@
+services:
+  worker:
+    image: acme/worker:7.1
+    restart: always
+    environment:
+      - QUEUE=jobs
+    privileged: true
+    cap_add:
+      - NET_ADMIN

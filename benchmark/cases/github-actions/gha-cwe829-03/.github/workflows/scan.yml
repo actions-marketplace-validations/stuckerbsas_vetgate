@@ -1,0 +1,12 @@
+name: scan
+on: push
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker://ghcr.io/acme/scanner:1.4
+        with:
+          args: --fast
