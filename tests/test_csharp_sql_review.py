@@ -117,5 +117,20 @@ class CsharpSqlSeverityTests(unittest.TestCase):
         self.assertEqual(list(sev.values()), ["high"])
 
 
+class LiteralFlowSeverityTests(unittest.TestCase):
+    """fixtures/csharp/sql_literal_flow_test_fixture.cs: which hits are high (the fixture runner ignores severity)."""
+
+    def test_fixture_severities(self):
+        fx = ROOT / "fixtures" / "csharp" / "sql_literal_flow_test_fixture.cs"
+        findings, _ = csharp.analyze(fx, fx.read_bytes(), ["security"], {})
+        sev = {f["line"]: f.get("severity", "high") for f in findings if f["rule"] == "SQL_INJ"}
+        checked = 0
+        for ln, text in enumerate(fx.read_text(encoding="utf-8").splitlines(), start=1):
+            if "EXPECT: SQL_INJ" in text:
+                self.assertEqual(sev.get(ln), "low" if "(low" in text else "high", f"line {ln}: {text.strip()}")
+                checked += 1
+        self.assertGreaterEqual(checked, 10)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -619,6 +619,7 @@ class _SqlFlowTracer:
         self.src, self.consts = src, consts
         self.ta = TaintAnalyzer(root, src)
         self.callers: dict[int, list] = {}
+        self.calls: list = []  # (helper method, call) hops the last successful resolve() went through
         for n in iter_nodes(root):
             if n.type == "invocation_expression":
                 for m in self.ta._local_callees(n):
@@ -717,6 +718,7 @@ class _SqlFlowTracer:
                     vals = [c for c in r.children if c.is_named]
                     hit = self.resolve(vals[-1], depth + 1) if vals else None
                     if hit:
+                        self.calls.append((m, expr))  # this call feeds the sink: its arguments bind the helper's parameters
                         return hit
         return None
 
@@ -824,11 +826,14 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                 # SQL text that arrives through a same-file helper: a parameter fed by callers, a local, or the
                 # return value of a helper that builds it.
                 tracer = tracer or _SqlFlowTracer(root, src, consts)
+                tracer.calls = []
                 hit = tracer.resolve(expr, 0)
                 if hit:
                     parts, where = hit
-                    add(line_of(anchor), _sql_detail(parts + [f"(built in {where})"],
-                                                     "dynamic SQL text built in a helper and executed raw"))
+                    detail = _sql_detail(parts + [f"(built in {where})"],
+                                         "dynamic SQL text built in a helper and executed raw")
+                    detail["_calls"] = {m.id: call for m, call in tracer.calls}
+                    add(line_of(anchor), detail)
 
     var_to_line: dict[str, tuple[int, list[str]]] = {}
     for m in re.finditer(r'(?:var|string)\s+([a-zA-Z0-9_]+)\s*=\s*\$"([^"]+)"', code, re.DOTALL):
@@ -908,7 +913,10 @@ def run_sql_taint(code: str, include_dapper: bool = False, regex_code: str | Non
     flow = _SqlFlow(TaintAnalyzer(root, src), src) if root is not None and src is not None else None
     out = []
     for ln, d in sql_hits.items():
-        origin = _sql_request_origin(root, flow, ln, d.get("_all") or []) if flow is not None else "unknown"
+        hit_flow = flow
+        if flow is not None and d.get("_calls"):  # helper reached through a visible call: judge it by that call's arguments
+            hit_flow = _SqlFlow(flow.ta, src, d["_calls"])
+        origin = _sql_request_origin(root, hit_flow, ln, d.get("_all") or []) if flow is not None else "unknown"
         if d.get("_need_origin") and (not origin or origin == "unresolved dynamic SQL part"):
             continue
         if origin:
@@ -927,6 +935,9 @@ def _innermost_scope(root, line: int):
         if n.type in FUNCTION_LIKE and n.start_point[0] + 1 <= line <= n.end_point[0] + 1:
             if best is None or n.start_byte >= best.start_byte:
                 best = n
+    if best is None and any(g.type == "global_statement" and g.start_point[0] + 1 <= line <= g.end_point[0] + 1
+                            for g in root.children):
+        return root  # top-level statements (Program.cs without a Main): the compilation unit is the scope
     return best
 
 
@@ -952,8 +963,9 @@ def _has_test_data_attrs(method, src: bytes) -> bool:
 class _SqlFlow:
     """Per-file view of which parameters may carry outside input (see `taint`)."""
 
-    def __init__(self, ta, src: bytes):
+    def __init__(self, ta, src: bytes, pinned: dict | None = None):
         self.ta, self.src = ta, src
+        self.pinned: dict[int, object] = pinned or {}  # helper method id -> the same-file call that feeds the sink
         self.cache: dict[int, dict[str, str]] = {}
         self.busy: set[int] = set()  # scopes being computed: reaching one again means recursion
         self.callers: dict[int, list] = {}
@@ -963,6 +975,18 @@ class _SqlFlow:
             if n.type == "invocation_expression":
                 for m in ta._local_callees(n):
                     self.callers.setdefault(m.id, []).append(n)
+
+    def scope_for(self, node):
+        """Function-like scope of `node`; the compilation unit for top-level statements."""
+        sc = self.ta.scope_of(node)
+        if sc is not None:
+            return sc
+        n = node
+        while n is not None and n.parent is not None:
+            if n.type == "global_statement":
+                return self.ta.root
+            n = n.parent
+        return None
 
     def safe_type(self, ptxt: str) -> bool:
         """Provably non-injectable parameter type: numbers, bool, Guid, date/time, same-file enums (nullable and
@@ -979,15 +1003,16 @@ class _SqlFlow:
         same-file caller passes request data or a value that is itself such a parameter."""
         if _has_test_data_attrs(method, self.src):
             return False  # test parameters come from attribute literals / data sources
-        if not _is_private(method, self.src):
+        pinned = self.pinned.get(method.id)  # the call that feeds this sink: judge the parameters by its arguments
+        if pinned is None and not _is_private(method, self.src):
             return True
-        for inv in self.callers.get(method.id, []):
+        for inv in ([pinned] if pinned is not None else self.callers.get(method.id, [])):
             args = call_arguments(inv)
             if idx >= len(args):
                 continue
-            caller = self.ta.scope_of(inv)
+            caller = self.scope_for(inv)
             if caller is None or caller.id in self.busy:
-                return True  # top level or recursion: do not claim it is safe
+                return True  # recursion: do not claim it is safe
             if self.ta.expr_taint(args[idx], self.taint(caller)):
                 return True
         return False
@@ -1020,15 +1045,28 @@ class _SqlFlow:
                 ptxt = re.sub(r"\b(?:System\.)?String\b", "string", node_text(pt, src).replace(" ", ""))
                 if not self.safe_type(ptxt) and self.param_from_input(sc, i):
                     taint[node_text(pn, src)] = f"text parameter '{node_text(pn, src)}' of {owner}()"
-        taint.update(ta.tainted(scope))
-        ta._propagate(scope.child_by_field_name("body") or scope, taint, "any")
+        if scope.type == "compilation_unit":
+            for g in scope.children:
+                if g.type == "global_statement":
+                    ta._propagate(g, taint, "any")
+        else:
+            if scope.id in self.pinned:
+                # judged by the one call that feeds the sink: no seeds from the helper's other callers
+                taint.update(ta._seed_params(scope, call_site=False))
+            else:
+                taint.update(ta.tainted(scope))
+            ta._propagate(scope.child_by_field_name("body") or scope, taint, "any")
         self.busy.discard(scope.id)
         self.cache[scope.id] = taint
         return taint
 
     def taint_in(self, scope, texts: set[str], found: set[str]) -> str | None:
         taint = self.taint(scope)
-        for n in iter_nodes(scope):
+        if scope.type == "compilation_unit":  # top-level statements only; type members have their own scopes
+            nodes = (x for g in scope.children if g.type == "global_statement" for x in iter_nodes(g))
+        else:
+            nodes = iter_nodes(scope)
+        for n in nodes:
             if n.is_named and n.type not in STRING_NODES:
                 t = node_text(n, self.src).strip()
                 if t in texts:

@@ -173,6 +173,34 @@ def enclosing_member_name(node, source_bytes: bytes) -> str:
     return node_text(name, source_bytes) if name else ""
 
 
+def tuple_elements(value, i: int, n: int) -> list:
+    """Expressions that may supply element `i` of an `n`-element deconstruction: the i-th item of a tuple
+    literal, through parentheses and the branches of a conditional / switch expression. A value that is not a
+    tuple literal (a call, a variable) is opaque: the whole value stands for every element."""
+    t = value.type
+    if t == "tuple_expression":
+        items = [next((c for c in a.children if c.is_named), None) for a in value.children if a.type == "argument"]
+        return [items[i]] if len(items) == n and items[i] is not None else [value]
+    if t == "parenthesized_expression":
+        inner = [c for c in value.children if c.is_named]
+        return tuple_elements(inner[0], i, n) if inner else [value]
+    if t == "conditional_expression":
+        out = []
+        for b in (value.child_by_field_name("consequence"), value.child_by_field_name("alternative")):
+            if b is not None:
+                out.extend(tuple_elements(b, i, n))
+        return out
+    if t == "switch_expression":
+        out = []
+        for arm in value.children:
+            if arm.type == "switch_expression_arm":
+                vals = [c for c in arm.children if c.is_named]
+                if vals:
+                    out.extend(tuple_elements(vals[-1], i, n))
+        return out or [value]
+    return [value]
+
+
 def collect_const_names(root, source_bytes: bytes) -> set[str]:
     """Names that only ever hold constant text in this file.
 
@@ -468,7 +496,12 @@ class TaintAnalyzer:
             if n.type == "variable_declarator":
                 name = n.child_by_field_name("name")
                 vals = [c for c in n.children if c.is_named and c is not name and c.type != "bracketed_argument_list"]
-                if name is None or not vals:
+                if name is None:
+                    pat = next((c for c in n.children if c.type == "tuple_pattern"), None)  # var (a, b) = ...
+                    if pat is not None and vals:
+                        self._deconstruct(taint, [c for c in pat.children if c.is_named], vals[-1], mode, n, sites)
+                    continue
+                if not vals:
                     continue
                 self._assign(taint, node_text(name, self.src), vals[-1], mode, n, sites)
             elif n.type == "assignment_expression":
@@ -476,11 +509,33 @@ class TaintAnalyzer:
                 right = n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
                     self._assign(taint, node_text(left, self.src), right, mode, n, sites)
+                elif left is not None and right is not None and left.type == "tuple_expression":  # (a, b) = ...
+                    targets = [next((c for c in a.children if c.is_named), None) for a in left.children if a.type == "argument"]
+                    targets = [t.children[-1] if t is not None and t.type == "declaration_expression" else t for t in targets]
+                    self._deconstruct(taint, targets, right, mode, n, sites)
             elif n.type == "foreach_statement":
                 left = n.child_by_field_name("left")
                 right = n.child_by_field_name("right")
                 if left is not None and right is not None and left.type == "identifier":
                     self._assign(taint, node_text(left, self.src), right, "any", n, sites)
+
+    def _deconstruct(self, taint: dict, targets: list, value, mode: str, node, sites: dict):
+        """`var (a, b) = value` / `(a, b) = value`: each name takes the taint of its own element only."""
+        for i, tgt in enumerate(targets):
+            if tgt is None or tgt.type != "identifier":
+                continue  # discards, nested patterns, members: not tracked
+            elems = tuple_elements(value, i, len(targets))
+            leading = mode == "leading"
+            origin = next((o for e in elems if (o := (self.leading_taint(e, taint) if leading else self.expr_taint(e, taint)))), None)
+            name = node_text(tgt, self.src)
+            if origin:
+                taint[name] = origin
+                sites[name] = node
+            elif name in taint and sites.get(name) is not None and _in_sibling_branches(sites[name], node):
+                continue
+            else:
+                taint.pop(name, None)
+                sites.pop(name, None)
 
     def _assign(self, taint: dict, name: str, value, mode: str = "any", node=None, sites: dict | None = None):
         origin = self.leading_taint(value, taint) if mode == "leading" else self.expr_taint(value, taint)
@@ -594,7 +649,7 @@ class TaintAnalyzer:
             return None
         return None
 
-    def _seed_params(self, scope) -> dict[str, str]:
+    def _seed_params(self, scope, call_site: bool = True) -> dict[str, str]:
         params = scope.child_by_field_name("parameters")
         if params is None:
             params = next((c for c in scope.children if c.type == "parameter_list"), None)
@@ -623,7 +678,7 @@ class TaintAnalyzer:
                 out[pname] = f"endpoint parameter '{pname}'"
         for i, prm in enumerate(self._params(scope)) if scope.type in {"method_declaration", "local_function_statement"} else []:
             pn = prm.child_by_field_name("name")
-            if pn is not None and (scope.id, i) in self.call_seeds:
+            if call_site and pn is not None and (scope.id, i) in self.call_seeds:
                 out.setdefault(node_text(pn, self.src), self.call_seeds[(scope.id, i)])
         return out
 
