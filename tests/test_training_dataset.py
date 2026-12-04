@@ -104,9 +104,9 @@ def test_codeql_headerless_expected_is_parsed(tmp_path):
     assert bd.parse_expected(exp, bd.JS_EXT) == {("a.js", 7), ("b.js", 2)}
 
 
-def test_codeql_repo_is_top_cwe_dir_and_examples_valid(tmp_path):
+def test_codeql_repo_is_query_family_and_examples_valid(tmp_path):
     rows, _ = run_codeql(tmp_path)
-    assert rows and {r["repo"] for r in rows} == {"codeql-js/CWE-089"}
+    assert rows and {r["repo"] for r in rows} == {"codeql-js/CWE-089/u"}
     for r in rows:
         assert bd.validate(r) == [], r
         assert r["origin"] == "codeql" and r["language"] == "nodejs"

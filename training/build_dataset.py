@@ -457,7 +457,8 @@ def classify_codeql(findings: list[dict], units: list[Unit], root: Path, exts: s
             buckets["dropped_no_usable_window"] += 1
             continue
         code, rel_line = res
-        repo = f"{tag}/{rel.parts[0]}"
+        dirs = rel.parts[:-1]                      # split group = query family: CWE dir + its first sub-directory
+        repo = f"{tag}/{'/'.join(dirs[:2]) if dirs else '_root'}"
         out.append(make_example(f["rule"], f.get("language"), f["severity"], code, rel_line, label, strength,
                                 "codeql", repo, f, f"{tag}/{rel.as_posix()}:{line}", bucket))
     return out
@@ -584,15 +585,22 @@ def _order_key(seed: int, group: str) -> str:
 
 
 def assign_groups(sizes: dict[str, int], existing: dict[str, str], seed: int,
-                  fractions: dict[str, float]) -> dict[str, str]:
-    """Assign new repositories (largest first, seeded tie-break) to the split furthest below its target share.
-    Groups already in `existing` keep their split."""
+                  fractions: dict[str, float], giant_share: float = 0.08) -> dict[str, str]:
+    """Assign new repositories to the split furthest below its target share, in seeded-hash order. A group holding
+    more than `giant_share` of all examples always goes to train, so one query family can never be the whole test
+    set. Groups already in `existing` keep their split."""
     assigned = dict(existing)
     load = Counter()
-    for g, s in existing.items():
-        load[s] += sizes.get(g, 0)
-    for g in sorted((g for g in sizes if g not in existing), key=lambda g: (-sizes[g], _order_key(seed, g))):
-        pick = min(fractions, key=lambda s: (load[s] / fractions[s], _order_key(seed, g + s)))
+    for g, sp in existing.items():
+        load[sp] += sizes.get(g, 0)
+    total = sum(sizes.values()) or 1
+    new = [g for g in sizes if g not in existing]
+    giants = [g for g in new if sizes[g] > giant_share * total and "train" in fractions]
+    for g in sorted(set(new) - set(giants), key=lambda g: _order_key(seed, g)) + sorted(giants, key=lambda g: _order_key(seed, g)):
+        if g in giants:
+            pick = "train"
+        else:
+            pick = min(fractions, key=lambda sp: (load[sp] / fractions[sp], _order_key(seed, g + sp)))
         assigned[g] = pick
         load[pick] += sizes[g]
     return assigned

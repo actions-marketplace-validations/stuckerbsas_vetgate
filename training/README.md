@@ -36,7 +36,7 @@ training/
 | `label` | `tp` (real) or `fp` (false alarm) |
 | `label_strength` | `strong` (a person or a benchmark said so) or `weak` (inferred) |
 | `origin` | where the example comes from: `mark`, `caselog-auto`, `codeql`, `calibration`, `blind-cases`, `juliet` |
-| `repo` | group used only to split the data: a repository name or id; for `codeql` the top test directory, e.g. `codeql-js/CWE-089` |
+| `repo` | group used only to split the data: a repository name or id; for `codeql` the query family (CWE directory plus its first sub-directory), e.g. `codeql-js/CWE-089/untyped` |
 | `ref` | provenance for review: `<repo or test dir>/<relative path>:<line of the file>` (never an absolute path) |
 | `bucket` | which rule of the pipeline produced the label, e.g. `tp_expected_exact`, `fp_spurious_marker` |
 
