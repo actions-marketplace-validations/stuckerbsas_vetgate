@@ -64,6 +64,26 @@ function login(user, password) {
   console.log(reused_password); // EXPECT: LOG_SENSITIVE_DATA
 }
 
+const authOptions = {
+  callbacks: {
+    async jwt({ token, user }) {
+      console.log("jwt callback", token); // SAFE: decoded claims object
+      console.log("jwt callback", JSON.stringify({ token, user })); // SAFE: decoded claims object
+      return token;
+    },
+  },
+};
+async function readSession(req) {
+  const token = await getToken({ req });
+  console.log(token); // SAFE: decoded claims
+  const raw = req.headers.authorization;
+  const token2 = raw;
+  console.log(token2); // SAFE: name not sensitive (rule matches the logged name)
+}
+function issue(user, token) {
+  console.log("issued", token); // EXPECT: LOG_SENSITIVE_DATA
+}
+
 // ---------------- INSECURE_COOKIE
 app.use(session({ secret: process.env.S, cookie: { secure: false } })); // EXPECT: INSECURE_COOKIE
 app.use(session({ secret: process.env.S, cookie: { secure: process.env.NODE_ENV === "production" } })); // SAFE

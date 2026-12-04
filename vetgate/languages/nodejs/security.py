@@ -806,6 +806,30 @@ def _log_safe_init(ctx: Ctx, ident, init) -> bool:
     return v.type == "call_expression" and bool(LOG_SAFE_FN_RE.match(callee(v, ctx.src)[1] or ""))
 
 
+JWT_CLAIMS_FN_RE = re.compile(r"^(?:getToken|decode|verify|jwtVerify|jwtDecode|decodeJwt|decodeToken|verifyToken)$")
+
+
+def _is_jwt_claims(ctx: Ctx, ident, init) -> bool:
+    """`token` holds decoded claims, not the signed string: a destructured parameter of a NextAuth callback
+    (callbacks: { jwt({ token }), session({ token }) }) or the result of getToken / jwt.verify / jwt.decode."""
+    if init is not None:
+        v = unwrap(init)
+        if v is not None and v.type == "await_expression" and v.named_children:
+            v = unwrap(v.named_children[0])
+        if v is not None and v.type == "call_expression" and JWT_CLAIMS_FN_RE.match(callee(v, ctx.src)[1] or ""):
+            return True
+    fn = enclosing(ident, FUNCTION_LIKE)
+    while fn is not None:
+        params = ctx.taint._params(fn)
+        if params and params[0].type == "object_pattern" and "token" in ctx.taint._pattern_names(params[0]):
+            owner = fn.child_by_field_name("name")
+            if owner is None and fn.parent is not None and fn.parent.type in {"pair", "variable_declarator"}:
+                owner = fn.parent.child_by_field_name("key") or fn.parent.child_by_field_name("name")
+            return owner is not None and node_text(owner, ctx.src).strip("'\"") in {"jwt", "session", "signIn", "redirect"}
+        fn = enclosing(fn, FUNCTION_LIKE)
+    return False
+
+
 def rule_logs(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -828,10 +852,12 @@ def rule_logs(node, ctx: Ctx, out):
                     if re.search(r"(?i)mask|redact|slice\(|substring\(|length|hash", parent_txt) or \
                             (n.parent is not None and n.parent.type == "unary_expression"):
                         continue
-                    if n.type == "identifier":
+                    if n.type in {"identifier", "shorthand_property_identifier"}:
                         init = _local_value(ctx, n)
                         if init is not None and _log_safe_init(ctx, n, init):
                             continue  # const sample_password = "123" / const stored = bcrypt.hash(password)
+                        if nm == "token" and _is_jwt_claims(ctx, n, init):
+                            continue  # decoded JWT claims (NextAuth jwt/session callbacks, getToken, jwt.verify)
                     names.append(nm)
     if names:
         out.append(_f("LOG_SENSITIVE_DATA", node, "medium", source=f"logged value(s): {', '.join(sorted(set(names)))}",
