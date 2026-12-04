@@ -236,8 +236,8 @@ PASS_THROUGH_RE = re.compile(
     r"Task\.CompletedTask|_?next\s*\(\s*\w*\s*\))|(?:await\s+)?_?next\s*\(\s*\w*\s*\)\s*;?\s*return\b)")
 # browser bundles: a permission helper there only hides UI, the server must enforce the check
 CLIENT_DIRS = {"assets", "frontend", "components", "ui"}
-SERVER_MARKER_RE = re.compile(rb"""['"]use server['"]|export\s+(?:async\s+)?(?:function|const)\s+(?:loader|action|"""
-                              rb"""middleware|getServerSideProps|GET|POST|PUT|PATCH|DELETE)|(?:req|res|request|"""
+SERVER_MARKER_RE = re.compile(rb"""['"]use server['"]|\bexport\s+(?:async\s+)?(?:function|const)\s+(?:loader|action|"""
+                              rb"""middleware|getServerSideProps|GET|POST|PUT|PATCH|DELETE)\b|\b(?:req|res|request|"""
                               rb"""response)\s*[.:]|require\(\s*['"](?:express|fs|http)['"]|from\s+['"](?:express|fs|"""
                               rb"""next/server|node:\w+)['"]""")
 SERVER_DIRS = {"api", "server", "routes", "middleware", "middlewares", "pages", "app"}
