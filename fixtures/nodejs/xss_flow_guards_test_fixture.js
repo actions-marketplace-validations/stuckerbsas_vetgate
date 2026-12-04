@@ -47,3 +47,15 @@ app.get("/s1", async (req, res) => {
   }
   res.json(a.data);
 });
+
+app.get("/r3", (req, res) => {
+  const next = req.query.next;
+  if (next.startsWith("//") || next.startsWith("http")) {
+    return res.sendStatus(400); // rejecting branch
+  }
+  res.redirect(next); // SAFE: absolute and protocol-relative targets rejected
+});
+
+app.get("/t4", (req, res) => {
+  res.status(200).set("Content-Type", "application/json").send("Hello " + req.query.name); // SAFE: JSON in the same chain
+});

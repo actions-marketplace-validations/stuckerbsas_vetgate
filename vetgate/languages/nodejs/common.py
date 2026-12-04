@@ -852,8 +852,13 @@ class TaintAnalyzer:
             return False
         # `if (next.startsWith('/')) { ...; return }`: the code after it is the path that failed the check
         ctext = re.sub(r"\s+", "", node_text(cond, self.src))
-        positive_safe = not re.match(r"^\(+!(?!=)", ctext) and re.search(r"\.startsWith\(|is[A-Z]\w*\(", ctext)
-        return not positive_safe
+        positive_safe = not re.match(r"^\(+!(?!=)", ctext) and re.search(r"\.startsWith\(|\bis[A-Z]\w*\(", ctext)
+        if not positive_safe:
+            return True
+        # allowed branch (uses the checked value, then leaves) vs rejecting branch (never touches the value)
+        names = {node_text(i, self.src) for i in iter_nodes(cond) if i.type == "identifier"}
+        used = {node_text(i, self.src) for i in iter_nodes(cons) if i.type == "identifier"}
+        return not (names & used)
 
     def guarded_names(self, scope, patterns, at=None) -> set[str]:
         """Names mentioned by a check that matches `patterns`. With `at`, only checks that protect that position."""

@@ -598,9 +598,14 @@ NON_HTML_HEADER_RE = re.compile(r"(?i)(?:setHeader|header|set|writeHead)\([^)]*c
 def _non_html_header_before(send, ctx: Ctx) -> bool:
     """A non-HTML Content-Type is set before `send` in a block that also contains `send` (not in a sibling branch)."""
     fn = enclosing(send, FUNCTION_LIKE)
+    sf = send.child_by_field_name("function")
+    sobj = sf.child_by_field_name("object") if sf is not None and sf.type == "member_expression" else None
+    chain_end = sobj.end_byte if sobj is not None else send.start_byte  # res.set(...).send(x): the header call is in the chain
     while fn is not None:
         for c in iter_nodes(fn, FUNCTION_LIKE):
-            if c.type != "call_expression" or c.end_byte > send.start_byte or not NON_HTML_HEADER_RE.search(node_text(c, ctx.src)):
+            if c.type != "call_expression" or not NON_HTML_HEADER_RE.search(node_text(c, ctx.src)):
+                continue
+            if not (c.end_byte <= send.start_byte or (c.start_byte >= send.start_byte and c.end_byte <= chain_end)):
                 continue
             blk = c.parent
             while blk is not None and blk.type not in {"statement_block", "program"} and blk is not fn:

@@ -59,3 +59,11 @@ app.get("/g", (req, res) => {
   res.write(fs.readFileSync(ROOT + "/" + path.normalize(p).replace(/^(\.\.[\/\])+/, ""))); // SAFE: normalized first
   res.write(fs.readFileSync(path.join(ROOT, p.replace(/\.\./g, "")))); // SAFE: dots stripped, joined under a root
 });
+
+app.get("/h", (req, res) => {
+  const p = req.query.p;
+  if (p.startsWith("/") || p.includes("..")) {
+    return res.sendStatus(400); // rejecting branch: never touches the value
+  }
+  res.write(fs.readFileSync(path.join(ROOT, p))); // SAFE: absolute paths and .. rejected above
+});
