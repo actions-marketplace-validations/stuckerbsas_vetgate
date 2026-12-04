@@ -376,6 +376,19 @@ def _is_endpoint_function(fn, src: bytes) -> bool:
     return False
 
 
+RESPONSE_RECV_RE = re.compile(r"(?:^|\.)Response(?:\.Output)?$")
+PAGE_CONTROL_RE = re.compile(r"\b(?:TextBox|Label|Literal|HtmlGenericControl|HtmlTextArea)\s+(\w+)\s*[;,=]")
+
+
+def _page_controls(ctx: dict, src: bytes) -> set[str]:
+    """Fields declared as a WebForms control that renders text to the page (per file, cached)."""
+    if "_page_controls" not in ctx:
+        text = src.decode("utf-8", errors="ignore")
+        # only ASP.NET (System.Web) pages: WinForms / WPF controls are desktop UI, not a response to a client
+        ctx["_page_controls"] = set(PAGE_CONTROL_RE.findall(text)) if "System.Web" in text else set()
+    return ctx["_page_controls"]
+
+
 def rule_exception_leak(node, src: bytes, ctx: dict, out: list):
     if node.type != "catch_clause":
         return
@@ -390,10 +403,17 @@ def rule_exception_leak(node, src: bytes, ctx: dict, out: list):
     for n in iter_nodes(body):
         candidate = None
         if n.type == "invocation_expression":
-            _, name = invocation_name(n, src)
-            if name in RESPONSE_METHODS:
+            recv, name = invocation_name(n, src)
+            if name in RESPONSE_METHODS or (name in {"Write", "WriteLine", "BinaryWrite"} and
+                                            RESPONSE_RECV_RE.search(recv)):
                 args = n.child_by_field_name("arguments")
                 candidate = args
+        elif n.type == "assignment_expression":
+            left = n.child_by_field_name("left")
+            parts = node_text(left, src).removeprefix("this.").split(".") if left is not None else []
+            # WebForms page control shown to the user: textBox.Text = ex.ToString()
+            if len(parts) == 2 and parts[1] in {"Text", "InnerHtml", "InnerText"} and parts[0] in _page_controls(ctx, src):
+                candidate = n.child_by_field_name("right")
         elif n.type == "object_creation_expression":
             ctype = n.child_by_field_name("type")
             if ctype is not None and node_text(ctype, src).split(".")[-1] in RESPONSE_TYPES:

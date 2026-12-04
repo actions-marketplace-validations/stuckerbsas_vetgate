@@ -595,6 +595,53 @@ def rule_insecure_random(node, src: bytes, ctx: dict, out: list):
     ))
 
 
+RANDOM_USE_RE = re.compile(r"\bnew\s+(?:System\.)?Random\s*\(|\bRandom\.Shared\b")
+
+
+def _random_helpers(ctx: dict, src: bytes) -> set[str]:
+    """Same-file methods that draw from System.Random and return a string (per file, cached)."""
+    if "_random_helpers" not in ctx:
+        names = set()
+        for name, decls in ctx["taint"].methods.items():
+            for m in decls:
+                ret = m.child_by_field_name("returns") or m.child_by_field_name("type")
+                body = node_text(m, src)
+                if ret is not None and node_text(ret, src) in {"string", "String", "char[]", "byte[]"} and \
+                        RANDOM_USE_RE.search(body) and not RANDOM_BENIGN_RE.search(name):
+                    names.add(name)
+        ctx["_random_helpers"] = names
+    return ctx["_random_helpers"]
+
+
+def rule_insecure_random_call(node, src: bytes, ctx: dict, out: list):
+    """`string password = MakeRandomString(10)` where the same-file helper builds the value with System.Random
+    and the variable that receives it is a secret (password, token, key, code...)."""
+    _, name = invocation_name(node, src)
+    if name not in _random_helpers(ctx, src):
+        return
+    par = node.parent
+    target = None
+    if par is not None and par.type == "equals_value_clause":
+        par = par.parent
+    if par is not None and par.type == "variable_declarator":
+        target = par.child_by_field_name("name") or next((c for c in par.children if c.type == "identifier"), None)
+    elif par is not None and par.type == "assignment_expression":
+        target = par.child_by_field_name("left")
+    if target is None:
+        return
+    tname = node_text(target, src).split(".")[-1]
+    if not RANDOM_SECURITY_RE.search(tname) or RANDOM_BENIGN_RE.search(tname):
+        return
+    out.append(make_finding(
+        "INSECURE_RANDOM", line_of(node), severity=RULE_SEVERITY["INSECURE_RANDOM"],
+        source=f"{name}() builds '{tname}' with System.Random",
+        guard="non-cryptographic PRNG used for a secret/token value",
+        sink="security token / secret generation",
+        reason=("System.Random output is predictable from a few samples, so generated tokens, codes or passwords "
+                "can be guessed. Use RandomNumberGenerator.GetBytes / GetInt32."),
+    ))
+
+
 RANDOM_DRAWS = {"Next", "NextBytes", "NextInt64", "NextDouble", "NextSingle"}
 
 
@@ -697,6 +744,7 @@ def run(node, src: bytes, ctx: dict, out: list, hints: dict):
         rule_insecure_random(node, src, ctx, out)
     if t == "invocation_expression" and hints["random"]:
         rule_insecure_random_member(node, src, ctx, out)
+        rule_insecure_random_call(node, src, ctx, out)
     if t == "invocation_expression" and hints["cors"]:
         rule_cors_permissive(node, src, ctx, out)
 

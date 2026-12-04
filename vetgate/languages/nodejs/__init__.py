@@ -66,6 +66,8 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if path.suffix.lower() in {".jsx", ".tsx"}:
         from ...markup import analyze as markup_analyze
         findings += markup_analyze(source.decode("utf-8", errors="ignore"), focuses, NAME)
+    # clipboard / drag-drop data is a source for markup sinks only (XSS); elsewhere it is the user's own input
+    findings = [f for f in findings if f.get("rule") == "XSS_RAW_HTML" or "pasted / dropped content" not in str(f.get("source", ""))]
     for f in findings:
         f.setdefault("language", NAME)
     return findings, root.has_error

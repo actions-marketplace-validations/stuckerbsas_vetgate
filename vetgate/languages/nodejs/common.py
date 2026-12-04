@@ -37,6 +37,8 @@ REQ_FIELDS = ("query", "body", "params", "headers", "cookies", "signedCookies", 
               "multiValueQueryStringParameters", "nextUrl")
 CLIENT_SOURCE_RE = re.compile(r"^(?:window\.|document\.|globalThis\.)?location\.(?:search|hash|href|pathname)\b|"
                               r"^document\.(?:URL|documentURI|referrer|cookie)\b|^window\.name\b")
+# pasted / dropped HTML (text/html only; plain text is usually sanitized or inserted as text): attacker-supplied HTML the page did not author (not URL data: no redirect findings)
+BROWSER_INPUT_RE = re.compile(r"^(?:await\s+)?[\w$.?]*(?:clipboardData|dataTransfer)\.getData\(\s*['\"](?:text/html|html)['\"]\s*\)")
 # Angular ActivatedRoute: this.route.snapshot.queryParams['x'], route.paramMap.get('id'), activatedRoute.fragment
 ANGULAR_ROUTE_RE = re.compile(r"^(?:await)?(?:this\.)?\w*[Rr]oute\.(?:snapshot\.)?(?:queryParams|params|paramMap|queryParamMap|fragment)\b")
 SEARCH_PARAMS_RE = re.compile(r"searchParams\s*\.\s*(?:get|getAll)\s*\(|URLSearchParams\(")
@@ -328,6 +330,8 @@ class TaintAnalyzer:
                 return f"HTTP request data '{short(node_text(expr, self.src), 60)}'"
         if SEARCH_PARAMS_RE.search(txt) or CLIENT_SOURCE_RE.match(txt) or ANGULAR_ROUTE_RE.match(txt):
             return f"user-controlled URL data '{short(node_text(expr, self.src), 60)}'"
+        if BROWSER_INPUT_RE.match(txt):
+            return f"pasted / dropped content '{short(node_text(expr, self.src), 60)}'"
         return None
 
     # ---------------------------------------------------------------- propagation

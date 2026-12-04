@@ -499,7 +499,7 @@ def rule_redirect(node, ctx: Ctx, out):
 
 
 NON_HTML_TYPE_RE = re.compile(r"(?i)\.(?:type|contentType)\(\s*['\"`](?:text/plain|application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml)|image/)")
-NON_HTML_HEADER_RE = re.compile(r"(?i)(?:setHeader|header|set|writeHead)\([^)]*content-type['\"`]\s*,\s*['\"`](?:text/plain|"
+NON_HTML_HEADER_RE = re.compile(r"(?i)(?:setHeader|header|set|writeHead)\([^)]*content-type['\"`]\s*[,:]\s*['\"`](?:text/plain|"
                                 r"application/(?!xhtml)[\w.+-]+|text/(?:css|csv|xml))")
 
 
@@ -526,8 +526,10 @@ def rule_xss_response(node, ctx: Ctx, out):
     if not origin:
         return
     html_like = "<" in literal_text(a, ctx.src) or a.type in {"identifier", "member_expression", "subscript_expression"}
-    if html_like:
-        out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard="request data written to an HTML response without escaping",
+    text_like = a.type in {"binary_expression", "template_string"}
+    if html_like or text_like:
+        out.append(_f("XSS_RAW_HTML", node, "high" if html_like else "low", confidence=1.0 if html_like else 0.6,
+                      source=origin, guard="request data written to an HTML response without escaping",
                       sink=f"HTTP response ({r or 'res'}.{name})",
                       reason=("res.send(string) is served as text/html: <script> in the value runs in the victim's browser. "
                               "Escape it, render with a template engine, or send JSON.")))
@@ -536,6 +538,37 @@ def rule_xss_response(node, ctx: Ctx, out):
 DOM_URL_PROPS = {"href", "src", "action", "formAction", "formaction"}
 ANGULAR_BYPASS = {"bypassSecurityTrustHtml", "bypassSecurityTrustScript", "bypassSecurityTrustStyle",
                   "bypassSecurityTrustUrl", "bypassSecurityTrustResourceUrl"}
+
+
+RESPONSE_CTORS = {"Response", "NextResponse"}
+HTML_CT_RE = re.compile(r"""(?i)['"]?content-type['"]?\s*:\s*['"]text/html""")
+
+
+def rule_xss_extra(node, ctx: Ctx, out):
+    """new Response(x, {headers: {'Content-Type': 'text/html'}}), new JSDOM(x, {runScripts: 'dangerously'}),
+    {dangerouslySetInnerHTML: {__html: x}} passed as props outside JSX."""
+    value, label = None, None
+    if node.type == "new_expression":
+        ctor = node.child_by_field_name("constructor")
+        cname = node_text(ctor, ctx.src).split(".")[-1] if ctor is not None else ""
+        args = call_args(node)
+        if cname in RESPONSE_CTORS and len(args) >= 2 and HTML_CT_RE.search(node_text(args[1], ctx.src)):
+            value, label = args[0], f"new {cname}(.., text/html)"
+        elif cname == "JSDOM" and len(args) >= 2 and re.search(r"runScripts\s*:\s*['\"]dangerously", node_text(args[1], ctx.src)):
+            value, label = args[0], "new JSDOM(.., runScripts: dangerously)"
+    elif node.type == "pair" and node_text(node.child_by_field_name("key"), ctx.src).strip("'\"") == "dangerouslySetInnerHTML" \
+            and not (node.parent is not None and node.parent.parent is not None and node.parent.parent.type.startswith("jsx")):
+        inner = node.child_by_field_name("value")
+        for n in iter_nodes(inner) if inner is not None else ():
+            if n.type == "pair" and node_text(n.child_by_field_name("key"), ctx.src).strip("'\"") == "__html":
+                value, label = n.child_by_field_name("value"), "dangerouslySetInnerHTML (props object)"
+                break
+    if value is None:
+        return
+    origin = ctx.taint.taint_at(node, value)
+    if origin and not _sanitized_call(value, ctx):
+        out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard=f"{label}: the value is rendered as HTML",
+                      sink=f"HTML ({label})", reason="URL / request data rendered as markup runs attacker scripts."))
 
 
 def rule_dom_xss(node, ctx: Ctx, out):
@@ -550,7 +583,7 @@ def rule_dom_xss(node, ctx: Ctx, out):
             elif prop in {"href", "location"} and re.search(r"location$|^location", node_text(left, ctx.src)):
                 tgt = node.child_by_field_name("right")
                 origin = ctx.taint.taint_at(node, tgt, "leading")
-                if origin:
+                if origin and "pasted / dropped" not in origin:
                     out.append(_f("OPEN_REDIRECT", node, "medium", source=origin, guard="location set from URL data",
                                   sink="client-side navigation", reason="javascript: URLs or external hosts in the value give XSS or phishing redirects."))
                 return
@@ -571,6 +604,40 @@ def rule_dom_xss(node, ctx: Ctx, out):
             value, label = args[0], "document.write"
         elif name in ANGULAR_BYPASS and args:
             value, label = args[0], name  # Angular DomSanitizer.bypassSecurityTrust*
+        elif args and (name in {"createContextualFragment", "trustAsHtml", "trustAsCss", "trustAsJs",
+                                "trustAsResourceUrl"} or (name == "trustAs" and len(args) >= 2)):
+            value, label = args[-1], name  # range.createContextualFragment(x) / AngularJS $sce.trustAs*(x)
+            origin = ctx.taint.taint_at(node, value)
+            if origin:
+                out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard=f"{name} treats the value as trusted markup",
+                              sink=f"DOM ({name})", reason="URL / request data parsed or trusted as markup runs attacker scripts."))
+            return
+        elif name in {"createElement", "createFactory"} or node.type == "new_expression":
+            pass
+        elif args and (name == "html" or (name in JQ_INSERT_METHODS and JQ_RECV_RE.match(recv or ""))):
+            # jQuery / d3 .html(x), $(..).append(x) ...: markup parsed from the value. Reported only when URL /
+            # request / pasted data reaches it (a plain variable there is usually app-built markup).
+            value, label = args[0], f".{name}()"
+            if value.type in {"arrow_function", "function_expression"}:
+                body = value.child_by_field_name("body")
+                value = body if body is not None and body.type != "statement_block" else value
+            origin = ctx.taint.taint_at(node, value)
+            if origin and not _sanitized_call(value, ctx):
+                out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard=f"{label} parses the value as HTML",
+                              sink=f"DOM ({label})", reason="URL / request / pasted data parsed as markup runs attacker scripts."))
+            return
+        elif name in {"$", "jQuery"} and not recv and args:
+            # $(x) builds elements when x starts with '<': tainted leading text or a markup literal + tainted part
+            value = args[0]
+            first = value
+            while first is not None and first.type == "binary_expression":
+                first = first.child_by_field_name("left")
+            markup = first is not None and first.type == "string" and node_text(first, ctx.src).strip("'\"`").lstrip().startswith("<")
+            origin = ctx.taint.taint_at(node, value, "leading") or (markup and ctx.taint.taint_at(node, value))
+            if origin and not _sanitized_call(value, ctx):
+                out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard="$(...) parses a string starting with '<' as HTML",
+                              sink="DOM (jQuery $(html))", reason="URL / request data passed to $() creates attacker-controlled elements and runs their scripts."))
+            return
     elif node.type == "jsx_attribute":
         if node_text(node, ctx.src).startswith("dangerouslySetInnerHTML"):
             m = re.search(r"__html\s*:\s*", node_text(node, ctx.src))
@@ -608,6 +675,19 @@ def rule_dom_xss(node, ctx: Ctx, out):
                   guard=f"{label} bypasses HTML escaping", sink=f"DOM ({label})",
                   reason=("URL/request data rendered as markup runs attacker scripts." if origin else
                           "Raw HTML from props/state/API data is stored XSS if it ever contains user input; sanitize it (DOMPurify) or render text.")))
+
+
+JQ_INSERT_METHODS = {"append", "prepend", "after", "before", "replaceWith", "wrap", "wrapAll", "wrapInner"}
+JQ_RECV_RE = re.compile(r"^(?:\$|jQuery)\s*\(|^\$\w*$|^\w*\$$")
+
+
+def _sanitized_call(value, ctx: Ctx) -> bool:
+    v = unwrap(value)
+    if v is None or v.type != "call_expression":
+        return False
+    _, vname = callee(v, ctx.src)
+    return bool(re.match(r"(?i)sanitiz|purify|escape|encode|text$", vname or "")) or \
+        bool(re.search(r"(?i)DOMPurify|sanitize|xss\(|escape", node_text(v, ctx.src)[:60]))
 
 
 NUMERIC_VALUE_RE = re.compile(r"^(?:Number|parseInt|parseFloat)\([^()]*\)$|"
@@ -1147,7 +1227,9 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
         "http": any(k in code for k in ("fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(",
                                         "fromURL(", ".goto(", ".navigate(")),
         "redirect": "redirect" in code or "location" in code,
-        "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust")),
+        "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust",
+                                        ".html(", "$(", "jQuery(", ".append(", ".replaceWith(",
+                                        "createContextualFragment", "trustAs", "text/html", "JSDOM")),
         "merge": bool(ctx.lodash_ns or ctx.lodash_fns) or "merge" in code or "extend(" in code,
     }
     for n in iter_nodes(root):
@@ -1169,6 +1251,8 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             if has["html"]:
                 rule_xss_response(n, ctx, out)
                 rule_dom_xss(n, ctx, out)
+                if t == "new_expression":
+                    rule_xss_extra(n, ctx, out)
             if has["merge"]:
                 rule_proto_pollution(n, ctx, out)
             rule_weak_crypto(n, ctx, out)
@@ -1190,4 +1274,6 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             rule_secrets(n, ctx, out)
         elif t == "pair":
             rule_props(n, ctx, out)
+            if has["html"] or "dangerouslySetInnerHTML" in code:
+                rule_xss_extra(n, ctx, out)
     return out
