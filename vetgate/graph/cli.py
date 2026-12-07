@@ -334,7 +334,7 @@ def none_table(db, target):
     names = [n for n, in db.execute("SELECT name FROM x_tab")]
     if not names:
         return "none (0 tables in graph)"
-    close = difflib.get_close_matches(target.lower().strip(), names, n=3, cutoff=0.5)
+    close = difflib.get_close_matches(target.lower().strip(), names, n=3, cutoff=0.7)   # 0.5 offered `vendor` for `pedido`: a wrong hint costs the turn it should save
     return f"none ({len(names)} tables" + (f"; closest: {','.join(close)}" if close else "; try another word or the English name") + ")"
 
 
