@@ -59,7 +59,7 @@ class Facts:
         self.tcols: list[dict] = []     # table, col: columns a table is known to have (CREATE/ALTER TABLE, migrations, Prisma models)
 
 
-MAINS = frozenset(("call", "import", "reexport", "exportdefault", "extends", "inject", "field", "typed", "route", "route.before", "prefix", "prefix.before", "test", "group", "http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc"))
+MAINS = frozenset(("call", "callpref", "recvalias", "import", "reexport", "exportdefault", "extends", "inject", "field", "typed", "route", "route.before", "prefix", "prefix.before", "test", "group", "http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc"))
 XMAIN = ("http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc")
 
 
@@ -151,11 +151,27 @@ def extract(adapter, src: bytes, path: str = "") -> Facts:
             refseen.add(k)
             F.refs.append({"src": srcord, "kind": kind, "name": name, "recv": recv, "line": line, "dst_ord": dst, "_pos": pos})
 
+    def ctext(caps, k):   # `txt` reads the loop's `caps`, so comprehensions read captures directly
+        n = _first(caps, k)
+        return _t(src, n) if n is not None else None
+
+    aliases = [(n.start_byte, n.end_byte, ctext(c, "name").strip(), ctext(c, "recv")) for m, n, c, _ in pending
+               if m == "recvalias" and ctext(c, "name") and ctext(c, "recv")]
+    preferred = {(n.start_byte, ctext(c, "name")) for m, n, c, _ in pending if m == "callpref"}
+
+    def unalias(rv, pos):
+        inner = [a for a in aliases if a[0] <= pos < a[1] and a[2] == rv.strip()]
+        return min(inner, key=lambda a: a[1] - a[0])[3] if inner else rv
+
     for main, node, caps, txt in pending:
         line = node.start_point[0] + 1
-        if main == "call":
+        if main in ("call", "callpref"):
             nm = txt("name")
+            if main == "call" and (node.start_byte, nm) in preferred:
+                continue
             rv = txt("recv")
+            if rv and aliases:
+                rv = unalias(rv, node.start_byte)
             add_ref(enclosing(node.start_byte), "call", nm.lstrip("$") if nm else nm, norm_recv(_WS.sub(" ", rv)) if rv else None, line, pos=node.start_byte)
         elif main == "import":
             spec = txt("spec")
@@ -171,7 +187,9 @@ def extract(adapter, src: bytes, path: str = "") -> Facts:
         elif main == "extends":
             add_ref(enclosing(node.start_byte, True), "extends", norm_type(_t(src, node)), None, line)
         elif main in ("inject", "field", "typed"):
-            nm, ty = txt("name"), norm_type(txt("type") or "")
+            raw = txt("type") or ""
+            u = re.match(adapter.type_unwrap, raw) if adapter.type_unwrap else None
+            nm, ty = txt("name"), norm_type(u.group(1) if u else raw)
             if not nm or not ty:
                 continue
             scope = enclosing(node.start_byte, main != "typed")

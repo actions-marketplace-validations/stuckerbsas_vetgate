@@ -209,6 +209,9 @@ class Resolver:
         same = [s for s in c if s[1] == fid]
         if same:
             return same[0][0]
+        top = [s for s in c if s[3] is None]
+        if top and len(top) < len(c):   # a type nested in another file's class needs `Outer.Name` there: a bare name is a top-level one
+            c = top
         b = self.imports(fid).get(name)
         if b:
             tf = self.target_file(fid, b[0])
