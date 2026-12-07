@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Graph (C#): extension method calls (`x.F()` -> `static F(this T x)`) resolve by the receiver's type, its bases and interfaces, also for library types (`DateTime`) and `new Foo(...).F()`; overloads by `this` type pick the right one. Before, a typed receiver dropped the call as external.
 - Graph: an empty answer (`none`) first re-scans the tree (stat only) and re-indexes files edited or created since the last update, so a just-written symbol is found without `vetgate graph update`; with too many changes it says `!stale` instead.
 - `route` / `table`: when several match, code snippets are off by default (a note says how to turn them on), so the list of matches fits; one match keeps them. `--ctx N` always wins.
 - Graph MCP server: optional `root` on every tool (and on `search`) picks the repo to query, so one server answers for several repos. A folder inside the repo works; a repo without a graph says how to build one.

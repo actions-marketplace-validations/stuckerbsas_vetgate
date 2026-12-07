@@ -244,6 +244,43 @@ class Resolver:
             return None     # says nothing about the value (or a generic parameter)
         return r[0]
 
+    def ext_for(self, fid, name, types):
+        """The one extension method `name` (C# `static R name(this T x, ...)`, same language family) whose `this` type is one of
+        `types` (type names, most specific first); None when there is none or more than one."""
+        k = ("ext", name)
+        if k not in self._named:
+            rows = self.db.execute("SELECT s.id,s.sig,f.lang FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.name=? AND s.kind='method' AND s.sig LIKE '%(this %'", (name,)).fetchall()
+            out = []
+            for sid, sig, lang in rows:
+                m = re.search(r"\(\s*this\s+([^\s,)]+(?:<[^>]*>)?\??)", sig or "")
+                if m:
+                    out.append((sid, re.split(r"[.]", re.sub(r"<.*|\?|\[\]", "", m.group(1)))[-1], lang))
+            self._named[k] = out
+        fam = self._family(fid)
+        cands = [(sid, t) for sid, t, lang in self._named[k] if self._fam(lang) == fam]
+        for t in types:
+            hit = {sid for sid, tt in cands if tt == t}
+            if hit:
+                return hit.pop() if len(hit) == 1 else None
+        return None
+
+    def type_names(self, tc):
+        """A project type and the names of its bases / interfaces (nearest first)."""
+        out, seen, todo = [], set(), [tc]
+        while todo and len(out) < 12:
+            t = todo.pop(0)
+            if t in seen:
+                continue
+            seen.add(t)
+            r = self.get(t)
+            if r:
+                out.append(r[4])
+            todo += self.bases(t)
+        return out
+
+    def member_or_ext(self, fid, tc, name):
+        return self.member(tc, name) or self.ext_for(fid, name, self.type_names(tc))
+
     def static_member(self, fid, name):
         """The one member called `name` among the project types this file imports by name (C# `using static`)."""
         hits = set()
@@ -268,7 +305,7 @@ class Resolver:
             ty = self.ret_of(fid, src, cls, mc.group(1))
             tc = self.pick_type(ty, fid) if ty else None
             if tc:
-                m = self.member(tc, name)
+                m = self.member_or_ext(fid, tc, name)
                 return (m, "r") if m else (None, "x")
         r = _last(recv)
         if recv is None or (r in SELF if r else False):
@@ -316,11 +353,12 @@ class Resolver:
                 if scope is None or scope in self.chain(src) or (cls is not None and scope == cls):
                     tc = self.pick_type(ty, fid)
                     if tc:
-                        m = self.member(tc, name)
+                        m = self.member_or_ext(fid, tc, name)
                         return (m, "r") if m else (None, "x")
                     allc = [t[0] for t in self.named(ty, fid) if t[2] in TYPE_KINDS]
                     if not allc:
-                        return None, "e"      # typed, and the type is not project code
+                        m = self.ext_for(fid, name, [ty])     # a library type with a project extension method (DateTime.AsUtc())
+                        return (m, "r") if m else (None, "e")   # typed, and the type is not project code
                     ms = {self.member(t, name) for t in allc} - {None}
                     return (ms.pop(), "h") if len(ms) == 1 else (None, "a" if ms else "x")
             b = imp.get(r)
@@ -343,8 +381,8 @@ class Resolver:
             tc = self.pick_type(r, fid)     # static call Foo.Bar()
             if tc is None and r[:1].isupper() and not self.named(r) and self.adapter_of(fid).capitalized_types:
                 return None, "e"            # `Path.Combine(...)`: a library type, nothing in the project is called Path
-            if tc:
-                m = self.member(tc, name)
+            if tc:   # (the receiver may also be `new Foo(...)`, stored as Foo: an extension method on Foo counts)
+                m = self.member_or_ext(fid, tc, name)
                 return (m, "r") if m else (None, "x")   # a project class without that member: inherited from a library
         callable_ = [s for s in cands if s[2] in ("fn", "method", "class")]
         if not callable_:
