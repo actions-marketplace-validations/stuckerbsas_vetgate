@@ -34,8 +34,8 @@ def proj(tmp_path):
     g.close()
 
 
-def run(capsys, *argv):
-    assert gmain(list(argv)) == 0
+def run(capsys, *argv, rc=0):
+    assert gmain(list(argv)) == rc
     return capsys.readouterr().out
 
 
@@ -59,10 +59,10 @@ def test_like_wildcards_are_literal(proj, capsys):
 
 def test_empty_target_and_bad_depth_are_refused(proj, capsys):
     r = str(proj)
-    assert run(capsys, "where", "", "--root", r, "--no-fresh").strip() == "error: empty TARGET"
-    assert run(capsys, "where", "   ", "--root", r, "--no-fresh").strip() == "error: empty TARGET"
+    assert run(capsys, "where", "", "--root", r, "--no-fresh", rc=2).strip() == "error: empty TARGET"
+    assert run(capsys, "where", "   ", "--root", r, "--no-fresh", rc=2).strip() == "error: empty TARGET"
     for d in ("0", "-5"):
-        assert "--depth must be 1 or more" in run(capsys, "path", "Deep.Hop00", "ledgers", "--root", r, "--depth", d, "--no-fresh")
+        assert "--depth must be 1 or more" in run(capsys, "path", "Deep.Hop00", "ledgers", "--root", r, "--depth", d, "--no-fresh", rc=2)
 
 
 def test_mcp_depth_zero_is_refused_like_the_cli(proj):

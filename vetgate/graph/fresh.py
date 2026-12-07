@@ -65,6 +65,10 @@ def changed_files(g) -> list[str]:
     return [p for p, ms in g.scan().items() if known.get(p) != ms]
 
 
+SCAN_COOLDOWN = 2.0   # s: `none` answers in a row (MCP server, batches) reuse the last clean scan instead of walking the tree again
+_clean_scan: dict = {}   # root -> time of the last scan that found nothing changed
+
+
 EMPTY_CMDS = {"where", "callers", "callees", "file", "show", "tests", "route", "table"}
 
 
@@ -80,10 +84,15 @@ def guarded(g, a, run) -> str:
     if getattr(a, "no_fresh", False):
         return text
     if _empty(text) and getattr(a, "cmd", None) in EMPTY_CMDS:
+        key = str(g.root)
+        if time.monotonic() - _clean_scan.get(key, -1e9) < SCAN_COOLDOWN:
+            return text
         try:
             ch = changed_files(g)
         except Exception:  # noqa: BLE001
             ch = []
+        if not ch:
+            _clean_scan[key] = time.monotonic()
         if ch and refresh(g, ch):
             return run(g, a)
         if ch:

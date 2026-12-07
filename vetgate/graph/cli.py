@@ -136,6 +136,17 @@ def _tab_refs(tabs):
     return out
 
 
+def _ui0_note(db):
+    """`ui0` is only a zero among the client calls the graph could link. With unconfirmed ones in the repo it is not proof
+    that no screen uses the table: say so, so an agent does not delete something on a false zero."""
+    try:
+        row = db.execute("SELECT v FROM meta WHERE k='xstats'").fetchone()
+        n = int(json.loads(row[0]).get("unconfirmed") or 0) if row else 0
+    except (ValueError, TypeError):
+        n = 0
+    return f"(? {n} UI calls unconfirmed in the repo: not proof of no UI)" if n else ""
+
+
 def items_route(q, a):
     rs = q.route(a.target, a.depth)
     items, hidden = [], {}
@@ -272,7 +283,7 @@ def items_table(q, a):
         scripts = [s for s in scripts if s.get("path") not in mig_paths]       # already listed as migrations
         label = {"f": "function", "p": "procedure", "g": "trigger", "v": "view"}.get(t.get("kind"), "table")
         head = (f"{label} {t['name']}" + ("" if t["defined"] else " (no definition seen)")
-                + (f" col={a.col}" if a.col else "") + f" w{len(w)} r{len(rd)} ui{len(uis)}" + (f" sql{len(scripts)}" if scripts else "") + (f" mig{len(t['migs'])}" if t.get("migs") else "") + (f" test{len(tst)}" if tst else "")
+                + (f" col={a.col}" if a.col else "") + f" w{len(w)} r{len(rd)} ui{len(uis)}" + (_ui0_note(q.db) if not uis else "") + (f" sql{len(scripts)}" if scripts else "") + (f" mig{len(t['migs'])}" if t.get("migs") else "") + (f" test{len(tst)}" if tst else "")
                 + (f" (+{t['nocol']} accesses without column info)" if a.col and t.get("nocol") else ""))
         items.append({"path": None, "s": 0, "e": 0, "head": head, "tail": "", "in": [], "out": []})
         items += _site_items(t["name"], t["sites"])
@@ -455,12 +466,22 @@ def run_query(g: Graph, a) -> str:
 QUERY_CMDS = ("where", "find", "callers", "callees", "file", "route", "table", "path", "show", "tests", "suspects")
 
 
+BATCH_TOKENS = 1600   # shared ceiling of one batch (a single query caps at 800): 5 queries do not dump ~10K chars at once
+BATCH_MIN = 250
+
+
 def run_batch(g, queries) -> str:
-    """`q "where X" "callers Y"`: one process, one round trip for the agent; each answer under its own header."""
+    """`q "where X" "callers Y"`: one process, one round trip for the agent; each answer under its own header.
+    The answers share BATCH_TOKENS: each query gets the budget left divided by the queries left (an explicit
+    --max-tokens in a query is kept); when it runs out, the rest are listed as skipped."""
     import shlex
     out = []
     p = parser()
-    for qs in queries:
+    left = BATCH_TOKENS
+    for i, qs in enumerate(queries):
+        if left < BATCH_MIN // 2:
+            out.append(f"## {qs}\nskipped: batch budget used ({BATCH_TOKENS} tokens); ask it alone or in a smaller batch")
+            continue
         try:
             argv = shlex.split(qs, posix=True)
         except ValueError as e:
@@ -473,10 +494,14 @@ def run_batch(g, queries) -> str:
             a = p.parse_args(argv)
         except SystemExit:
             out.append(f"## {qs}\nerror: bad arguments"); continue
+        if "--max-tokens" not in argv:
+            a.max_tokens = min(a.max_tokens, max(BATCH_MIN, left // (len(queries) - i)))
         try:
-            out.append(f"## {qs}\n" + deliver.query(g, a, run_query))
+            ans = f"## {qs}\n" + deliver.query(g, a, run_query)
         except (RuntimeError, FileNotFoundError) as e:
-            out.append(f"## {qs}\nerror: {e}")
+            ans = f"## {qs}\nerror: {e}"
+        out.append(ans)
+        left -= fmt.tokens(ans)
     return chr(10).join(out)
 
 
@@ -584,7 +609,11 @@ def main(argv=None) -> int:
         elif a.cmd == "coverage":
             print(json.dumps(T.ingest(g.db, g.root, a.fmt, Path(a.report).read_text(encoding="utf-8", errors="replace"), a.test)))
         else:
-            print(deliver.query(g, a, run_query))
+            text = deliver.query(g, a, run_query)
+            print(text)
+            if text.startswith("error:"):   # validation (empty TARGET, --depth 0): a usage error, like argparse's
+                g.close()
+                return 2
         g.close()
     except (RuntimeError, FileNotFoundError) as e:
         print(f"Error: {e}", file=sys.stderr)

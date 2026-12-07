@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Graph: `q` batches share one ceiling (1600 tokens) so several queries do not dump ~10K chars at once; the `none` rescan waits 2 s between clean scans (MCP p95); `table` says `ui0(? N UI calls unconfirmed...)` so a zero is not read as proof of no UI; CLI validation errors (empty TARGET, --depth 0) exit 2.
 - Graph (C#): extension method calls (`x.F()` -> `static F(this T x)`) resolve by the receiver's type, its bases and interfaces, also for library types (`DateTime`) and `new Foo(...).F()`; overloads by `this` type pick the right one. Before, a typed receiver dropped the call as external.
 - Graph: an empty answer (`none`) first re-scans the tree (stat only) and re-indexes files edited or created since the last update, so a just-written symbol is found without `vetgate graph update`; with too many changes it says `!stale` instead.
 - `route` / `table`: when several match, code snippets are off by default (a note says how to turn them on), so the list of matches fits; one match keeps them. `--ctx N` always wins.
