@@ -59,10 +59,35 @@ def refresh(g, paths: list[str]) -> bool:
         return False
 
 
+def changed_files(g) -> list[str]:
+    """Project files that are new or differ (mtime/size) from the index: one tree scan, no hashing."""
+    known = {p: (m, s) for p, m, s in g.db.execute("SELECT path,mtime_ns,size FROM files")}
+    return [p for p, ms in g.scan().items() if known.get(p) != ms]
+
+
+EMPTY_CMDS = {"where", "callers", "callees", "file", "show", "tests", "route", "table"}
+
+
+def _empty(text: str) -> bool:
+    return text.lstrip().startswith("none")
+
+
 def guarded(g, a, run) -> str:
-    """run(g, a) with freshness: refresh the stale files a result points to and re-run; mark what stays stale."""
+    """run(g, a) with freshness: refresh the stale files a result points to and re-run; mark what stays stale.
+    An empty answer (`none`) may come from a file edited or created after the last update: then the tree is scanned
+    once (cheap: stat only) and the changed files are re-indexed before answering."""
     text = run(g, a)
     if getattr(a, "no_fresh", False):
+        return text
+    if _empty(text) and getattr(a, "cmd", None) in EMPTY_CMDS:
+        try:
+            ch = changed_files(g)
+        except Exception:  # noqa: BLE001
+            ch = []
+        if ch and refresh(g, ch):
+            return run(g, a)
+        if ch:
+            return text + f"\n!stale {len(ch)} files changed since the graph was built: run `vetgate graph update` (or read the files)"
         return text
     st = stale_paths(g, text)
     if not st:

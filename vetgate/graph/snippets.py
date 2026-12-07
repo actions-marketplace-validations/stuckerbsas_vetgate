@@ -87,7 +87,7 @@ def build(root, locs, ctx, budget, fid_of):
 
 def render_with_snippets(g, a, items, style, **kw):
     """fmt.render + snippets for the shown items' `locs`, all under a.max_tokens."""
-    ctx = getattr(a, "ctx", 0)
+    ctx = getattr(a, "ctx", 0) or 0
     if ctx <= 0 or not any(it.get("locs") for it in items):
         return fmt.render(items, style, a.max_tokens, **kw)
     first = fmt.render(items, style, int(a.max_tokens * 0.6), **kw)

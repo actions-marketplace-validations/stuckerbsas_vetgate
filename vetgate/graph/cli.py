@@ -285,6 +285,7 @@ def items_table(q, a):
     return {"tables": res}, items
 
 
+CTX_DEFAULT = 3   # snippet lines around each hop when one route/table matched (or for path)
 PATH_DEPTH = 9   # default hop limit of `path`; --depth N raises it
 
 
@@ -420,6 +421,8 @@ def run_query(g: Graph, a) -> str:
             if obj.get("capped"):
                 return f"no path within {obj['maxd']} hops (--depth {obj['maxd'] * 2} to look further; --all allows heuristic edges)"
             return "no path (--all allows heuristic edges)"
+        if a.ctx is None:
+            a.ctx = CTX_DEFAULT
         return render_with_snippets(g, a, items, "b")
     elif cmd == "suspects":
         from . import suspects as SU
@@ -435,6 +438,11 @@ def run_query(g: Graph, a) -> str:
         return fmt.render_json({"cmd": cmd, "items": recs, **({"unresolved": sum(hidden.values())} if hidden else {})}, a.max_tokens)
     if not items:
         return chr(10).join([none_tests(q.db, a) if cmd == "tests" else "none"] + foot)
+    if cmd in ("table", "route") and getattr(a, "ctx", 0) is None:
+        hits = len((obj or {}).get("routes" if cmd == "route" else "tables") or [])
+        a.ctx = CTX_DEFAULT if hits <= 1 else 0
+        if hits > 1:
+            foot = foot + [f"{hits} {cmd}s matched: snippets off (--ctx {CTX_DEFAULT} shows them, or narrow the query)"]
     text = render_with_snippets(g, a, items, a.style, extra_lines=extra, footer=foot) if cmd in ("table", "route") else fmt.render(items, a.style, a.max_tokens, extra_lines=extra, footer=foot)
     if cmd == "tests":
         tl = obj["tests"]
@@ -522,7 +530,7 @@ def parser():
         sp.add_argument("--format", choices=["text", "json"], default="text")
         sp.add_argument("--style", choices=list(fmt.STYLES), default=fmt.DEFAULT_STYLE)
         sp.add_argument("--depth", type=int, default=1)
-        sp.add_argument("--ctx", type=int, default=3, help="table/path/route: code lines around each hop's exact line (0 = no snippets)")
+        sp.add_argument("--ctx", type=int, default=None, help="table/path/route: code lines around each hop's exact line (0 = no snippets; default 3, and 0 when route/table match several)")
         sp.add_argument("--col", help="table: only accesses that touch this column (w(..) = written, r(..) = read; `~` after the list = guessed, not checked against the schema)")
         sp.add_argument("--cols", action="store_true", help="table/route/path: list every column (default: first 3, then '+N'; --col also lists all)")
         sp.add_argument("--edges", action="store_true")
