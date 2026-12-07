@@ -6,6 +6,8 @@ Query capture contract (the only thing a language file has to know):
     @call            a call/instantiation; @name, optional @recv (receiver text)
     @callpref        a @call that replaces a plain @call of the same name at the same node (`m.Object.F()`, `m.Received().F()`: recv m)
     @recvalias       inside this node, the receiver @name stands for @recv (`m.Setup(x => x.F())`: x is m)
+    @rettype         a definition's return type: @name (the definition), @type (a tuple type gives one type per element)
+    @typedcall       `x = helper(...)`: @name (or @names, a tuple pattern) takes the return type of @call (a bare function name)
     @import          an import; @spec, optional @imported / @local (binding names)
     @extends         (the name node itself) a base class / implemented interface
     @inject          constructor-injected dependency; @name @type (scope: enclosing class)
@@ -58,6 +60,7 @@ class Adapter:
     col_lang: str = ""                     # how xlayer.code_cols reads columns out of an ORM statement: cs | js
     text: Callable | None = None           # (file text) -> Facts, for files without a grammar (SQL scripts, ORM schema files)
     type_unwrap: str = ""                  # regex: a wrapper type whose group 1 is the type that counts (C#: Mock<T> -> T)
+    ret_unwrap: str = ""                   # regex: a return-type wrapper whose group 1 is what the caller gets (C#: Task<T> -> T)
     _lang: object = field(default=None, repr=False)
     _parser: object = field(default=None, repr=False)
     _query: object = field(default=None, repr=False)
@@ -302,7 +305,7 @@ _CSWRITE = (r"\.(Add|AddAsync|AddRange|AddRangeAsync|Remove|RemoveRange|Update|U
 REGISTRY: dict[str, Adapter] = {a.name: a for a in [
     Adapter("csharp", (".cs",), _cs, ("csharp",), None, _cs_parser, r"^(Http|Map)|Attribute$",
             'dotnet test --filter "{names}"', "FullyQualifiedName~{n}", "|", True, write_re=_CSWRITE, col_lang="cs",
-            type_unwrap=r"^\s*(?:Moq\.)?Mock\s*<\s*([\w.]+)\s*>\s*$"),
+            type_unwrap=r"^\s*(?:Moq\.)?Mock\s*<\s*([\w.]+)\s*>\s*$", ret_unwrap=r"^\s*(?:[\w.]*\.)?(?:Task|ValueTask)\s*<(.+)>\s*$"),
     Adapter("javascript", (".js", ".mjs", ".cjs", ".jsx"), _js(".js")[0], ("ecma", "javascript"), _js_resolver, _js(".js")[1], "", **_JSRUN),
     Adapter("typescript", (".ts", ".mts", ".cts"), _js(".ts")[0], ("ecma", "typescript"), _js_resolver, _js(".ts")[1], "", **_JSRUN),
     Adapter("tsx", (".tsx",), _js(".tsx")[0], ("ecma", "typescript"), _js_resolver, _js(".tsx")[1], "", **_JSRUN),

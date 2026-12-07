@@ -18,6 +18,36 @@ def norm_type(t: str) -> str:
     return re.split(r"[.\\:]+", t)[-1] if t else ""
 
 
+def _split_top(s: str, sep=","):
+    """Split on `sep` outside <>, (), []."""
+    out, depth, cur = [], 0, ""
+    for ch in s:
+        depth += ch in "<(["
+        depth -= ch in ">)]"
+        if ch == sep and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def _one_call(recv: str):
+    """`helper(a, b)` -> 'helper' when the whole receiver is one call of a bare name, else None."""
+    s = recv.strip()
+    m = re.match(r"^(\w+)\s*\(", s)
+    if not m or not s.endswith(")"):
+        return None
+    depth = 0
+    body = s[m.end() - 1:]
+    for i, ch in enumerate(body):
+        depth += ch == "("
+        depth -= ch == ")"
+        if depth == 0:
+            return m.group(1) if i == len(body) - 1 else None
+    return None
+
+
 def norm_recv(recv):
     """Receiver expression -> the one identifier that decides its type (`this._svc` -> `_svc`, `new Foo()` -> `Foo`); `?` when it is a
     complex expression; None for a bare call. Keeps the stored strings short and shared."""
@@ -27,7 +57,8 @@ def norm_recv(recv):
     if m:
         return m.group(1).split(".")[-1]
     if "(" in recv or "[" in recv or " " in recv.strip():
-        return "?"
+        c = _one_call(recv)
+        return f"{c}()" if c else "?"
     parts = [p for p in re.split(r"[.>:\-?!]+", recv) if p]
     return parts[-1].lstrip("$") if parts else "?"
 
@@ -59,7 +90,7 @@ class Facts:
         self.tcols: list[dict] = []     # table, col: columns a table is known to have (CREATE/ALTER TABLE, migrations, Prisma models)
 
 
-MAINS = frozenset(("call", "callpref", "recvalias", "import", "reexport", "exportdefault", "extends", "inject", "field", "typed", "route", "route.before", "prefix", "prefix.before", "test", "group", "http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc"))
+MAINS = frozenset(("call", "callpref", "recvalias", "rettype", "typedcall", "import", "reexport", "exportdefault", "extends", "inject", "field", "typed", "route", "route.before", "prefix", "prefix.before", "test", "group", "http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc"))
 XMAIN = ("http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc")
 
 
@@ -196,6 +227,36 @@ def extract(adapter, src: bytes, path: str = "") -> Facts:
             F.typed.append({"scope": scope, "name": nm.lstrip("$"), "type": ty})
             if main == "inject":
                 add_ref(scope, "inject", ty, None, line)
+        elif main == "rettype":
+            scope = enclosing(node.start_byte)
+            raw = txt("type") or ""
+            if scope is None or not raw:
+                continue
+            if adapter.ret_unwrap:
+                u = re.match(adapter.ret_unwrap, raw)
+                raw = u.group(1) if u else raw
+            raw = raw.strip()
+            parts = [(f"@ret#{i}", e) for i, e in enumerate(_split_top(raw[1:-1]))] if raw.startswith("(") and raw.endswith(")") else [("@ret", raw)]
+            for nm, t in parts:
+                t = t.strip()
+                if raw.startswith("("):    # tuple element `Type name`: drop the name
+                    sp = _split_top(t, " ")
+                    t = " ".join(x for x in sp[:-1] if x) if len([x for x in sp if x]) > 1 else t
+                u = re.match(adapter.type_unwrap, t) if adapter.type_unwrap else None
+                ty = norm_type(u.group(1) if u else t)
+                if ty:
+                    F.typed.append({"scope": scope, "name": nm, "type": ty})
+        elif main == "typedcall":
+            fn = txt("call")
+            if not fn:
+                continue
+            scope = enclosing(node.start_byte)
+            if txt("name"):
+                F.typed.append({"scope": scope, "name": txt("name").strip(), "type": f"(){fn}"})
+            elif _first(caps, "names") is not None:
+                for i, ch in enumerate(c for c in _first(caps, "names").named_children):
+                    if ch.type == "identifier":
+                        F.typed.append({"scope": scope, "name": _t(src, ch), "type": f"(){fn}#{i}"})
         elif main == "group":
             if txt("name") and txt("path") is not None:
                 groups[txt("name")] = txt("path")

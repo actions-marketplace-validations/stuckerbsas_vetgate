@@ -226,6 +226,34 @@ class Resolver:
                 return m[0][0]
         return c[0][0] if len(c) == 1 else c[0][0] if len({s[1] for s in c}) == 1 else None
 
+    def ret_of(self, fid, src, cls, spec):
+        """'helper' / 'helper#i' -> the (element) return type recorded for helper, found as a member of the caller's class,
+        a function of the same file, or a member of a `using static` class; None when unknown."""
+        fn, _, idx = spec.partition("#")
+        m = self.member(cls, fn) if cls else None
+        if m is None:
+            loc = [s for s in self.named(fn, fid) if s[1] == fid and s[2] in ("fn", "method")]
+            m = loc[0][0] if len(loc) == 1 else None
+        if m is None:
+            m = self.static_member(fid, fn)
+        if m is None:
+            return None
+        r = self.db.execute("SELECT y.name FROM typed t JOIN names n ON n.id=t.name_id JOIN names y ON y.id=t.type_id WHERE t.scope=? AND n.name=?",
+                            (m, f"@ret#{idx}" if idx else "@ret")).fetchone()
+        if not r or r[0] in ("object", "dynamic", "void") or re.match(r"^T([A-Z]\w*)?$", r[0]):
+            return None     # says nothing about the value (or a generic parameter)
+        return r[0]
+
+    def static_member(self, fid, name):
+        """The one member called `name` among the project types this file imports by name (C# `using static`)."""
+        hits = set()
+        for nm in self.imports(fid):
+            t = self.pick_type(nm, fid) if nm[:1].isupper() else None
+            m = self.member(t, name) if t else None
+            if m:
+                hits.add(m)
+        return hits.pop() if len(hits) == 1 else None
+
     # --- the resolution ------------------------------------------------------------------------------------------
     def resolve(self, fid, src, kind, name, recv):
         """-> (dst_id | None, conf)"""
@@ -235,6 +263,13 @@ class Resolver:
             return (t, "r") if t else (None, "a" if [s for s in cands if s[2] in TYPE_KINDS] else "x")
         imp = self.imports(fid)
         cls = self.type_of(src) if src is not None else None
+        mc = re.match(r"^(\w+)\(\)$", recv or "")
+        if mc:      # helper(...).name(): the helper's return type
+            ty = self.ret_of(fid, src, cls, mc.group(1))
+            tc = self.pick_type(ty, fid) if ty else None
+            if tc:
+                m = self.member(tc, name)
+                return (m, "r") if m else (None, "x")
         r = _last(recv)
         if recv is None or (r in SELF if r else False):
             if cls:
@@ -264,11 +299,20 @@ class Resolver:
                             d = tops[0][0] if len(tops) == 1 else None
                         if d:
                             return d, "r"
+                s = self.static_member(fid, name)
+                if s:
+                    return s, "r"
                 t = self.pick_type(name, fid)   # `new Foo()` / Foo(): the class itself
                 if t:
                     return t, "r"
         elif r:
             for scope, ty in self.typed(fid, r):
+                if ty.startswith("()"):
+                    if not (scope is None or scope in self.chain(src) or (cls is not None and scope == cls)):
+                        continue
+                    ty = self.ret_of(fid, src, cls, ty[2:])
+                    if not ty:
+                        continue
                 if scope is None or scope in self.chain(src) or (cls is not None and scope == cls):
                     tc = self.pick_type(ty, fid)
                     if tc:

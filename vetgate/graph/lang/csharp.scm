@@ -29,6 +29,10 @@
 (variable_declarator . (identifier) @name (object_creation_expression type: (identifier) @type)) @typed
 (variable_declarator . (identifier) @name (object_creation_expression type: (generic_name) @type)) @typed
 (variable_declarator . (identifier) @name (invocation_expression function: (member_access_expression expression: (identifier) @_s name: (generic_name (identifier) @_f (type_argument_list . (_) @type)))) (#match? @_s "^(Substitute|Mock)$") (#match? @_f "^(For|ForPartsOf|Of)$")) @typed
+(method_declaration returns: (_) @type name: (identifier) @name) @rettype
+(local_function_statement type: (_) @type name: (identifier) @name) @rettype
+(variable_declarator . (identifier) @name [(invocation_expression function: (identifier) @call) (await_expression (invocation_expression function: (identifier) @call))]) @typedcall
+(variable_declarator . (tuple_pattern) @names [(invocation_expression function: (identifier) @call) (await_expression (invocation_expression function: (identifier) @call))]) @typedcall
 ; --- test doubles: the lambda parameter of m.Setup(x => x.F()) is m; m.Object.F() and m.Received().F() call F on m
 (invocation_expression function: (member_access_expression expression: _ @recv name: [(identifier) @_m (generic_name (identifier) @_m)]) arguments: (argument_list . (argument (lambda_expression parameters: (implicit_parameter) @name))) (#match? @_m "^(Setup|SetupSequence|SetupGet|SetupSet|Verify|VerifyGet|VerifySet)$")) @recvalias
 (invocation_expression function: (member_access_expression expression: _ @recv name: [(identifier) @_m (generic_name (identifier) @_m)]) arguments: (argument_list . (argument (lambda_expression parameters: (parameter_list . (parameter name: (identifier) @name) .)))) (#match? @_m "^(Setup|SetupSequence|SetupGet|SetupSet|Verify|VerifyGet|VerifySet)$")) @recvalias
