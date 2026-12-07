@@ -22,10 +22,10 @@ TOOLS = {
     "tests": "Tests covering a symbol, plus the command to run them.",
     "suspects": "Failing test (Class.Method or file) -> production files it exercises, best first.",
 }
-_PROPS = {"target": {"type": "string"}, "queries": {"type": "array", "items": {"type": "string"}}, "to": {"type": "string"}, "all": {"type": "boolean"}, "depth": {"type": "integer"}, "sig": {"type": "boolean"}}
+_PROPS = {"target": {"type": "string"}, "queries": {"type": "array", "items": {"type": "string"}}, "to": {"type": "string"}, "all": {"type": "boolean"}, "depth": {"type": "integer"}, "sig": {"type": "boolean"}, "root": {"type": "string"}}
 SCHEMA = {"type": "object", "required": ["target"], "properties": _PROPS}
 ONE_DESC = ("Code graph: where=definition, callers/callees=who calls X/what X calls, file=outline, route/table/path (UI->API->DB, to=table), show=source, tests, suspects=failing test->files to fix. "
-            "queries=[\"where X\",\"callers Y\"] = several in ONE call. Gives exact line ranges. ~ and ? marks: unsure, verify those lines. all=list unsure edges, sig=show source lines.")
+            "queries=[\"where X\",\"callers Y\"] = several in ONE call. Exact line ranges; ~/? = unsure, verify. all=list unsure edges, sig=code, root=repo dir.")
 
 
 SEARCH_TOOL = {"name": "search", "description": (
@@ -36,7 +36,8 @@ SEARCH_TOOL = {"name": "search", "description": (
         "pattern": {"type": "string", "description": "regex"}, "path": {"type": "string"}, "glob": {"type": "string"},
         "type": {"type": "string"}, "output_mode": {"enum": ["files_with_matches", "content", "count"]},
         "-i": {"type": "boolean"}, "-n": {"type": "boolean"}, "-A": {"type": "integer"}, "-B": {"type": "integer"},
-        "-C": {"type": "integer"}, "head_limit": {"type": "integer"}, "offset": {"type": "integer"}, "multiline": {"type": "boolean"}}}}
+        "-C": {"type": "integer"}, "head_limit": {"type": "integer"}, "offset": {"type": "integer"}, "multiline": {"type": "boolean"},
+        "root": {"type": "string", "description": "repo folder to search (default: the server's repo)"}}}}
 
 
 def tool_list(split=False):
@@ -52,13 +53,32 @@ def tool_list(split=False):
 class Server:
     def __init__(self, root=None, db=None, split=False):
         self.root, self.db, self.split = root, db, split
-        self._g = None
+        self._gs = {}   # root key (None = the server's own repo) -> open Graph
 
-    def graph(self):
-        if self._g is None:
+    def graph(self, root=None):
+        """The server's graph, or (root given) the graph of the repo holding that folder: nearest .vetgate/graph.db at or above it."""
+        key = str(Path(root).resolve()) if root else None
+        if key not in self._gs:
             from .cli import open_graph
-            self._g = open_graph(self.root, self.db)
-        return self._g
+            if key is None:
+                self._gs[None] = open_graph(self.root, self.db)
+            else:
+                from .store import Graph, find_db
+                if not Path(key).is_dir():
+                    raise FileNotFoundError(f"root {root!r} is not a folder")
+                db = find_db(Path(key))
+                if db is None:
+                    raise RuntimeError(f"no .vetgate/graph.db in or above {key}: run `vetgate graph build {key}`")
+                self._gs[key] = Graph(db.parent.parent, create=False)
+        return self._gs[key]
+
+    def _drop(self, root=None):
+        g = self._gs.pop(str(Path(root).resolve()) if root else None, None)
+        if g is not None:
+            try:
+                g.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def call(self, name, args) -> tuple[str, bool]:
         from .cli import parser, run_query
@@ -66,17 +86,17 @@ class Server:
         if name == "search" and self.split == "grep":
             from . import search as S
             try:
-                g = self.graph()
+                g = self.graph(args.get("root"))
                 return S.search(str(g.root), g.db, args), False
             except (RuntimeError, FileNotFoundError) as e:
-                self._g = None
+                self._drop(args.get("root"))
                 return f"Error: {e}", True
         if args.get("queries"):
             from .cli import run_batch
             try:
-                return run_batch(self.graph(), [str(q) for q in args["queries"]][:12]), False
+                return run_batch(self.graph(args.get("root")), [str(q) for q in args["queries"]][:12]), False
             except (RuntimeError, FileNotFoundError) as e:
-                self._g = None
+                self._drop(args.get("root"))
                 return f"Error: {e}", True
         if name == "graph" and self.split is not True:
             name = args.get("cmd")
@@ -98,9 +118,9 @@ class Server:
         except SystemExit:
             return err.getvalue().strip().splitlines()[-1] if err.getvalue().strip() else "bad arguments", True
         try:
-            return deliver.query(self.graph(), a, run_query), False
+            return deliver.query(self.graph(args.get("root")), a, run_query), False
         except (RuntimeError, FileNotFoundError) as e:
-            self._g = None
+            self._drop(args.get("root"))
             return f"Error: {e}", True
         except Exception as e:  # noqa: BLE001
             return f"Error: {e!r}", True

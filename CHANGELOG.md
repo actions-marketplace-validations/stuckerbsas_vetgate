@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Graph MCP server: optional `root` on every tool (and on `search`) picks the repo to query, so one server answers for several repos. A folder inside the repo works; a repo without a graph says how to build one.
+
 ## 0.14.0 (2026-12-07)
 Code graph: C# calls that went through test doubles and helper-built objects now resolve. On a private .NET repository, ambiguous call references drop 34%. On a blind set of 170 calls the previous graph left ambiguous, it now links 88% of those that have a target in the project, and 96% of the links it makes are right.
 
