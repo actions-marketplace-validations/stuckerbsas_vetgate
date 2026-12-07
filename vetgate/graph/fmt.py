@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 STYLES = ("a", "b", "c")
 DEFAULT_STYLE = "c"
 # r resolved, i through an interface with one implementation, m through an interface with several, h heuristic (unique name), a ambiguous
 MARK = {"h": "~", "a": "?", "r": "", "i": "^", "m": "^?"}
 MAX_REFS = 6
+USED_F = re.compile(r"^@F(\d+)$|(?<![\w=])F(\d+):", re.M)   # `@F3` group line, or `F3:` in a ref / style-b line
 ENRICH = None   # optional per-item rewriter (fresh.enricher: `--fmt sig`); items may carry `at`=(path, exact line) and `x`=extra line
 
 
@@ -126,7 +128,9 @@ def render(items, style=DEFAULT_STYLE, max_tokens=800, header=None, extra_lines=
         lines.append(line)
         n += 1
     render.last_n = n
-    legend_lines = [f"F{k}={p}" for p, k in fid.items()] if style != "a" else []
+    # legend after the budget: only files a printed line still names (a clipped line may have lost its last `F4:` ref)
+    seen = {int(x or y) for x, y in USED_F.findall(chr(10).join(lines))}
+    legend_lines = [f"F{k}={p}" for p, k in fid.items() if k in seen] if style != "a" else []
     body = top + legend_lines + lines
     if n < len(items):
         body.append(marker(len(items) - n, max_tokens))

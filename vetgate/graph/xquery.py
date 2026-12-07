@@ -22,11 +22,18 @@ def merge_cols(parts):
     return ",".join(out) + ("~" if unsure and out else "")
 
 
+COLS_SHOWN = 3
+COLS_FULL = False   # set per query by the CLI: --cols, or --col (the column filter wants to see the whole list)
+
+
 def cols_text(cols):
-    """"a,b~" -> "(a,b)~" (empty string for none)."""
+    """"a,b~" -> "(a,b)~" (empty string for none). Long lists keep the first COLS_SHOWN: "(a,b,c,+20)" unless COLS_FULL."""
     if not cols:
         return ""
-    return "(" + cols.rstrip("~") + ")" + ("~" if cols.endswith("~") else "")
+    parts = cols.rstrip("~").split(",")
+    if not COLS_FULL and len(parts) > COLS_SHOWN + 1:
+        parts = parts[:COLS_SHOWN] + [f"+{len(parts) - COLS_SHOWN}"]
+    return "(" + ",".join(parts) + ")" + ("~" if cols.endswith("~") else "")
 
 
 def _natural(path: str):

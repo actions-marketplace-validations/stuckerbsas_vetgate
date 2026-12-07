@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -327,7 +328,31 @@ def items_tests(q, a):
     return {"tests": res, "hidden": hidden}, items
 
 
+def none_table(db, target):
+    """Empty `table` answer with the one fact that saves the next turn: how many tables exist and the closest names."""
+    import difflib
+    names = [n for n, in db.execute("SELECT name FROM x_tab")]
+    if not names:
+        return "none (0 tables in graph)"
+    close = difflib.get_close_matches(target.lower().strip(), names, n=3, cutoff=0.5)
+    return f"none ({len(names)} tables" + (f"; closest: {','.join(close)}" if close else "; try another word or the English name") + ")"
+
+
+def none_tests(db, a):
+    """Empty `tests` answer: say whether the graph has tests at all, or whether the target itself is unknown."""
+    n = db.execute("SELECT COUNT(*) FROM symbols WHERE is_test=1").fetchone()[0]
+    if not n:
+        return "none (0 tests in graph)"
+    if a.target and not a.file and not a.diff:
+        nm = re.split(r"::|\.", a.target.strip())[-1]
+        if nm and not db.execute("SELECT 1 FROM symbols WHERE name=? LIMIT 1", (nm,)).fetchone():
+            return f"none (no symbol '{nm}': where {nm})"
+    return f"none ({n} tests in graph; none reach it)"
+
+
 def run_query(g: Graph, a) -> str:
+    from . import xquery
+    xquery.COLS_FULL = bool(getattr(a, "cols", False) or getattr(a, "col", None))
     q = Q(g)
     cmd = "where" if a.cmd == "find" else a.cmd   # `find` is the old name of `where`
     if cmd == "show":
@@ -376,7 +401,7 @@ def run_query(g: Graph, a) -> str:
     elif cmd == "table":
         obj, items = items_table(q, a)
         if not items:
-            return "none"
+            return none_table(q.db, a.target)
     elif cmd == "path":
         obj, items = items_path(q, a)
         if obj is None:
@@ -397,7 +422,7 @@ def run_query(g: Graph, a) -> str:
         recs = [{k: v for k, v in i.items()} for i in items]
         return fmt.render_json({"cmd": cmd, "items": recs, **({"unresolved": sum(hidden.values())} if hidden else {})}, a.max_tokens)
     if not items:
-        return chr(10).join(["none"] + foot)
+        return chr(10).join([none_tests(q.db, a) if cmd == "tests" else "none"] + foot)
     text = render_with_snippets(g, a, items, a.style, extra_lines=extra, footer=foot) if cmd in ("table", "route") else fmt.render(items, a.style, a.max_tokens, extra_lines=extra, footer=foot)
     if cmd == "tests":
         tl = obj["tests"]
@@ -487,6 +512,7 @@ def parser():
         sp.add_argument("--depth", type=int, default=1)
         sp.add_argument("--ctx", type=int, default=3, help="table/path/route: code lines around each hop's exact line (0 = no snippets)")
         sp.add_argument("--col", help="table: only accesses that touch this column (w(..) = written, r(..) = read; `~` after the list = guessed, not checked against the schema)")
+        sp.add_argument("--cols", action="store_true", help="table/route/path: list every column (default: first 3, then '+N'; --col also lists all)")
         sp.add_argument("--edges", action="store_true")
         sp.add_argument("--all", action="store_true", help="also list unresolved edges (~ heuristic, ? ambiguous), best evidence first")
         sp.add_argument("--external", action="store_true", help=argparse.SUPPRESS)   # old flag: external calls are no longer stored
