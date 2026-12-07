@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.0 (2026-12-07)
+Code graph: C# calls that went through test doubles and helper-built objects now resolve. On a private .NET repository, ambiguous call references drop 34%. On a blind set of 170 calls the previous graph left ambiguous, it now links 88% of those that have a target in the project, and 96% of the links it makes are right.
+
+**Graph**
+- C# test doubles: `Mock<T>`, `Substitute.For<T>`, `Mock.Of<T>` type the variable as `T`; `m.Setup(x => x.F())` / `m.Verify(...)`, `m.Object.F()` and `m.Received().F()` call `F` on `T`.
+- C# helpers: `var x = Helper()`, `var x = await HelperAsync()`, `var (a, b) = Build()` and `Helper(...).F()` take the helper's declared return type (`Task<T>`, tuple elements, `Mock<T>`); `object`, `dynamic` and generic returns stay unknown. Bare calls reach `using static` class members.
+- A bare type name no longer matches a same-named type nested in another file's class.
+- `path` honours `--depth` (it stopped at 9 hops) and says when it hit the limit; `%` / `_` are literal in `where`, `table` and other name lookups; an empty target and `--depth` below 1 are refused, also through MCP (`depth: 0` ran with the default).
+- Compact column lists, the legend after truncation, and `none` with a hint for close names (`table` offers only close matches).
+
 ## 0.13.0 (2026-12-07)
 Two things in one release: deeper security analysis (cross-file taint, PostgreSQL), and a set of local, deterministic tools that help a coding agent work in a repo for less, installed with one command.
 
