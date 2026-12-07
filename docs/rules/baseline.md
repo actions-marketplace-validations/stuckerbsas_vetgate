@@ -38,7 +38,7 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
   See docs/rules/payments.md.
 - [ ] AUTH_BYPASS_PATTERN — access check stubbed to `return true` (high); auth skipped behind a dev-environment test
   or skip switch (medium)
-- [ ] BROAD_CATCH_SILENT_RETURN — catch-all in an access check returning true (medium: fails open)
+- [ ] BROAD_CATCH_SILENT_RETURN — catch-all in an access check returning true / an allow value (medium: fails open)
 - [ ] LLM_OUTPUT_TO_SINK — LLM response becomes eval / shell / SQL text (medium) or raw HTML (low)
   The agent-shortcut rules share one engine (`vetgate/agentic.py`); a new pack adds its node types there.
   See docs/rules/agentic.md.
@@ -48,7 +48,7 @@ Ecosystem-only rules (ASYNC_VOID, PROTOTYPE_POLLUTION, LDAP_INJ, XPATH_INJ...) s
 - [ ] SECURITY_BYPASS_TODO — TODO/FIXME next to disabled security
 - [ ] TEST_STUB_LEAK — fake auth / test users in production code
 - [ ] EMPTY_CATCH_BLOCK — swallowed exceptions
-- [ ] BROAD_CATCH_SILENT_RETURN — catch-all whose only statement returns a constant (practices)
+- [ ] BROAD_CATCH_SILENT_RETURN — catch-all in a check / validate / guard function that returns true / an allow value / the input (practices)
 - [ ] NOT_IMPLEMENTED_STUB — NotImplementedException / "not implemented" throw / TODO-only function (quality)
 - [ ] GATE_BYPASS — ts-ignore, bare eslint-disable / pragma / phpcs, vetgate-ignore, `--no-verify` (practices)
 - [ ] TEST_WEAKENED — skipped / focused / always-true / empty tests, test files only (practices)

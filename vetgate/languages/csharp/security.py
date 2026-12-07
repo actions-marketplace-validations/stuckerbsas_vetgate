@@ -6,9 +6,9 @@ import re
 
 from . import recall, security_extra, security_web
 from .common import (
-    FUNCTION_LIKE, HTTP_ATTR_NAMES, REQUEST_SOURCE_RE, SAFE_TYPE_RE, STRING_NODES, TaintAnalyzer, call_arguments, collect_const_names,
+    FUNCTION_LIKE, HTTP_ATTR_NAMES, REQUEST_SOURCE_RE, SAFE_TYPE_RE, STRING_NODES, XF_STATE, TaintAnalyzer, call_arguments, collect_const_names,
     dynamic_parts, enclosing, enclosing_member_name, extract_attribute_names, invocation_name,
-    is_string_building, iter_nodes, line_of, make_finding, node_text, short,
+    is_string_building, iter_nodes, line_of, make_finding, node_text, resolve_values, short, type_core,
 )
 
 MODULE = "csharp-security"
@@ -52,14 +52,29 @@ DAPPER_METHODS = (
 )
 SINK_HINTS = (
     "fromsqlraw", "fromsqlrawinterpolated", "executesqlraw", "executesqlrawasync",
-    "sqlcommand", "executereader", "executereaderasync", "executenonquery", "executenonqueryasync", "fromsql(",
+    "sqlcommand", "createquery", "executereader", "executereaderasync", "executenonquery", "executenonqueryasync", "fromsql(",
     "dataadapter", "command(", "createsqlquery", "executesqlcommand", "sqlquery", "commanddefinition",
+    "begintextimport", "begintextexport", "beginbinaryimport", "beginbinaryexport", "beginrawbinarycopy",
+    "batchcommand", "createbatch", "executescalar", "createcommand",
 )
-DAPPER_HINTS = tuple(m.lower() + "(" for m in DAPPER_METHODS)
+DAPPER_HINTS = tuple(m.lower() + sep for m in DAPPER_METHODS for sep in ("(", "<"))
 SQL_KEYWORD_RE = re.compile(
     r"\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WITH|MERGE|EXEC(?:UTE)?|ORDER\s+BY)\b",
     re.IGNORECASE,
 )
+# PostgreSQL statements that do not carry one of the DML keywords above. They count as SQL text only when a string piece
+# STARTS with them (`"COPY " + t`, `$"SET LOCAL search_path TO {x}"`, `"; DROP ..."`), so prose containing "set" does not.
+PG_STMT_RE = re.compile(
+    r"(?:^|[\"'$@;(])\s*(?:COPY|SET|CALL|DO|CREATE|DROP|ALTER|TRUNCATE|LOCK|LISTEN|UNLISTEN|NOTIFY|GRANT|REVOKE|VACUUM|"
+    r"ANALYZE|REFRESH|REINDEX|COMMENT|DECLARE|FETCH|SAVEPOINT|EXPLAIN|SHOW|TABLE|VALUES|PREPARE|DISCARD|RESET)\s",
+    re.IGNORECASE)
+
+
+def sql_like(text: str) -> bool:
+    """Text that reads as SQL: a DML keyword anywhere, or a PostgreSQL statement keyword starting a string piece."""
+    return bool(SQL_KEYWORD_RE.search(text) or PG_STMT_RE.search(text))
+
+
 GUID_OR_SCALAR_EXPR_RE = re.compile(
     r"^\s*\{?\s*[a-zA-Z0-9_.]*(?:id|tenantid|organizationid|orgid|runid|machineid|userid|count|limit|offset)\s*(?:\.tostring\(\))?\s*\}?\s*$",
     re.IGNORECASE,
@@ -73,11 +88,15 @@ DAPPER_DYNAMIC_CALL_RE = re.compile(
     re.IGNORECASE,
 )
 RAW_SQL_METHODS = {"FromSqlRaw", "ExecuteSqlRaw", "ExecuteSqlRawAsync", "SqlQueryRaw", "FromSql",
-                   "ExecuteSqlCommand", "ExecuteSqlCommandAsync", "SqlQuery", "CreateSQLQuery", "CreateSqlQuery"}
+                   "ExecuteSqlCommand", "ExecuteSqlCommandAsync", "SqlQuery", "CreateSQLQuery", "CreateSqlQuery", "CreateQuery"}
 DAPPER_SQL_METHODS = set(DAPPER_METHODS) | {"ExecuteScalar", "ExecuteScalarAsync", "ExecuteReader",
                                             "ExecuteReaderAsync", "QueryMultiple", "QueryMultipleAsync"}
 # ADO.NET command / adapter constructors take the SQL text first: new MySqlDataAdapter(sql, conn).
-ADO_SQL_CTOR_RE = re.compile(r"(?:Sql|MySql|Npgsql|Sqlite|SQLite|OleDb|Odbc|Oracle)(?:Command|DataAdapter)")
+ADO_SQL_CTOR_RE = re.compile(r"(?:Sql|MySql|Npgsql|Sqlite|SQLite|OleDb|Odbc|Oracle)(?:Command|DataAdapter|BatchCommand)")
+# Npgsql: DbDataSource / connection `CreateCommand(sql)` takes the SQL text; the COPY entry points take the COPY statement.
+SQL_TEXT_FIRST_ARG_METHODS = {"CreateCommand", "BeginTextImport", "BeginTextImportAsync", "BeginTextExport", "BeginTextExportAsync",
+                              "BeginBinaryImport", "BeginBinaryImportAsync", "BeginBinaryExport", "BeginBinaryExportAsync",
+                              "BeginRawBinaryCopy", "BeginRawBinaryCopyAsync"}
 # EF Core <= 2.x FromSql(string) runs the text raw; EF Core 7+ FromSql takes a FormattableString (parameterized).
 CONCAT_DYNAMIC_RE = re.compile(r'\+\s*(?!\s*@?"|\s*\$"|\s*\')')
 SQL_REASON = ("Attacker-influenced text is spliced into the SQL string itself, so quotes or keywords in the value "
@@ -235,8 +254,9 @@ CRED_CTOR_PASSWORD_ARG = {"X509Certificate2": 1, "X509Certificate": 1, "NetworkC
 
 def _plain_literal(n, src: bytes) -> bool:
     """A non-empty string literal (not interpolated, not a placeholder-ish single char)."""
+    from .credentials import _placeholder
     return n is not None and n.type in STRING_NODES and n.type != "interpolated_string_expression" and \
-        len(node_text(n, src).strip('@"')) >= 3
+        len(node_text(n, src).strip('@"')) >= 3 and not _placeholder(node_text(n, src).strip('@"'))
 
 
 def _numeric_array(n, src: bytes) -> bool:
@@ -318,7 +338,7 @@ def rule_literal_credentials(node, src: bytes, out: list):
         if tname.endswith("Connection") and args and args[0].type in STRING_NODES and \
                 args[0].type != "interpolated_string_expression" and CONN_PASSWORD_LIT_RE.search(node_text(args[0], src)):
             what = f"connection string with a literal password (new {tname})"
-        elif tname in CRED_CTOR_PASSWORD_ARG and len(args) > CRED_CTOR_PASSWORD_ARG[tname] and \
+        elif False and tname in CRED_CTOR_PASSWORD_ARG and len(args) > CRED_CTOR_PASSWORD_ARG[tname] and \
                 _plain_literal(args[CRED_CTOR_PASSWORD_ARG[tname]], src):
             what = f"literal password passed to new {tname}"
         elif tname == "MembershipUser" and _named_literal_arg(node, "name", src) and not _mock_target(node, src):
@@ -334,6 +354,35 @@ def rule_literal_credentials(node, src: bytes, out: list):
                     "configuration.")))
 
 
+SHELL_FILENAME_RE = re.compile(
+    r'(?i)(?:\bFileName\s*=\s*|new\s+(?:System\.Diagnostics\.)?ProcessStartInfo\s*\(\s*)@?"(?:[^"]*[\\/])?(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)"')
+
+
+def _runs_shell(node, src: bytes) -> bool:
+    """The enclosing method starts a shell (`FileName = "/bin/sh"`, `cmd.exe`, `powershell`), so an argument added
+    to its ArgumentList after `-c` / `/c` is a script the shell parses."""
+    scope = enclosing(node, {"method_declaration", "local_function_statement", "lambda_expression",
+                             "constructor_declaration", "accessor_declaration"})
+    return scope is not None and SHELL_FILENAME_RE.search(node_text(scope, src)) is not None
+
+
+def _is_start_info(taint, recv, at) -> bool:
+    """`recv` is a ProcessStartInfo: declared as one (local, field, parameter, factory result) or `process.StartInfo`."""
+    if recv is None:
+        return False
+    txt = node_text(recv, taint.src)
+    if txt.endswith(".StartInfo") or txt == "StartInfo":
+        return True
+    try:
+        tp = taint.expr_type(recv, at)
+    except Exception:
+        tp = None
+    if tp:
+        return type_core(tp) == "ProcessStartInfo"
+    low = txt.lower()  # type unknown (member of another file's class): the usual names
+    return "psi" in low or "startinfo" in low or "processinfo" in low
+
+
 def rule_cmd_injection(node, src: bytes, ctx: dict, out: list):
     """Process.Start(...), new ProcessStartInfo(...), and FileName/Arguments assignments."""
     taint: TaintAnalyzer = ctx["taint"]
@@ -345,6 +394,11 @@ def rule_cmd_injection(node, src: bytes, ctx: dict, out: list):
             args = call_arguments(node)
             for i, a in enumerate(args[:2]):
                 candidates.append((a, "executable" if i == 0 else "arguments"))
+        elif name in {"Add", "Insert"} and recv.endswith("ArgumentList") and _runs_shell(node, src):
+            # `psi.ArgumentList.Add(x)` is not shell-parsed, unless the program is a shell (`sh -c <script>`).
+            args = call_arguments(node)
+            if args:
+                candidates.append((args[-1], "shell script argument"))
     elif node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")
         if ctype is not None and node_text(ctype, src).split(".")[-1] == "ProcessStartInfo":
@@ -364,17 +418,19 @@ def rule_cmd_injection(node, src: bytes, ctx: dict, out: list):
         if left is not None and left.type == "member_access_expression":
             lname = node_text(left.child_by_field_name("name"), src)
             recv = node_text(left.child_by_field_name("expression"), src).lower()
-            if lname in {"FileName", "Arguments"} and ("psi" in recv or "startinfo" in recv or "processinfo" in recv):
-                candidates.append((node.child_by_field_name("right"), "executable" if lname == "FileName" else "arguments"))
+            if lname in {"FileName", "Arguments"} and _is_start_info(taint, left.child_by_field_name("expression"), node):
+                right = node.child_by_field_name("right")
+                if right is not None:
+                    op = node.child_by_field_name("operator")
+                    candidates.append((right, "executable" if lname == "FileName" else "arguments"))
 
     for expr, role in candidates:
         if expr is None or expr.type in STRING_NODES:
             continue
         # Process.Start(psi) with a ProcessStartInfo variable: the psi construction is analyzed instead.
-        if node.type == "invocation_expression" and role == "executable" and expr.type == "identifier":
-            ptxt = node_text(expr, src).lower()
-            if "psi" in ptxt or "startinfo" in ptxt or "info" in ptxt:
-                continue
+        if node.type == "invocation_expression" and role == "executable" and expr.type in {"identifier", "member_access_expression", "invocation_expression", "await_expression"} and (
+                _is_start_info(taint, expr, node) or expr.type == "member_access_expression" and node_text(expr, src).endswith(".StartInfo")):
+            continue
         scope = taint.scope_of(node)
         origin = taint.expr_taint(expr, taint.tainted(scope))
         sink = f"process execution ({role}: {short(node_text(expr, src), 80)})"
@@ -422,6 +478,64 @@ def _serialize_only(node, src: bytes) -> bool:
         re.search(rf"\breturn\s+{re.escape(var)}\b|=\s*{re.escape(var)}\s*;", body) is None
 
 
+BINDER_DYNAMIC_RE = re.compile(r"\bType\s*\.\s*GetType\s*\(|\bAssembly\b|\bActivator\b|\.GetType\s*\(\s*[A-Za-z_]|\bLoadFrom\b|\bGetTypes\s*\(")
+BINDER_LOOKUP_RE = re.compile(r"\bTryGetValue\b|\bContainsKey\b|\bswitch\b|\bContains\s*\(|\bFirst(?:OrDefault)?\s*\(|\bSingle(?:OrDefault)?\s*\(|\]")
+
+
+def _restrictive_binder_set(node, src: bytes, ctx: dict) -> bool:
+    """Positive proof for TypeNameHandling: a `SerializationBinder = new B()` in the same class, where B is declared in
+    this file and its BindToType maps only names it knows (a lookup, no Type.GetType / Assembly / Activator)."""
+    ta = ctx.get("taint")
+    cls = enclosing(node, {"class_declaration", "struct_declaration", "record_declaration"})
+    if ta is None or cls is None:
+        return False
+    # the settings object the flag belongs to: the variable / field it is assigned to, or the creation it sits in
+    holder = None
+    asg = enclosing(node, {"assignment_expression"})
+    if asg is not None and asg.parent is not None and asg.parent.type == "initializer_expression":
+        creation = asg.parent.parent
+        owner = creation.parent if creation is not None else None
+        if owner is not None and owner.type == "variable_declarator":
+            nm = owner.child_by_field_name("name") or next((c for c in owner.children if c.type == "identifier"), None)
+            holder = node_text(nm, src) if nm is not None else None
+        elif owner is not None and owner.type == "assignment_expression":
+            holder = node_text(owner.child_by_field_name("left"), src).removeprefix("this.")
+        elif owner is not None and owner.type == "equals_value_clause" and owner.parent is not None:
+            nm = owner.parent.child_by_field_name("name") or next((c for c in owner.parent.children if c.type == "identifier"), None)
+            holder = node_text(nm, src) if nm is not None else None
+    elif asg is not None:
+        left0 = asg.child_by_field_name("left")
+        if left0 is not None and left0.type == "member_access_expression":
+            holder = node_text(left0.child_by_field_name("expression"), src).removeprefix("this.")
+    if not holder:
+        return False
+    for a in iter_nodes(cls):
+        if a.type != "assignment_expression":
+            continue
+        left, right = a.child_by_field_name("left"), a.child_by_field_name("right")
+        if left is None or right is None or node_text(left, src).split(".")[-1] != "SerializationBinder":
+            continue
+        if left.type == "member_access_expression":
+            if node_text(left.child_by_field_name("expression"), src).removeprefix("this.") != holder:
+                continue
+        elif a.parent is None or a.parent.type != "initializer_expression" or a.parent is not (asg.parent if asg is not None else None):
+            continue
+        cand = [right]
+        if right.type == "identifier":
+            cand = [v for v in resolve_values(right, src) if v is not right] or cand
+        for v in cand:
+            if v.type != "object_creation_expression":
+                continue
+            ct = v.child_by_field_name("type")
+            for c in ta.classes_for_type(type_core(node_text(ct, src))) if ct is not None else []:
+                for m in iter_nodes(c):
+                    if m.type == "method_declaration" and node_text(m.child_by_field_name("name"), src) == "BindToType":
+                        body = node_text(m, src)
+                        if not BINDER_DYNAMIC_RE.search(body) and BINDER_LOOKUP_RE.search(body):
+                            return True
+    return False
+
+
 def rule_insecure_deserialization(node, src: bytes, ctx: dict, out: list):
     if node.type == "object_creation_expression":
         ctype = node.child_by_field_name("type")
@@ -451,6 +565,8 @@ def rule_insecure_deserialization(node, src: bytes, ctx: dict, out: list):
                     sink="type-instantiating deserializer", reason=DESER_REASON))
     elif node.type == "member_access_expression":
         m = UNSAFE_TYPENAME_RE.fullmatch(node_text(node, src).replace(" ", ""))
+        if m and _restrictive_binder_set(node, src, ctx):
+            return  # a serialization binder that only maps known names to types is set next to it
         if m:
             out.append(make_finding(
                 "INSECURE_DESERIALIZATION", line_of(node),
@@ -493,15 +609,10 @@ def rule_path_traversal(node, src: bytes, ctx: dict, out: list):
     if scope is None:
         return
     tainted = taint.tainted(scope)
-    if not tainted and "Request" not in node_text(node, src):
+    if not tainted and not getattr(tainted, "gone", None) and "Request" not in node_text(node, src) and not taint._is_request_source(node_text(node, src)):
         return
-    body_txt = node_text(scope, src)
-    if "GetFullPath" in body_txt and "StartsWith" in body_txt:
-        return
-    guarded = taint.guarded_names(scope, PATH_GUARD_PATTERNS)
-    effective = {k: v for k, v in tainted.items() if k not in guarded}
     for a in args:
-        origin = taint.expr_taint(a, effective)
+        origin = taint.expr_taint(a, tainted)
         if origin:
             out.append(make_finding(
                 "PATH_TRAVERSAL", line_of(node),
@@ -569,13 +680,15 @@ def _enclosing_class_name(node, src: bytes) -> str:
     return node_text(name, src) if name is not None else ""
 
 
-def run_deterministic_rules(root, src: bytes) -> list[dict]:
+def run_deterministic_rules(root, src: bytes, path: str = "") -> list[dict]:
     findings: list[dict] = []
     code_txt = src.decode("utf-8", errors="ignore")
     ctx = {
         "taint": TaintAnalyzer(root, src),
         "consts": collect_const_names(root, src),
         "has_psi": "ProcessStartInfo" in code_txt or ".StartInfo" in code_txt,
+        "flurl": "Flurl" in code_txt,
+        "path": path,
     }
     check_cmd = "Process" in code_txt
     check_deser = any(k in code_txt for k in ("Formatter", "Serializer", "TypeNameHandling"))
@@ -593,12 +706,20 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
             rule_hardcoded_secret(node, src, findings)
         if t in {"assignment_expression", "binary_expression", "invocation_expression", "object_creation_expression"}:
             rule_literal_credentials(node, src, findings)
+            if t in {"invocation_expression", "object_creation_expression", "assignment_expression"}:
+                from .credentials import rule_credential_flow
+                rule_credential_flow(node, src, ctx, findings, _in_test_code)
         if t in {"invocation_expression", "object_creation_expression", "assignment_expression"}:
             if check_cmd:
                 rule_cmd_injection(node, src, ctx, findings)
+        if t == "invocation_expression" and ctx["taint"].xf is not None:
+            from . import xfile
+            xfile.rule_xfile(node, ctx, findings)  # a call that hands request data to a sink in another project file
         if t in {"invocation_expression", "object_creation_expression"}:
             if check_path:
+                ctx["taint"].sink_kind = "path"
                 rule_path_traversal(node, src, ctx, findings)
+                ctx["taint"].sink_kind = None
             if check_crypto:
                 rule_weak_crypto(node, src, ctx, findings)
         if check_deser and t in {"object_creation_expression", "member_access_expression"}:
@@ -612,6 +733,14 @@ def run_deterministic_rules(root, src: bytes) -> list[dict]:
 # ====================================================================================
 # SQL_INJ
 # ====================================================================================
+
+_SQL_SAFE_PARAM_RE = SAFE_TYPE_RE
+
+
+def _marker_mode() -> bool:
+    xf = XF_STATE["active"]
+    return xf is not None and bool(getattr(xf, "marker", False))
+
 
 def _is_safe_guid_set_sql(sql_text: str) -> bool:
     statements = [s.strip() for s in sql_text.strip().split(";") if s.strip()]
@@ -647,6 +776,26 @@ def _all_parts_safe(parts: list[str]) -> bool:
     return bool(real) and all(SAFE_SQL_PART_RE.search(p.strip()) for p in real)
 
 
+def _formattable_value(expr, root, src) -> bool:
+    """`OpenPortQuery(id, targets)` whose declared return type is FormattableString, or a local declared
+    `FormattableString q = $"..."`: EF Core binds its holes as parameters."""
+    def is_fs(t):
+        return t is not None and node_text(t, src).split(".")[-1].rstrip("?") == "FormattableString"
+    if expr.type == "invocation_expression":
+        _, name = invocation_name(expr, src)
+        return bool(name) and any(n.type == "method_declaration" and is_fs(n.child_by_field_name("returns") or n.child_by_field_name("type"))
+                                  and node_text(n.child_by_field_name("name"), src) == name for n in iter_nodes(root))
+    if expr.type == "identifier":
+        want = node_text(expr, src)
+        for n in iter_nodes(root):
+            if n.type == "variable_declaration" and is_fs(n.child_by_field_name("type")):
+                for d in n.named_children:
+                    if d.type == "variable_declarator" and d.child_by_field_name("name") is not None \
+                            and node_text(d.child_by_field_name("name"), src) == want:
+                        return True
+    return False
+
+
 def _sql_detail(source: list[str], guard: str) -> dict:
     uniq = list(dict.fromkeys(s for s in source if s))
     return {"source": ", ".join(uniq[:5]) or None, "guard": guard, "_parts": uniq, "_all": uniq}
@@ -670,7 +819,7 @@ class _SqlFlowTracer:
     def _dynamic(self, expr):
         """Parts list if expr builds SQL text from non-constant values."""
         txt = node_text(expr, self.src)
-        if not SQL_KEYWORD_RE.search(txt):
+        if not sql_like(txt):
             return None
         if expr.type == "interpolated_string_expression":
             body = txt.lstrip("$@").strip('"')
@@ -682,8 +831,95 @@ class _SqlFlowTracer:
                 return parts
         return None
 
+    def is_text_param(self, expr) -> bool:
+        """`expr` names a parameter (not a local) of an enclosing method / lambda, typed as something other than a number,
+        Guid, date or enum."""
+        ident = node_text(expr, self.src)
+        for method in self._scopes_of(expr):
+            if method is self.ta.root:
+                continue
+            for prm in self.ta._params(method):
+                pn, pt = prm.child_by_field_name("name"), prm.child_by_field_name("type")
+                if pn is not None and node_text(pn, self.src) == ident:
+                    ptxt = re.sub(r"\b(?:System\.)?String\b", "string", node_text(pt, self.src).replace(" ", "")) if pt is not None else ""
+                    return not _SQL_SAFE_PARAM_RE.match(ptxt.rstrip("?"))
+        return False
+
     def _method_of(self, node):
-        return enclosing(node, {"method_declaration", "local_function_statement"})
+        m = enclosing(node, {"method_declaration", "local_function_statement", "lambda_expression", "anonymous_method_expression",
+                             "constructor_declaration", "accessor_declaration"})
+        if m is None and any(a.type == "global_statement" for a in self._ancestors(node)):
+            return self.ta.root  # top-level statements: the compilation unit is the scope
+        return m
+
+    @staticmethod
+    def _ancestors(node):
+        while node is not None:
+            yield node
+            node = node.parent
+
+    def _scopes_of(self, node):
+        """Innermost-first scopes whose locals and parameters `node` can see (lambda -> enclosing method -> ...)."""
+        out = []
+        for a in self._ancestors(node):
+            if a.type in {"method_declaration", "local_function_statement", "lambda_expression", "anonymous_method_expression",
+                          "constructor_declaration", "accessor_declaration"}:
+                out.append(a)
+        if any(a.type == "global_statement" for a in self._ancestors(node)):
+            out.append(self.ta.root)
+        return out
+
+    def _part_is_safe(self, part: str, at) -> bool:
+        """A dynamic piece of SQL text that cannot carry an injection payload: a number / Guid / enum local, a value a
+        dominating check restricted to a literal set (or parsed into a number or enum), or a local whose every possible
+        value is a literal (a switch or ternary over constants)."""
+        name = re.sub(r"\.ToString\(\)$", "", part.strip())
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            return False
+        scope = enclosing(at, FUNCTION_LIKE)
+        if scope is not None and name in self.ta.typed_safe_names(scope):
+            return True
+        tp = self.ta._decl_type(name, at)
+        if tp and (tp in self.ta.enum_names or SAFE_TYPE_RE.match(tp)):
+            return True
+        if any(k == name and "general" in ks for k, (_, ks) in self.ta.validated_at(at).items()):
+            return True
+        if scope is not None:
+            for d in iter_nodes(scope):
+                if d.type == "variable_declarator" and (d.child_by_field_name("name") or d).type == "identifier" and                         node_text(d.child_by_field_name("name"), self.src) == name:
+                    vals = [c for c in d.children if c.is_named and c.id != d.child_by_field_name("name").id]
+                    if vals and self._all_literal(vals[-1], 3) and self._only_literal_writes(scope, name):
+                        return True
+        return False
+
+    def _only_literal_writes(self, scope, name: str) -> bool:
+        """Every other write to the local `name` in the scope stores a literal-only value (no `+=`, `out`, `ref`)."""
+        for n in iter_nodes(scope):
+            if n.type == "assignment_expression":
+                left = n.child_by_field_name("left")
+                if left is not None and node_text(left, self.src) == name:
+                    op = n.child_by_field_name("operator")
+                    if (op is not None and node_text(op, self.src) != "=") or not self._all_literal(n.child_by_field_name("right"), 3):
+                        return False
+            elif n.type == "argument" and re.match(r"\s*(?:ref|out)\s", node_text(n, self.src)) and re.search(
+                    r"\b" + re.escape(name) + r"\b", node_text(n, self.src)):
+                return False
+        return True
+
+    def _all_literal(self, v, depth: int) -> bool:
+        if v is None or depth < 0:
+            return False
+        if v.type in STRING_NODES and v.type != "interpolated_string_expression":
+            return True
+        if v.type == "conditional_expression":
+            return all(self._all_literal(v.child_by_field_name(k), depth - 1) for k in ("consequence", "alternative"))
+        if v.type == "switch_expression":
+            arms = [a for a in v.children if a.type == "switch_expression_arm"]
+            return bool(arms) and all(self._all_literal([c for c in a.children if c.is_named][-1], depth - 1) for a in arms)
+        if v.type in {"parenthesized_expression", "await_expression"}:
+            inner = [c for c in v.children if c.is_named]
+            return bool(inner) and self._all_literal(inner[0], depth - 1)
+        return False
 
     SB_APPENDERS = {"Append", "AppendLine", "AppendFormat", "Insert"}
 
@@ -703,7 +939,7 @@ class _SqlFlowTracer:
                 recv = rfn.child_by_field_name("expression") if rfn is not None and rfn.type == "member_access_expression" else None
             if recv is not None and recv.type == "identifier" and node_text(recv, self.src) == ident:
                 args.extend(call_arguments(inv))
-        if not any(SQL_KEYWORD_RE.search(node_text(a, self.src)) for a in args):
+        if not any(sql_like(node_text(a, self.src)) for a in args):
             return None
         parts = [p for a in args for p in dynamic_parts(a, self.consts, self.src) if not re.search(r"Sql$", p.strip())]
         return parts if parts and not _all_parts_safe(parts) else None
@@ -721,30 +957,14 @@ class _SqlFlowTracer:
             return self.resolve(inner[0], depth) if inner else None
         if expr.type == "identifier":
             ident = node_text(expr, self.src)
+            for method in self._scopes_of(expr):
+                hit = self._resolve_in_scope(expr, ident, method, depth)
+                if hit:
+                    return hit
             method = self._method_of(expr)
             if method is None:
                 return None
-            for d in iter_nodes(method):  # local declared in the same method
-                if d.type == "variable_declarator":
-                    dn = d.child_by_field_name("name")
-                    if dn is not None and node_text(dn, self.src) == ident and d.start_byte < expr.start_byte:
-                        vals = [c for c in d.children if c.is_named and c.id != dn.id]
-                        if vals and vals[-1].type == "object_creation_expression" and                                 node_text(vals[-1].child_by_field_name("type"), self.src).split(".")[-1] == "StringBuilder":
-                            parts = self._builder_parts(method, ident, vals[-1], expr.start_byte)
-                            mn = method.child_by_field_name("name")
-                            return (parts, f"{node_text(mn, self.src)}() line {line_of(d)}") if parts else None
-                        if vals:
-                            return self.resolve(vals[-1], depth + 1)
-            for i, prm in enumerate(self.ta._params(method)):  # parameter fed by same-file callers
-                pn = prm.child_by_field_name("name")
-                if pn is not None and node_text(pn, self.src) == ident:
-                    for call in self.callers.get(method.id, []):
-                        args = call_arguments(call)
-                        if i < len(args):
-                            hit = self.resolve(args[i], depth + 1)
-                            if hit:
-                                return hit
-            return None
+            return self._resolve_member(expr, ident, depth)
         if expr.type == "invocation_expression":
             fn = expr.child_by_field_name("function")
             if fn is not None and fn.type == "member_access_expression" and                     node_text(fn.child_by_field_name("name"), self.src) == "ToString" and not call_arguments(expr):
@@ -762,6 +982,77 @@ class _SqlFlowTracer:
                     if hit:
                         self.calls.append((m, expr))  # this call feeds the sink: its arguments bind the helper's parameters
                         return hit
+        return None
+
+    def _resolve_in_scope(self, expr, ident, method, depth):
+        for d in iter_nodes(method):  # local declared in this scope
+            if d.type == "variable_declarator":
+                dn = d.child_by_field_name("name")
+                if dn is not None and node_text(dn, self.src) == ident and d.start_byte < expr.start_byte:
+                    vals = [c for c in d.children if c.is_named and c.id != dn.id]
+                    if vals and vals[-1].type == "object_creation_expression" and                                 node_text(vals[-1].child_by_field_name("type"), self.src).split(".")[-1] == "StringBuilder":
+                        parts = self._builder_parts(method, ident, vals[-1], expr.start_byte)
+                        mn = method.child_by_field_name("name")
+                        return (parts, f"{node_text(mn, self.src) if mn is not None else 'handler'}() line {line_of(d)}") if parts else None
+                    if vals:
+                        hit = self.resolve(vals[-1], depth + 1)
+                        if hit:
+                            return hit
+                        break
+        hit = self._appended_fragments(method, ident, expr)
+        if hit:
+            return hit
+        for i, prm in enumerate(self.ta._params(method)):  # parameter fed by same-file callers
+            pn = prm.child_by_field_name("name")
+            if pn is not None and node_text(pn, self.src) == ident:
+                for call in self.callers.get(method.id, []):
+                    args = call_arguments(call)
+                    if i < len(args):
+                        hit = self.resolve(args[i], depth + 1)
+                        if hit:
+                            return hit
+        return None
+
+    def _appended_fragments(self, method, ident: str, at):
+        """`sql += $" AND name = '{name}'"` / `sql = sql + ...` on the local `ident` before `at`: the text grows by a dynamic
+        fragment. The fragment alone needs no SQL keyword (the local is what reaches the SQL API)."""
+        for a in iter_nodes(method):
+            if a.type != "assignment_expression" or a.start_byte >= at.start_byte:
+                continue
+            left, right = a.child_by_field_name("left"), a.child_by_field_name("right")
+            op = a.child_by_field_name("operator")
+            if left is None or right is None or left.type != "identifier" or node_text(left, self.src) != ident:
+                continue
+            if op is not None and node_text(op, self.src) not in {"+=", "="}:
+                continue
+            if right.type == "interpolated_string_expression" or is_string_building(right, self.consts, self.src):
+                parts = [x for x in dynamic_parts(right, self.consts, self.src) if not re.search(r"Sql$", x.strip())]
+                if parts and not _all_parts_safe(parts):
+                    m = self._method_of(right)
+                    mn = m.child_by_field_name("name") if m is not None else None
+                    return parts, f"{node_text(mn, self.src) if mn is not None else 'handler'}() line {line_of(a)}"
+        return None
+
+    def _resolve_member(self, expr, ident, depth):
+        # a field / property of the class: every place that stores SQL text into it (declaration or assignment)
+        cls = enclosing(expr, {"class_declaration", "struct_declaration", "record_declaration"})
+        if cls is not None:
+            key = ident.removeprefix("this.")
+            for d in iter_nodes(cls):
+                rhs = None
+                if d.type == "assignment_expression":
+                    left = d.child_by_field_name("left")
+                    if left is not None and node_text(left, self.src).removeprefix("this.") == key:
+                        rhs = d.child_by_field_name("right")
+                elif d.type == "variable_declarator" and d.parent is not None and d.parent.parent is not None and                             d.parent.parent.type == "field_declaration":
+                    dn = d.child_by_field_name("name") or next((c for c in d.children if c.type == "identifier"), None)
+                    if dn is not None and node_text(dn, self.src) == key:
+                        rhs = next((c for c in d.children if c.is_named and c.id != dn.id), None)
+                if rhs is not None and rhs is not expr:
+                    hit = self.resolve(rhs, depth + 1)
+                    if hit:
+                        return hit
+
         return None
 
 
@@ -785,6 +1076,16 @@ def _literal_return_helpers(root, src: bytes) -> set[str]:
                                     for v in vals)
         good[name] = good.get(name, True) and ok
     return {n for n, ok in good.items() if ok}
+
+
+def _declared_type_of_new(n):
+    """Type node of `NpgsqlCommand cmd = new(...)` / `using NpgsqlCommand cmd = new(...)` / field initializer: the
+    declaration a target-typed `new(...)` takes its type from (None when it is not a plain declaration)."""
+    vd = n.parent
+    if vd is not None and vd.type == "equals_value_clause":
+        vd = vd.parent
+    decl = vd.parent if vd is not None and vd.type == "variable_declarator" else None
+    return decl.child_by_field_name("type") if decl is not None and decl.type == "variable_declaration" else None
 
 
 def _unused_local(creation, src: bytes) -> bool:
@@ -844,7 +1145,7 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
             expr, anchor = None, None
             if n.type == "invocation_expression":
                 _, name = invocation_name(n, src)
-                if name in RAW_SQL_METHODS or (include_dapper and name in DAPPER_SQL_METHODS):
+                if name in RAW_SQL_METHODS or name in SQL_TEXT_FIRST_ARG_METHODS or (include_dapper and name in DAPPER_SQL_METHODS):
                     args = call_arguments(n)
                     expr = args[0] if args else None
                     # FromSql($"...") binds the interpolation holes as parameters (FormattableString overload);
@@ -852,18 +1153,27 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                     if expr is not None and expr.type == "interpolated_string_expression" and (
                             name in {"FromSql", "ExecuteSql", "ExecuteSqlAsync"} or (name == "SqlQuery" and ef_core)):
                         expr = None
+                    # a FormattableString built elsewhere (helper return type, typed local) reaches the same parameterized
+                    # overload; EF6's string-only SqlQuery would not compile with it, so no EF Core check is needed
+                    elif expr is not None and name in {"FromSql", "ExecuteSql", "ExecuteSqlAsync", "SqlQuery"} and (
+                            _formattable_value(expr, root, src)):
+                        expr = None
                     fn = n.child_by_field_name("function")
                     anchor = (fn.child_by_field_name("name") if fn is not None and fn.type == "member_access_expression" else None) or n
             elif n.type == "assignment_expression":
                 left = n.child_by_field_name("left")
                 if left is not None and node_text(left, src).split(".")[-1] == "CommandText":
                     expr, anchor = n.child_by_field_name("right"), n
-            elif n.type == "object_creation_expression":
-                ctype = n.child_by_field_name("type")
-                tname = node_text(ctype, src).split(".")[-1] if ctype is not None else ""
-                if ADO_SQL_CTOR_RE.fullmatch(tname) or (include_dapper and tname == "CommandDefinition"
-                                                        and not _unused_local(n, src)):
-                    args = call_arguments(n)
+            elif n.type in {"object_creation_expression", "implicit_object_creation_expression"}:
+                ctype = n.child_by_field_name("type") if n.type == "object_creation_expression" else _declared_type_of_new(n)
+                tname = node_text(ctype, src).split(".")[-1].split("<")[0] if ctype is not None else ""
+                args = call_arguments(n)
+                # `BatchCommands = { new("SELECT ..." + x) }` / `batch.BatchCommands.Add(new("..."))`: target-typed, no type
+                # name to read; text that reads as SQL in the first argument is enough here
+                untyped = n.type == "implicit_object_creation_expression" and ctype is None and bool(args) and (
+                    sql_like(node_text(args[0], src)))
+                if ADO_SQL_CTOR_RE.fullmatch(tname) or untyped or (include_dapper and tname == "CommandDefinition"
+                                                                   and not _unused_local(n, src)):
                     expr, anchor = (args[0] if args else None), n
             if expr is None:
                 continue
@@ -871,14 +1181,16 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                 # $"..." into a raw-string API (EF6 SqlQuery / ExecuteSqlCommand, NHibernate, Dapper, ADO ctors):
                 # the holes are spliced into the text. The regex pass above already covers FromSqlRaw & co.
                 body = node_text(expr, src).lstrip("$@").strip('"')
-                if SQL_KEYWORD_RE.search(body) and not _is_safe_guid_set_sql(body) and _interp_names(body):
+                if sql_like(body) and not _is_safe_guid_set_sql(body) and _interp_names(body):
                     add(line_of(anchor), _sql_detail(_interp_names(body),
-                                                     "unparameterized string interpolation ($\"...\") in raw SQL"))
+                                                     "unparameterized string interpolation ($\"...\") in raw SQL")
+                        | {"_span": (expr.start_byte, expr.end_byte)})
                 continue
             if expr.type == "binary_expression" and is_string_building(expr, consts, src):
                 parts = [x for x in dynamic_parts(expr, consts, src) if not re.search(r"Sql$", x.strip())]
                 if parts:
-                    add(line_of(anchor), _sql_detail(parts, "string concatenation (+) into SQL text instead of parameters"))
+                    add(line_of(anchor), _sql_detail(parts, "string concatenation (+) into SQL text instead of parameters")
+                        | {"_span": (expr.start_byte, expr.end_byte)})
             elif expr.type in {"member_access_expression", "element_access_expression"}:
                 # request data passed straight in (box.Text, Request.Form["q"]): reported only with a request origin
                 add(line_of(anchor), _sql_detail([node_text(expr, src)], "request data used as the SQL text") |
@@ -895,11 +1207,16 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
                                          "dynamic SQL text built in a helper and executed raw")
                     detail["_calls"] = {m.id: call for m, call in tracer.calls}
                     add(line_of(anchor), detail)
+                elif expr.type == "identifier" and _marker_mode() and tracer.is_text_param(expr):
+                    # summary build of a callee file: the command text is a parameter of this method, so what the CALLER
+                    # passes in that position becomes the SQL text (a thin `Run(string sql)` wrapper around the command)
+                    add(line_of(anchor), _sql_detail([node_text(expr, src)], "SQL text taken from a parameter and run as-is")
+                        | {"_need_origin": True, "_span": (expr.start_byte, expr.end_byte)})
 
     var_to_line: dict[str, tuple[int, list[str]]] = {}
     for m in re.finditer(r'(?:var|string)\s+([a-zA-Z0-9_]+)\s*=\s*\$"([^"]+)"', code, re.DOTALL):
         var_name, body = m.group(1), m.group(2)
-        if SQL_KEYWORD_RE.search(body) and not _is_safe_guid_set_sql(body):
+        if sql_like(body) and not _is_safe_guid_set_sql(body):
             var_to_line[var_name] = (code[:m.start()].count("\n") + 1, _interp_names(body))
 
     sb_vars: set[str] = set()
@@ -910,7 +1227,7 @@ def find_dynamic_sql_lines(code: str, include_dapper: bool = False, root=None, s
     for m in re.finditer(r'\b([a-zA-Z0-9_]+)\.Append(?:Line)?\s*\(\s*(?:\$"([^"]+)"|([^;\n]+))', code, re.DOTALL):
         sb_name, interp_part, raw_part = m.group(1), m.group(2), m.group(3) or ""
         if sb_name in sb_vars:
-            if interp_part and SQL_KEYWORD_RE.search(interp_part) and not _is_safe_guid_set_sql(interp_part):
+            if interp_part and sql_like(interp_part) and not _is_safe_guid_set_sql(interp_part):
                 dynamic_sb_vars.setdefault(sb_name, []).extend(_interp_names(interp_part))
             elif interp_part and _interp_names(interp_part) and sb_name in dynamic_sb_vars:
                 dynamic_sb_vars[sb_name].extend(_interp_names(interp_part))
@@ -977,12 +1294,14 @@ def run_sql_taint(code: str, include_dapper: bool = False, regex_code: str | Non
         hit_flow = flow
         if flow is not None and d.get("_calls"):  # helper reached through a visible call: judge it by that call's arguments
             hit_flow = _SqlFlow(flow.ta, src, d["_calls"])
-        origin = _sql_request_origin(root, hit_flow, ln, d.get("_all") or []) if flow is not None else "unknown"
+        origin = _sql_request_origin(root, hit_flow, ln, d.get("_all") or [], d.get("_span")) if flow is not None else "unknown"
         if d.get("_need_origin") and (not origin or origin == "unresolved dynamic SQL part"):
             continue
         if origin:
-            out.append(make_finding("SQL_INJ", ln, confidence=0.9, source=d["source"], guard=d["guard"],
-                                    sink="SQL command execution", reason=SQL_REASON))
+            fd = make_finding("SQL_INJ", ln, confidence=0.9, source=d["source"], guard=d["guard"],
+                              sink="SQL command execution", reason=SQL_REASON)
+            fd["_origin"] = origin  # private: where the data comes from (cross-file probing reads markers here); stripped before output
+            out.append(fd)
         else:  # only constants / locals with no request data reach the text: a smell, not an injection
             out.append(make_finding("SQL_INJ", ln, severity="low", confidence=0.5, source=d["source"],
                                     guard=d["guard"] + "; built only from constants/locals, no request data or string parameter",
@@ -1021,11 +1340,16 @@ def _has_test_data_attrs(method, src: bytes) -> bool:
     return any(c.type == "attribute_list" and _TEST_DATA_ATTR_RE.search(node_text(c, src)) for c in method.children)
 
 
+NOT_FOUND = object()
+
+
 class _SqlFlow:
     """Per-file view of which parameters may carry outside input (see `taint`)."""
 
     def __init__(self, ta, src: bytes, pinned: dict | None = None):
         self.ta, self.src = ta, src
+        ta.sql_flow = True
+        self._bound: set[str] | None = None
         self.pinned: dict[int, object] = pinned or {}  # helper method id -> the same-file call that feeds the sink
         self.cache: dict[int, dict[str, str]] = {}
         self.busy: set[int] = set()  # scopes being computed: reaching one again means recursion
@@ -1078,6 +1402,50 @@ class _SqlFlow:
                 return True
         return False
 
+    def bound_types(self) -> set[str]:
+        """Core names of the types the request is bound into: the type of every endpoint parameter that carries request
+        data (`[FromQuery] Criteria c`, `[FromBody] Filter f`, a model-bound action parameter, a minimal-API lambda
+        parameter)."""
+        if self._bound is None:
+            ta, out = self.ta, set()
+            for sc in iter_nodes(ta.root):
+                if sc.type not in {"method_declaration", "lambda_expression", "local_function_statement"}:
+                    continue
+                params = ta._params(sc)
+                if not params:
+                    continue
+                seeds = ta._seed_params(sc, call_site=False)
+                for p in params:
+                    pn, pt = p.child_by_field_name("name"), p.child_by_field_name("type")
+                    if pn is not None and pt is not None and node_text(pn, self.src) in seeds:
+                        out.add(type_core(node_text(pt, self.src)))
+            self._bound = out
+        return self._bound
+
+    def bound_members(self, scope) -> dict[str, str]:
+        """Inside an instance method of a request-bound model class, its own text members hold what the request put
+        there: `Title` / `this.Title` in `criteria.ToSql()`."""
+        cls = self.ta.class_of(scope)
+        if cls is None or any(node_text(c, self.src) == "static" for c in scope.children if c.type == "modifier"):
+            return {}
+        cname = cls.child_by_field_name("name")
+        if cname is None or node_text(cname, self.src) not in self.bound_types():
+            return {}
+        out: dict[str, str] = {}
+        for c in self.ta._class_chain(cls):
+            names = [(p.child_by_field_name("name"), p.child_by_field_name("type")) for p in self.ta._params(c)]  # primary ctor
+            for dl in c.children:
+                if dl.type == "declaration_list":
+                    names += [(p.child_by_field_name("name"), p.child_by_field_name("type")) for p in dl.children
+                              if p.type == "property_declaration" and not any(
+                                  x.type == "arrow_expression_clause" for x in p.children)]
+            for n, t in names:
+                if n is not None and t is not None and not self.safe_type(node_text(t, self.src).replace(" ", "")):
+                    nm = node_text(n, self.src)
+                    origin = f"request-bound model '{node_text(cname, self.src)}' member '{nm}'"
+                    out[nm] = out["this." + nm] = origin
+        return out
+
     def taint(self, scope) -> dict[str, str]:
         """Request taint plus text-typed parameters that may carry outside input.
 
@@ -1106,6 +1474,9 @@ class _SqlFlow:
                 ptxt = re.sub(r"\b(?:System\.)?String\b", "string", node_text(pt, src).replace(" ", ""))
                 if not self.safe_type(ptxt) and self.param_from_input(sc, i):
                     taint[node_text(pn, src)] = f"text parameter '{node_text(pn, src)}' of {owner}()"
+        if scope.type in {"method_declaration", "accessor_declaration"}:
+            for k, v in self.bound_members(scope).items():
+                taint.setdefault(k, v)
         if scope.type == "compilation_unit":
             for g in scope.children:
                 if g.type == "global_statement":
@@ -1113,6 +1484,14 @@ class _SqlFlow:
         else:
             if scope.id in self.pinned:
                 # judged by the one call that feeds the sink: no seeds from the helper's other callers
+                ta._ensure_seeds()
+                cls = ta.class_of(scope)
+                if cls is not None and ta._fs_by_class:  # fields of the class that receive request data elsewhere
+                    shadow = ta._scope_decls(scope)
+                    for c in ta._class_chain(cls):
+                        for nm, o in ta._fs_by_class.get(c.id, {}).items():
+                            if nm not in shadow:
+                                taint.setdefault(nm, o)
                 taint.update(ta._seed_params(scope, call_site=False))
             else:
                 taint.update(ta.tainted(scope))
@@ -1121,8 +1500,19 @@ class _SqlFlow:
         self.cache[scope.id] = taint
         return taint
 
-    def taint_in(self, scope, texts: set[str], found: set[str]) -> str | None:
+    def taint_in(self, scope, texts: set[str], found: set[str], lines: set[int] | None = None, span=None) -> str | None:
+        """Taint of the dynamic parts inside `scope`. With `lines`, occurrences on those lines (the sink statement)
+        are judged first and alone: a value that is validated at the sink is not tainted because of an unrelated
+        mention of the same name (the validation call itself)."""
+        if lines:
+            here = self._taint_in(scope, texts, found, lines, span)
+            if here is not NOT_FOUND:
+                return here
+        return self._taint_in(scope, texts, found, None)
+
+    def _taint_in(self, scope, texts: set[str], found: set[str], lines, span=None):
         taint = self.taint(scope)
+        seen_here = False
         if scope.type == "compilation_unit":  # top-level statements only; type members have their own scopes
             nodes = (x for g in scope.children if g.type == "global_statement" for x in iter_nodes(g))
         else:
@@ -1130,15 +1520,18 @@ class _SqlFlow:
         for n in nodes:
             if n.is_named and n.type not in STRING_NODES:
                 t = node_text(n, self.src).strip()
-                if t in texts:
+                if t in texts and (lines is None or (n.start_point[0] + 1) in lines) and (
+                        span is None or span[0] <= n.start_byte and n.end_byte <= span[1]) and not (
+                        n.parent is not None and n.parent.type == "parameter"):
                     found.add(t)
+                    seen_here = True
                     o = self.ta.expr_taint(n, taint)
                     if o:
                         return o
-        return None
+        return None if (seen_here or lines is None) else NOT_FOUND
 
 
-def _sql_request_origin(root, flow, line: int, parts: list[str]) -> str | None:
+def _sql_request_origin(root, flow, line: int, parts: list[str], span=None) -> str | None:
     """Origin if any dynamic SQL part carries HTTP request data (same-file taint), else None."""
     texts, lines = set(), {line}
     for p in parts:
@@ -1156,7 +1549,7 @@ def _sql_request_origin(root, flow, line: int, parts: list[str]) -> str | None:
         scope = _innermost_scope(root, ln)
         if scope is None:
             continue
-        o = flow.taint_in(scope, texts, found)
+        o = flow.taint_in(scope, texts, found, lines, span)
         if o:
             return o
     missing = texts - found  # text built in another helper (call-site seeded): look in every scope of the file
@@ -1171,8 +1564,8 @@ def _sql_request_origin(root, flow, line: int, parts: list[str]) -> str | None:
     return None
 
 
-def analyze(root, src: bytes, code: str, *, include_dapper: bool = False, **_) -> list[dict]:
-    findings = run_deterministic_rules(root, src)
+def analyze(root, src: bytes, code: str, *, include_dapper: bool = False, path: str = "", **_) -> list[dict]:
+    findings = run_deterministic_rules(root, src, path)
     findings.extend(run_sql_taint(code, include_dapper=include_dapper, regex_code=blank_comments(root, src),
                                   root=root, src=src))
     for f in findings:

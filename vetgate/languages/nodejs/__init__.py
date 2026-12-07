@@ -18,6 +18,8 @@ FOCUSES = {
 }
 
 
+DEV_TOOLING_RE = re.compile(r"(?i)(?:^|/)(?:scripts?|tools?|tooling|seed\w*|e2e|quality|environments?|benchmarks?|demo|examples?|mocks?|fixtures?|playground)/")
+
 def accepts(path: Path) -> bool:
     name = path.name.lower()
     # Minified bundles and type declarations are not source code.
@@ -36,11 +38,19 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if "security" in focuses:
         from . import security
         from . import cost
+        from . import xfile
+        xfile.attach(path, root, source)  # cross-file taint: calls into imported project files (see vetgate/crossfile.py)
         findings += security.analyze(root, source, i18n=bool(I18N_PATH_RE.search(path.as_posix())))
+        if DEV_TOOLING_RE.search(path.as_posix()):  # random values built by dev / test tooling are not production secrets
+            for f in findings:
+                if f.get("rule") == "HARDCODED_SECRET" and f.get("sink") == "connection settings" and f.get("severity") == "high":
+                    f["severity"] = "low"  # a default password in a dev / test script
+                if f.get("rule") == "INSECURE_RANDOM" and "-> stored in" in str(f.get("source")) and f.get("severity") == "medium":
+                    f["severity"] = "low"
         findings += cost.analyze(root, source)
         from . import extra
-        from .common import TaintAnalyzer
-        findings += extra.analyze_security(root, source, TaintAnalyzer(root, source))
+        from .common import analyzer_for
+        findings += extra.analyze_security(root, source, analyzer_for(root, source))
         from . import hardening, payments
         findings += hardening.analyze(root, source, path)
         findings += payments.analyze(root, source, path)

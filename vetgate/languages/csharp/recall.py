@@ -10,7 +10,7 @@ import re
 
 from .common import (
     TaintAnalyzer, STRING_NODES, call_arguments, declared_type_names, enclosing, enclosing_member_name,
-    invocation_name, iter_nodes, line_of, make_finding, node_text, short,
+    extract_attribute_names, invocation_name, iter_nodes, line_of, make_finding, node_text, short,
 )
 from .security_web import HTML_TYPE_RE, REDIRECT_GUARDS, RULE_SEVERITY, _leading
 
@@ -25,7 +25,10 @@ LITERAL_CONTROLS = {"Literal": ("Text",)}  # Mode defaults to PassThrough, but p
 OUTBOUND_HTTP_CALLS = {"PostAsync", "PutAsync", "PatchAsync", "SendAsync", "DeleteAsync", "UploadString"}
 KEY_BYTE_SOURCES = {"GetBytes", "FromBase64String", "FromHexString", "HexToBytes", "StringToByteArray"}
 KEY_CIPHER_CALLS = {"CreateEncryptor", "CreateDecryptor"}
-SYMMETRIC_RE = re.compile(r"Aes|Rijndael|TripleDES|DES\b|RC2|SymmetricAlgorithm|CreateEncryptor|CreateDecryptor")
+SYMMETRIC_RE = re.compile(r"Aes|Rijndael|TripleDES|DES\b|RC2|SymmetricAlgorithm|CreateEncryptor|CreateDecryptor|HMAC|SymmetricSecurityKey")
+MAC_KEY_TYPES = {"HMACSHA1", "HMACSHA256", "HMACSHA384", "HMACSHA512", "HMACMD5", "SymmetricSecurityKey"}
+MAC_STATIC_HASH = {"HMACSHA1", "HMACSHA256", "HMACSHA384", "HMACSHA512", "HMACMD5"}
+TEST_MARKS = {"TestClass", "TestFixture", "TestMethod", "Test", "Fact", "Theory", "TestCase", "SetUp", "OneTimeSetUp"}
 
 HARDCODED_KEY_REASON = ("Anyone with read access to the repository or a decompiled binary obtains this key and can "
                         "decrypt or forge every message protected with it; it cannot be rotated without a code "
@@ -139,7 +142,9 @@ def xss_extra(node, src: bytes, ctx: dict, out: list):
             return  # request body of an outbound HTTP call, not a response
         origin = _taint(node, ctx, args[0])
         if origin:
-            _xss(node, args[0], "new StringContent", out, origin, severity="low", confidence=0.5,
+            explicit_html = any(HTML_TYPE_RE.search(node_text(a, src)) for a in args[1:])  # "text/html" is stated: rendered as markup
+            _xss(node, args[0], "new StringContent", out, origin, severity="medium" if explicit_html else "low",
+                 confidence=1.0 if explicit_html else 0.5,
                  guard="string content with no encoding (served as text/html when returned from a handler)",
                  reason=("StringContent returned to a browser with a text/html media type is rendered as markup. "
                          "HTML-encode request text first, or send application/json / text/plain."))
@@ -190,16 +195,50 @@ class KeyTaint(TaintAnalyzer):
     PASS = {"identifier", "parenthesized_expression", "conditional_expression", "cast_expression",
             "member_access_expression", "element_access_expression", "postfix_unary_expression"}
 
+    def _const_literal(self, expr) -> bool:
+        """A name that is a `const` / `static readonly` string field (or local const) holding a literal of 8+ chars,
+        declared once in this file."""
+        nm = expr.child_by_field_name("name") if expr.type == "member_access_expression" else expr
+        if nm is None or nm.type != "identifier":
+            return False
+        name = node_text(nm, self.src)
+        cache = self.__dict__.setdefault("_const_lits", {})
+        if name not in cache:
+            vals = []
+            for n in iter_nodes(self.root):
+                if n.type in {"field_declaration", "local_declaration_statement"}:
+                    mods = " ".join(node_text(c, self.src) for c in n.children if c.type == "modifier")
+                    if "const" not in mods.split() and not ("static" in mods.split() and "readonly" in mods.split()) \
+                            and n.type == "field_declaration":
+                        continue
+                    if n.type == "local_declaration_statement" and "const" not in node_text(n, self.src).split()[:2]:
+                        continue
+                    for d in iter_nodes(n):
+                        if d.type == "variable_declarator" and any(c.type == "identifier" and node_text(c, self.src) == name for c in d.children):
+                            kids = [c for c in d.children if c.is_named and c.type != "identifier"]
+                            lit = kids[-1] if kids else None
+                            if lit is not None and lit.type == "equals_value_clause":
+                                lit = next((c for c in lit.children if c.is_named), None)
+                            vals.append(lit is not None and lit.type in STRING_NODES and lit.type != "interpolated_string_expression"
+                                        and len(node_text(lit, self.src).strip('@"')) >= 8)
+            cache[name] = len(vals) == 1 and vals[0]
+        return cache[name]
+
     def expr_taint(self, expr, taint):
         t = expr.type
         if _numeric_key(expr, self.src):
             return "hard-coded key bytes"
+        if t in {"identifier", "member_access_expression"} and self._const_literal(expr):
+            return "hard-coded key text"
         if t == "invocation_expression":
             recv, name = invocation_name(expr, self.src)
             args = call_arguments(expr)
             if name in KEY_BYTE_SOURCES and args and args[-1].type in STRING_NODES and \
                     len(node_text(args[-1], self.src).strip('@$"')) >= 8:
                 return "hard-coded key text"
+            if name in KEY_BYTE_SOURCES and args and args[-1].type not in STRING_NODES:
+                inner = self.expr_taint(args[-1], taint)
+                return inner if inner and inner.startswith("hard-coded") else None
             if name in {"ToArray", "Clone"} and recv:
                 fn = expr.child_by_field_name("function")
                 inner = fn.child_by_field_name("expression") if fn is not None else None
@@ -211,28 +250,57 @@ class KeyTaint(TaintAnalyzer):
         return hit if hit and hit.startswith("hard-coded") else None
 
 
+def _sink_label(node, src: bytes) -> str:
+    """Name of the key sink only. The key expression is never quoted: it may contain the secret itself."""
+    if node.type == "object_creation_expression":
+        t = node.child_by_field_name("type")
+        return f"the key argument of new {node_text(t, src).split('.')[-1]}" if t is not None else "a key argument"
+    if node.type == "invocation_expression":
+        return f"the key argument of {invocation_name(node, src)[1]}()"
+    return "the .Key property"
+
+
+def _test_scope(node, src: bytes) -> bool:
+    m = enclosing(node, {"method_declaration", "constructor_declaration"})
+    c = enclosing(node, {"class_declaration"})
+    return bool((m is not None and extract_attribute_names(m, src) & TEST_MARKS) or
+                (c is not None and extract_attribute_names(c, src) & TEST_MARKS))
+
+
 def hardcoded_key(node, src: bytes, ctx: dict, out: list):
     kt: KeyTaint = ctx.get("_key_taint")
     if kt is None:
         kt = ctx["_key_taint"] = KeyTaint(ctx["taint"].root, src)
     exprs = []
+    mac = False
     if node.type == "assignment_expression":
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
         if left is not None and right is not None and node_text(left, src).split(".")[-1] == "Key" \
                 and not _numeric_key(right, src):
             exprs.append(right)
     elif node.type == "invocation_expression":
-        _, name = invocation_name(node, src)
+        recv, name = invocation_name(node, src)
         args = call_arguments(node)
         if name in KEY_CIPHER_CALLS and args:
             exprs.append(args[0])
+        elif name == "HashData" and recv.split(".")[-1] in MAC_STATIC_HASH and len(args) >= 2:
+            exprs.append(args[0])
+            mac = True
+    elif node.type == "object_creation_expression":
+        ctype = node.child_by_field_name("type")
+        args = call_arguments(node)
+        if ctype is not None and node_text(ctype, src).split(".")[-1] in MAC_KEY_TYPES and args:
+            exprs.append(args[0])
+            mac = True
     for e in exprs:
         scope = kt.scope_of(node)
         origin = kt.expr_taint(e, kt.tainted(scope)) if scope is not None else None
+        if origin and mac and _test_scope(node, src):
+            origin = None
         if origin:
             out.append(make_finding(
-                "HARDCODED_SECRET", line_of(node), severity="low", confidence=0.6,
-                source=f"{origin} reaches {short(node_text(e, src), 40)} (value redacted)",
+                "HARDCODED_SECRET", line_of(node), severity="high" if mac else "low", confidence=0.8 if mac else 0.6,
+                source=f"{origin} reaches {_sink_label(node, src)} (value redacted)",
                 guard="symmetric key embedded in source instead of configuration / secret store",
                 sink="symmetric cipher key", reason=HARDCODED_KEY_REASON))
             return
@@ -257,11 +325,15 @@ def random_extra(node, src: bytes, ctx: dict, out: list):
 def run(node, src: bytes, ctx: dict, out: list, hints: dict):
     t = node.type
     if hints["redirect"] and t == "invocation_expression":
+        ctx["taint"].sink_kind = "redirect"
         redirect_extra(node, src, ctx, out)
+        ctx["taint"].sink_kind = None
     if hints["xss"] and t in {"invocation_expression", "object_creation_expression", "assignment_expression",
                               "return_statement"}:
+        ctx["taint"].sink_kind = "xss"
         xss_extra(node, src, ctx, out)
-    if hints["key"] and t in {"assignment_expression", "invocation_expression"}:
+        ctx["taint"].sink_kind = None
+    if hints["key"] and t in {"assignment_expression", "invocation_expression", "object_creation_expression"}:
         hardcoded_key(node, src, ctx, out)
     if hints["random"] and t == "invocation_expression":
         random_extra(node, src, ctx, out)

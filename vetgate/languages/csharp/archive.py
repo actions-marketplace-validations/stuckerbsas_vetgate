@@ -119,6 +119,7 @@ def analyze(root, src: bytes, code: str) -> list[dict]:
     if not hints_for(code):
         return []
     kt = EntryTaint(root, src)
+    kt.sink_kind = "path"  # extraction targets are file paths
     out, seen = [], set()
     for node in iter_nodes(root):
         if node.type not in {"invocation_expression", "object_creation_expression"}:

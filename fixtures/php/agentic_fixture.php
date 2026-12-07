@@ -54,7 +54,7 @@ function load_rates()
 {
     try {
         return json_decode(file_get_contents('rates.json'), true);
-    } catch (Exception $e) { // EXPECT: BROAD_CATCH_SILENT_RETURN
+    } catch (Exception $e) {
         return [];
     }
 }

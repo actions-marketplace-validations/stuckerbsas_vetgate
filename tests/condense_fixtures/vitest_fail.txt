@@ -1,0 +1,138 @@
+
+[1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90mC:/proj/node[39m
+
+[90mstdout[2m | vt/a.test.ts[2m > [22m[2mmath[2m > [22m[2mlogs
+[22m[39mhello from test
+
+ [31m❯[39m vt/a.test.ts [2m([22m[2m9 tests[22m[2m | [22m[31m6 failed[39m[2m)[22m[90m 13[2mms[22m[39m
+[31m   [31m×[31m math[2m > [22madds wrong[90m 6[2mms[22m[31m[39m
+[31m     → expected 2 to be 3 // Object.is equality[39m
+[31m   [31m×[31m math[2m > [22mobjects[90m 2[2mms[22m[31m[39m
+[31m     → expected { a: 1, b: [ 1, 2, 3 ] } to deeply equal { a: 1, b: [ 1, 2, 4 ] }[39m
+[31m   [31m×[31m math[2m > [22mthrows[90m 1[2mms[22m[31m[39m
+[31m     → not a number: "x"[39m
+[31m   [31m×[31m math[2m > [22mdiv zero[90m 0[2mms[22m[31m[39m
+[31m     → division by zero[39m
+[31m   [31m×[31m math[2m > [22mparam 3[90m 0[2mms[22m[31m[39m
+[31m     → expected 3 to be less than 3[39m
+[31m   [31m×[31m math[2m > [22mlogs[90m 1[2mms[22m[31m[39m
+[31m     → expected 1 to be 2 // Object.is equality[39m
+ [31m❯[39m vt/b.test.ts [2m([22m[2m0 test[22m[2m)[22m
+
+[31m⎯⎯⎯⎯⎯⎯[1m[7m Failed Suites 1 [27m[22m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/b.test.ts[2m [ vt/b.test.ts ][22m
+[31m[1mError[22m: Failed to load url ./does-not-exist (resolved id: ./does-not-exist) in C:/proj/node/vt/b.test.ts. Does the file exist?[39m
+[90m [2m❯[22m loadAndTransform node_modules/vite/dist/node/chunks/dep-BK3b2jBa.js:[2m51969:17[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[1m[7m Failed Tests 6 [27m[22m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/a.test.ts[2m > [22mmath[2m > [22madds wrong
+[31m[1mAssertionError[22m: expected 2 to be 3 // Object.is equality[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 3[39m
+[31m+ 2[39m
+
+[36m [2m❯[22m vt/a.test.ts:[2m5:46[22m[39m
+    [90m  3| [39m[34mdescribe[39m([32m'math'[39m[33m,[39m () [33m=>[39m {
+    [90m  4| [39m  [34mit[39m([32m'adds'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34madd[39m([34m1[39m[33m,[39m [34m2[39m))[33m.[39m[34mtoBe[39m([34m3[39m)[33m;[39m })[33m;[39m
+    [90m  5| [39m  [34mit[39m([32m'adds wrong'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34madd[39m([34m1[39m[33m,[39m [34m1[39m))[33m.[39m[34mtoBe[39m([34m3[39m)[33m;[39m })[33m;[39m
+    [90m   | [39m                                             [31m^[39m
+    [90m  6| [39m  [34mit[39m([32m'objects'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m({ a[33m:[39m [34m1[39m[33m,[39m b[33m:[39m [[34m1[39m[33m,[39m [34m2[39m[33m,[39m [34m3[39m] })[33m.[39m[34mtoEqual[39m({ a[33m:[39m [34m1[39m[33m,[39m…
+    [90m  7| [39m  [34mit[39m([32m'throws'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34mparse[39m([32m'"x"'[39m))[33m.[39m[34mtoBe[39m([34m1[39m)[33m;[39m })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/7]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/a.test.ts[2m > [22mmath[2m > [22mobjects
+[31m[1mAssertionError[22m: expected { a: 1, b: [ 1, 2, 3 ] } to deeply equal { a: 1, b: [ 1, 2, 4 ] }[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  Object {[22m
+[2m    "a": 1,[22m
+[2m    "b": Array [[22m
+[2m      1,[22m
+[2m      2,[22m
+[32m-     4,[39m
+[31m+     3,[39m
+[2m    ],[22m
+[2m  }[22m
+
+[36m [2m❯[22m vt/a.test.ts:[2m6:56[22m[39m
+    [90m  4| [39m  [34mit[39m([32m'adds'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34madd[39m([34m1[39m[33m,[39m [34m2[39m))[33m.[39m[34mtoBe[39m([34m3[39m)[33m;[39m })[33m;[39m
+    [90m  5| [39m  [34mit[39m([32m'adds wrong'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34madd[39m([34m1[39m[33m,[39m [34m1[39m))[33m.[39m[34mtoBe[39m([34m3[39m)[33m;[39m })[33m;[39m
+    [90m  6| [39m  [34mit[39m([32m'objects'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m({ a[33m:[39m [34m1[39m[33m,[39m b[33m:[39m [[34m1[39m[33m,[39m [34m2[39m[33m,[39m [34m3[39m] })[33m.[39m[34mtoEqual[39m({ a[33m:[39m [34m1[39m[33m,[39m…
+    [90m   | [39m                                                       [31m^[39m
+    [90m  7| [39m  [34mit[39m([32m'throws'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34mparse[39m([32m'"x"'[39m))[33m.[39m[34mtoBe[39m([34m1[39m)[33m;[39m })[33m;[39m
+    [90m  8| [39m  [34mit[39m([32m'div zero'[39m[33m,[39m () [33m=>[39m { [34mdiv[39m([34m1[39m[33m,[39m [34m0[39m)[33m;[39m })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/7]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/a.test.ts[2m > [22mmath[2m > [22mthrows
+[31m[1mTypeError[22m: not a number: "x"[39m
+[36m [2m❯[22m inner src/math.ts:[2m3:95[22m[39m
+    [90m  1| [39m[35mexport[39m [35mfunction[39m [34madd[39m(a[33m:[39m number[33m,[39m b[33m:[39m number)[33m:[39m number { [35mreturn[39m a [33m+[39m b[33m;[39m }
+    [90m  2| [39m[35mexport[39m [35mfunction[39m [34mparse[39m(s[33m:[39m string)[33m:[39m number { [35mreturn[39m [34minner[39m(s)[33m;[39m }
+    [90m  3| [39m[35mfunction[39m [34minner[39m(s[33m:[39m string)[33m:[39m number { [35mconst[39m n [33m=[39m [33mJSON[39m[33m.[39m[34mparse[39m(s)[33m;[39m [35mif[39m ([35mtypeo[39m…
+    [90m   | [39m                                                                                              [31m^[39m
+    [90m  4| [39m[35mexport[39m [35mfunction[39m [34mdiv[39m(a[33m:[39m number[33m,[39m b[33m:[39m number)[33m:[39m number { [35mif[39m (b [33m===[39m [34m0[39m) [35mthrow[39m…
+    [90m  5| [39m
+[90m [2m❯[22m Module.parse src/math.ts:[2m2:51[22m[39m
+[90m [2m❯[22m vt/a.test.ts:[2m7:31[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/7]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/a.test.ts[2m > [22mmath[2m > [22mdiv zero
+[31m[1mError[22m: division by zero[39m
+[36m [2m❯[22m Module.div src/math.ts:[2m4:72[22m[39m
+    [90m  2| [39m[35mexport[39m [35mfunction[39m [34mparse[39m(s[33m:[39m string)[33m:[39m number { [35mreturn[39m [34minner[39m(s)[33m;[39m }
+    [90m  3| [39m[35mfunction[39m [34minner[39m(s[33m:[39m string)[33m:[39m number { [35mconst[39m n [33m=[39m [33mJSON[39m[33m.[39m[34mparse[39m(s)[33m;[39m [35mif[39m ([35mtypeo[39m…
+    [90m  4| [39m[35mexport[39m [35mfunction[39m [34mdiv[39m(a[33m:[39m number[33m,[39m b[33m:[39m number)[33m:[39m number { [35mif[39m (b [33m===[39m [34m0[39m) [35mthrow[39m…
+    [90m   | [39m                                                                       [31m^[39m
+    [90m  5| [39m
+[90m [2m❯[22m vt/a.test.ts:[2m8:26[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/7]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/a.test.ts[2m > [22mmath[2m > [22mparam 3
+[31m[1mAssertionError[22m: expected 3 to be less than 3[39m
+[36m [2m❯[22m vt/a.test.ts:[2m9:53[22m[39m
+    [90m  7| [39m  [34mit[39m([32m'throws'[39m[33m,[39m () [33m=>[39m { [34mexpect[39m([34mparse[39m([32m'"x"'[39m))[33m.[39m[34mtoBe[39m([34m1[39m)[33m;[39m })[33m;[39m
+    [90m  8| [39m  [34mit[39m([32m'div zero'[39m[33m,[39m () [33m=>[39m { [34mdiv[39m([34m1[39m[33m,[39m [34m0[39m)[33m;[39m })[33m;[39m
+    [90m  9| [39m  it[33m.[39m[34meach[39m([[34m1[39m[33m,[39m [34m2[39m[33m,[39m [34m3[39m])([32m'param %i'[39m[33m,[39m (n) [33m=>[39m { [34mexpect[39m(n)[33m.[39m[34mtoBeLessThan[39m([34m3[39m)[33m;[39m }…
+    [90m   | [39m                                                    [31m^[39m
+    [90m 10| [39m  [34mit[39m([32m'logs'[39m[33m,[39m () [33m=>[39m { console[33m.[39m[34mlog[39m([32m'hello from test'[39m)[33m;[39m [34mexpect[39m([34m1[39m)[33m.[39m[34mtoBe[39m([34m2[39m)…
+    [90m 11| [39m})[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/7]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m vt/a.test.ts[2m > [22mmath[2m > [22mlogs
+[31m[1mAssertionError[22m: expected 1 to be 2 // Object.is equality[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 2[39m
+[31m+ 1[39m
+
+[36m [2m❯[22m vt/a.test.ts:[2m10:64[22m[39m
+    [90m  8| [39m  [34mit[39m([32m'div zero'[39m[33m,[39m () [33m=>[39m { [34mdiv[39m([34m1[39m[33m,[39m [34m0[39m)[33m;[39m })[33m;[39m
+    [90m  9| [39m  it[33m.[39m[34meach[39m([[34m1[39m[33m,[39m [34m2[39m[33m,[39m [34m3[39m])([32m'param %i'[39m[33m,[39m (n) [33m=>[39m { [34mexpect[39m(n)[33m.[39m[34mtoBeLessThan[39m([34m3[39m)[33m;[39m }…
+    [90m 10| [39m  [34mit[39m([32m'logs'[39m[33m,[39m () [33m=>[39m { console[33m.[39m[34mlog[39m([32m'hello from test'[39m)[33m;[39m [34mexpect[39m([34m1[39m)[33m.[39m[34mtoBe[39m([34m2[39m)…
+    [90m   | [39m                                                               [31m^[39m
+    [90m 11| [39m})[33m;[39m
+    [90m 12| [39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/7]⎯[22m[39m
+
+[2m Test Files [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m6 failed[39m[22m[2m | [22m[1m[32m3 passed[39m[22m[90m (9)[39m
+[2m   Start at [22m 15:07:40
+[2m   Duration [22m 859ms[2m (transform 139ms, setup 0ms, collect 116ms, tests 13ms, environment 1ms, prepare 411ms)[22m
+

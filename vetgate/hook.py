@@ -99,6 +99,11 @@ def run() -> int:
     path = Path(raw)
     if not path.is_file():
         return 0
+    try:   # keep the code graph fresh (queue + detached worker; no output, no wait); only when this repo has a graph DB
+        from .graph.posthook import touch
+        touch(path)
+    except Exception:  # noqa: BLE001
+        pass
 
     from . import languages
     from .core import SEVERITY_RANK, _skip_dirs
@@ -115,6 +120,10 @@ def run() -> int:
         findings = scan(path, cfg)
     except OSError:
         return 0  # unreadable file (antivirus, lock, permissions): nothing to judge, never break the edit
+    # cross-file findings sit at a line of ANOTHER file (the callee of what this edit calls): shown apart, never mixed
+    # with this file's own lines (fingerprints, changed-line filter, streaks all refer to this file)
+    cross = [f for f in findings if f.get("xfile")]
+    findings = [f for f in findings if not f.get("xfile")]
     if path.suffix.lower() == ".sql" and "Migrations" in path.parts:
         # EF / framework migration folders: only the data-loss check here; the schema rules (RLS, keys) judge the
         # model across files and run in full scans, not on one generated migration being edited
@@ -148,6 +157,14 @@ def run() -> int:
     text, shown = hookfmt.render(path.name, display_path(path, payload.get("cwd")), blocking, new_low,
                                  blocking_severity=block_sev, announce_pass=prev_blocking > 0 or bool(low),
                                  warnings=warnings, loops=streak)
+    xblock = [f for f in cross if SEVERITY_RANK[f["severity"]] >= rank]
+    if xblock:
+        xlines = [f"  cross-file {f['rule']} at {display_path(Path(f['file']), payload.get('cwd'))}:{f['line']}"
+                  f" <- {f.get('source', '')}" for f in xblock[:5]]
+        if not text:
+            text = f"vetgate {path.name}: FAIL. Resolve blocking issues now."
+        text = text.replace("PASS. No blocking fixes required.", "FAIL. Resolve blocking issues now.")
+        text += "\n" + "\n".join(xlines)
     if text:
         # Report first: state and case log are best effort and must never suppress the gate's output.
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))

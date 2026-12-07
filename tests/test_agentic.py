@@ -36,7 +36,7 @@ def test_auth_stub_without_input_or_in_fake_class_is_not_flagged():
 
 def test_fail_open_catch_is_medium_security_and_plain_one_is_low_practices():
     code = ("function hasPermission(u) { try { return check(u); } catch (e) { return true; } }\n"
-            "function load() { try { return read(); } catch (e) { return null; } }\n")
+            "function isValid(x) { try { return read(x); } catch (e) { return true; } }\n")
     got = {(f["rule"], f["severity"], f["module"]) for f in scan("a.js", code)}
     assert ("BROAD_CATCH_SILENT_RETURN", "medium", "nodejs-security") in got
     assert ("BROAD_CATCH_SILENT_RETURN", "low", "nodejs-practices") in got
@@ -433,3 +433,56 @@ def test_pr_target_checkout_skipped_by_if_is_quiet():
 
 def test_ref_input_of_another_action_is_quiet():
     assert not _prt("      - uses: org/sanitize-tag@main\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")
+
+
+def _catch(name, code):
+    return [f for f in scan(name, code) if f["rule"] == "BROAD_CATCH_SILENT_RETURN"]
+
+
+def test_catch_returning_a_failure_value_stays_quiet_in_every_pack():
+    ts = ("export function safeHttpsUrl(url) { if (!url) return undefined; try { const p = new URL(url); return p.href; } "
+          "catch { return undefined; } }\n"
+          "export function parseResult(v) { try { return JSON.parse(v); } catch { return null; } }\n"
+          "function isValidUrl(u) { try { new URL(u); return true; } catch { return false; } }\n"
+          "function validateAll(x) { try { return run(x); } catch { return []; } }\n"
+          "function verifySignature(s) { try { return run(s); } catch { return false; } }\n")
+    cs = ('class A { public static string SafeHost(string? url) { try { return new Uri(url!).Host; } catch { return "<invalid>"; } }\n'
+          "public bool IsAllowed(string u) { try { return P(u); } catch { return default; } }\n"
+          "public bool ValidateX(string u) { try { return P(u); } catch { return false; } }\n"
+          "public string[] CheckNames() { try { return P(); } catch { return Array.Empty<string>(); } }\n"
+          'public string ValidateName(string n) { try { return P(n); } catch { return ""; } } }\n')
+    php = ("<?php\nfunction validateUrl($u) { try { return p($u); } catch (\\Throwable $e) { return null; } }\n"
+           "function isValid($u) { try { return p($u); } catch (\\Exception $e) { return false; } }\n"
+           "function checkAll($u) { try { return p($u); } catch (\\Exception $e) { return []; } }\n")
+    assert not _catch("a.ts", ts)
+    assert not _catch("a.cs", cs)
+    assert not _catch("a.php", php)
+
+
+def test_catch_returning_an_allow_value_fires_in_check_functions():
+    ts = ("function isValid(u) { try { return run(u); } catch { return true; } }\n"
+          "function validateUrl(url) { try { return run(url); } catch { return url; } }\n")
+    cs = ("class A { public Result ValidateX(string u) { try { return P(u); } catch { return Result.Success; } }\n"
+          "public IActionResult CheckX(string u) { try { return P(u); } catch { return Ok(); } } }\n")
+    php = "<?php\nfunction validateUrl($u) { try { return p($u); } catch (\\Throwable $e) { return true; } }\n"
+    assert {f["line"] for f in _catch("a.ts", ts)} == {1, 2}
+    assert len(_catch("a.cs", cs)) == 2
+    assert len(_catch("a.php", php)) == 1
+    assert all(f["severity"] == "low" for f in _catch("a.ts", ts))
+
+
+def test_catch_returning_true_outside_a_check_function_is_quiet_and_auth_still_fires():
+    assert not _catch("a.ts", "function load() { try { return read(); } catch { return true; } }\n")
+    got = _catch("a.ts", "function verifySignature(s) { try { return run(s); } catch { return true; } }\n"
+                         "function verifyToken(t) { try { return run(t); } catch { return t; } }\n"
+                         "function _isJWTExpired(t) { try { return run(t); } catch { return true; } }\n")
+    assert [f["severity"] for f in got] == ["medium"] * 3
+    assert len(_catch("a.cs", "class A { bool IsAuthorized(string u) { try { return P(u); } catch { return Allow; } } }")) == 1
+
+
+def test_returning_a_parameter_counts_only_in_a_check_function_and_types_are_not_parameters():
+    quiet = ("function getName(name: string) { try { return run(name); } catch { return name; } }\n"
+             "function verifyIt(id: string | null | undefined) { try { return run(id); } catch { return null; } }\n"
+             "async function pick(item, allowedVerbs: string[] = []) { try { return run(item); } catch { return allowedVerbs; } }\n")
+    assert not _catch("a.ts", quiet)
+    assert len(_catch("a.ts", "function checkUrl(url: string) { try { return run(url); } catch { return url; } }\n")) == 1

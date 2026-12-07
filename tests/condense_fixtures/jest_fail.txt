@@ -1,0 +1,127 @@
+FAIL jest/b.test.ts
+  ● Test suite failed to run
+
+    [96mjest/b.test.ts[0m:[93m2[0m:[93m7[0m - [91merror[0m[90m TS2322: [0mType 'number' is not assignable to type 'string'.
+
+    [7m2[0m const s: string = add(1, 2);
+    [7m [0m [91m      ~[0m
+
+PASS jest/c.test.ts
+FAIL jest/a.test.ts
+  ● Console
+
+    console.log
+      hello from test
+
+      at Object.<anonymous> (jest/a.test.ts:10:30)
+
+  ● math › adds wrong
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+    [0m [90m 2 |[39m describe([32m'math'[39m[33m,[39m () [33m=>[39m {
+     [90m 3 |[39m   it([32m'adds'[39m[33m,[39m () [33m=>[39m { expect(add([35m1[39m[33m,[39m [35m2[39m))[33m.[39mtoBe([35m3[39m)[33m;[39m })[33m;[39m
+    [31m[1m>[22m[39m[90m 4 |[39m   it([32m'adds wrong'[39m[33m,[39m () [33m=>[39m { expect(add([35m1[39m[33m,[39m [35m1[39m))[33m.[39mtoBe([35m3[39m)[33m;[39m })[33m;[39m
+     [90m   |[39m                                              [31m[1m^[22m[39m
+     [90m 5 |[39m   it([32m'objects'[39m[33m,[39m () [33m=>[39m { expect({ a[33m:[39m [35m1[39m[33m,[39m b[33m:[39m [[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m3[39m] })[33m.[39mtoEqual({ a[33m:[39m [35m1[39m[33m,[39m b[33m:[39m [[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m4[39m] })[33m;[39m })[33m;[39m
+     [90m 6 |[39m   it([32m'throws'[39m[33m,[39m () [33m=>[39m { expect(parse([32m'"x"'[39m))[33m.[39mtoBe([35m1[39m)[33m;[39m })[33m;[39m
+     [90m 7 |[39m   it([32m'div zero'[39m[33m,[39m () [33m=>[39m { div([35m1[39m[33m,[39m [35m0[39m)[33m;[39m })[33m;[39m[0m
+
+      at Object.<anonymous> (jest/a.test.ts:4:46)
+
+  ● math › objects
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 1
+    + Received  + 1
+
+      Object {
+        "a": 1,
+        "b": Array [
+          1,
+          2,
+    -     4,
+    +     3,
+        ],
+      }
+
+    [0m [90m 3 |[39m   it([32m'adds'[39m[33m,[39m () [33m=>[39m { expect(add([35m1[39m[33m,[39m [35m2[39m))[33m.[39mtoBe([35m3[39m)[33m;[39m })[33m;[39m
+     [90m 4 |[39m   it([32m'adds wrong'[39m[33m,[39m () [33m=>[39m { expect(add([35m1[39m[33m,[39m [35m1[39m))[33m.[39mtoBe([35m3[39m)[33m;[39m })[33m;[39m
+    [31m[1m>[22m[39m[90m 5 |[39m   it([32m'objects'[39m[33m,[39m () [33m=>[39m { expect({ a[33m:[39m [35m1[39m[33m,[39m b[33m:[39m [[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m3[39m] })[33m.[39mtoEqual({ a[33m:[39m [35m1[39m[33m,[39m b[33m:[39m [[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m4[39m] })[33m;[39m })[33m;[39m
+     [90m   |[39m                                                        [31m[1m^[22m[39m
+     [90m 6 |[39m   it([32m'throws'[39m[33m,[39m () [33m=>[39m { expect(parse([32m'"x"'[39m))[33m.[39mtoBe([35m1[39m)[33m;[39m })[33m;[39m
+     [90m 7 |[39m   it([32m'div zero'[39m[33m,[39m () [33m=>[39m { div([35m1[39m[33m,[39m [35m0[39m)[33m;[39m })[33m;[39m
+     [90m 8 |[39m   it[33m.[39meach([[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m3[39m])([32m'param %i'[39m[33m,[39m (n) [33m=>[39m { expect(n)[33m.[39mtoBeLessThan([35m3[39m)[33m;[39m })[33m;[39m[0m
+
+      at Object.<anonymous> (jest/a.test.ts:5:56)
+
+  ● math › throws
+
+    TypeError: not a number: "x"
+
+    [0m [90m 1 |[39m [36mexport[39m [36mfunction[39m add(a[33m:[39m number[33m,[39m b[33m:[39m number)[33m:[39m number { [36mreturn[39m a [33m+[39m b[33m;[39m }
+     [90m 2 |[39m [36mexport[39m [36mfunction[39m parse(s[33m:[39m string)[33m:[39m number { [36mreturn[39m inner(s)[33m;[39m }
+    [31m[1m>[22m[39m[90m 3 |[39m [36mfunction[39m inner(s[33m:[39m string)[33m:[39m number { [36mconst[39m n [33m=[39m [33mJSON[39m[33m.[39mparse(s)[33m;[39m [36mif[39m ([36mtypeof[39m n [33m!==[39m [32m'number'[39m) [36mthrow[39m [36mnew[39m [33mTypeError[39m([32m'not a number: '[39m [33m+[39m s)[33m;[39m [36mreturn[39m n[33m;[39m }
+     [90m   |[39m                                                                                               [31m[1m^[22m[39m
+     [90m 4 |[39m [36mexport[39m [36mfunction[39m div(a[33m:[39m number[33m,[39m b[33m:[39m number)[33m:[39m number { [36mif[39m (b [33m===[39m [35m0[39m) [36mthrow[39m [36mnew[39m [33mError[39m([32m'division by zero'[39m)[33m;[39m [36mreturn[39m a [33m/[39m b[33m;[39m }
+     [90m 5 |[39m[0m
+
+      at inner (src/math.ts:3:95)
+      at parse (src/math.ts:2:51)
+      at Object.<anonymous> (jest/a.test.ts:6:36)
+
+  ● math › div zero
+
+    division by zero
+
+    [0m [90m 2 |[39m [36mexport[39m [36mfunction[39m parse(s[33m:[39m string)[33m:[39m number { [36mreturn[39m inner(s)[33m;[39m }
+     [90m 3 |[39m [36mfunction[39m inner(s[33m:[39m string)[33m:[39m number { [36mconst[39m n [33m=[39m [33mJSON[39m[33m.[39mparse(s)[33m;[39m [36mif[39m ([36mtypeof[39m n [33m!==[39m [32m'number'[39m) [36mthrow[39m [36mnew[39m [33mTypeError[39m([32m'not a number: '[39m [33m+[39m s)[33m;[39m [36mreturn[39m n[33m;[39m }
+    [31m[1m>[22m[39m[90m 4 |[39m [36mexport[39m [36mfunction[39m div(a[33m:[39m number[33m,[39m b[33m:[39m number)[33m:[39m number { [36mif[39m (b [33m===[39m [35m0[39m) [36mthrow[39m [36mnew[39m [33mError[39m([32m'division by zero'[39m)[33m;[39m [36mreturn[39m a [33m/[39m b[33m;[39m }
+     [90m   |[39m                                                                        [31m[1m^[22m[39m
+     [90m 5 |[39m[0m
+
+      at div (src/math.ts:4:72)
+      at Object.<anonymous> (jest/a.test.ts:7:29)
+
+  ● math › param 3
+
+    expect(received).toBeLessThan(expected)
+
+    Expected: < 3
+    Received:   3
+
+    [0m [90m  6 |[39m   it([32m'throws'[39m[33m,[39m () [33m=>[39m { expect(parse([32m'"x"'[39m))[33m.[39mtoBe([35m1[39m)[33m;[39m })[33m;[39m
+     [90m  7 |[39m   it([32m'div zero'[39m[33m,[39m () [33m=>[39m { div([35m1[39m[33m,[39m [35m0[39m)[33m;[39m })[33m;[39m
+    [31m[1m>[22m[39m[90m  8 |[39m   it[33m.[39meach([[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m3[39m])([32m'param %i'[39m[33m,[39m (n) [33m=>[39m { expect(n)[33m.[39mtoBeLessThan([35m3[39m)[33m;[39m })[33m;[39m
+     [90m    |[39m                                                     [31m[1m^[22m[39m
+     [90m  9 |[39m   it[33m.[39mskip([32m'skipped'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+     [90m 10 |[39m   it([32m'logs'[39m[33m,[39m () [33m=>[39m { console[33m.[39mlog([32m'hello from test'[39m)[33m;[39m expect([35m1[39m)[33m.[39mtoBe([35m2[39m)[33m;[39m })[33m;[39m
+     [90m 11 |[39m })[33m;[39m[0m
+
+      at jest/a.test.ts:8:53
+
+  ● math › logs
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+    [0m [90m  8 |[39m   it[33m.[39meach([[35m1[39m[33m,[39m [35m2[39m[33m,[39m [35m3[39m])([32m'param %i'[39m[33m,[39m (n) [33m=>[39m { expect(n)[33m.[39mtoBeLessThan([35m3[39m)[33m;[39m })[33m;[39m
+     [90m  9 |[39m   it[33m.[39mskip([32m'skipped'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+    [31m[1m>[22m[39m[90m 10 |[39m   it([32m'logs'[39m[33m,[39m () [33m=>[39m { console[33m.[39mlog([32m'hello from test'[39m)[33m;[39m expect([35m1[39m)[33m.[39mtoBe([35m2[39m)[33m;[39m })[33m;[39m
+     [90m    |[39m                                                                [31m[1m^[22m[39m
+     [90m 11 |[39m })[33m;[39m
+     [90m 12 |[39m[0m
+
+      at Object.<anonymous> (jest/a.test.ts:10:64)
+
+Test Suites: 2 failed, 1 passed, 3 total
+Tests:       6 failed, 1 skipped, 4 passed, 11 total
+Snapshots:   0 total
+Time:        4.24 s
+Ran all test suites.

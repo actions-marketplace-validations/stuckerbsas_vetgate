@@ -25,6 +25,24 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     """Return (findings, syntax_errors)."""
     from ...projectfacts import set_scope
     set_scope(options)
+    xf = None
+    if "security" in focuses:
+        from . import xfile  # cross-file taint: calls into other project files, resolved by type (see vetgate/crossfile.py)
+        xf = xfile.attach(path, None, source, options)
+    from .common import XF_STATE
+    XF_STATE["active"] = xf
+    try:
+        findings, err = _analyze(path, source, focuses, options)
+        if xf is not None:
+            xfile.review(findings, None, source, path, xf)
+    finally:
+        XF_STATE["active"] = None
+    for f in findings:
+        f.pop("_origin", None)
+    return findings, err
+
+
+def _analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tuple[list[dict], bool]:
     code = source.decode("utf-8", errors="ignore")
     root = cs_parser.parse(source).root_node
     findings: list[dict] = []
@@ -35,6 +53,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
             root, source, code,
             include_dapper=bool(options.get("include_dapper", False)) or b"using Dapper" in source,
             thresholds=options.get("thresholds"),
+            **({"path": str(path)} if focus == "security" else {}),
         ))
     if {"quality", "performance"} & set(focuses):  # one walk: structure rules (quality) + loop rules (performance)
         findings.extend(_focus_module("performance").analyze(root, source, code, thresholds=options.get("thresholds"),
@@ -58,6 +77,10 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         from ...core import overlong_file
         findings.extend(cost.analyze_recursion(root, source))
         findings.extend(overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines")))
+    from .common import UNVERIFIED
+    for f in findings:  # a flow that passes only through a helper judged by its name (body not visible) is weaker, not gone
+        if f.get("severity") in {"medium", "high", "critical"} and UNVERIFIED in "%s %s" % (f.get("source"), f.get("reason")):
+            f["severity"] = "low"
     from ...web import yield_to
     findings = yield_to(findings)
     from ... import agentic

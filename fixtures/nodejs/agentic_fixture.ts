@@ -75,7 +75,7 @@ export async function isAuthorized(req): Promise<boolean> {
 export function readSettings() {
   try {
     return JSON.parse(fs.readFileSync("settings.json", "utf8"));
-  } catch (err) { // EXPECT: BROAD_CATCH_SILENT_RETURN
+  } catch (err) {
     return null;
   }
 }

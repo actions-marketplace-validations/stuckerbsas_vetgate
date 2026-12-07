@@ -8,7 +8,7 @@ const ROOT = "/srv/files";
 app.get("/a", (req, res) => {
   const p = req.query.p;
   if (p.startsWith(ROOT)) {
-    res.write(fs.readFileSync(p)); // SAFE: inside the guarded branch
+    res.write(fs.readFileSync(p)); // EXPECT: PATH_TRAVERSAL (prefix test on an unresolved string, no separator)
   }
   res.write(fs.readFileSync(p)); // EXPECT: PATH_TRAVERSAL
 });
@@ -18,7 +18,7 @@ app.get("/b", (req, res) => {
   if (!p.startsWith(ROOT)) {
     return res.sendStatus(400);
   }
-  res.write(fs.readFileSync(p)); // SAFE: early exit when the check fails
+  res.write(fs.readFileSync(p)); // EXPECT: PATH_TRAVERSAL (prefix test on an unresolved string, no separator)
 });
 
 app.get("/c", (req, res) => {

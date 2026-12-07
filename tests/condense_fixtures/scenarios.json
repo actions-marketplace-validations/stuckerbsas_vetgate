@@ -1,0 +1,275 @@
+{
+ "pytest_q_fail": {
+  "cmd": "pytest -q",
+  "rc": 1,
+  "tool": "pytest",
+  "facts": [
+   "6 failed",
+   "1 error",
+   "tests/test_a.py",
+   "L9 test_assert_fail",
+   "Differing items",
+   "{'b': [1, 2, 3]} != {'b': [1, 2, 4]}",
+   "L12 test_message",
+   "AssertionError: arithmetic is broken",
+   "assert 2 == 3",
+   "L16 test_exception_stack",
+   "ValueError: invalid literal for int() with base 10: 'zz'",
+   "pkg/calc.py:5",
+   "pkg/calc.py:8",
+   "calc.parse(\"zz\")",
+   "test_param[3]",
+   "assert 3 < 3",
+   "TestKlass.test_inner",
+   "ZeroDivisionError: division by zero",
+   "pkg/calc.py:11",
+   "test_uses_boom (setup)",
+   "RuntimeError: fixture exploded",
+   "some captured stdout"
+  ]
+ },
+ "pytest_v_fail": {
+  "cmd": "pytest -v",
+  "rc": 1,
+  "tool": "pytest",
+  "facts": [
+   "6 failed",
+   "L9 test_assert_fail",
+   "L12 test_message",
+   "L16 test_exception_stack",
+   "pkg/calc.py:8",
+   "test_param[3]",
+   "TestKlass.test_inner",
+   "test_uses_boom (setup)",
+   "some captured stdout"
+  ]
+ },
+ "pytest_short_fail": {
+  "cmd": "pytest --tb=short",
+  "rc": 1,
+  "tool": "pytest",
+  "facts": [
+   "6 failed",
+   "L9 test_assert_fail",
+   "AssertionError: arithmetic is broken",
+   "ValueError: invalid literal for int() with base 10: 'zz'",
+   "pkg/calc.py:5 in parse",
+   "pkg/calc.py:8 in _conv",
+   "ZeroDivisionError",
+   "pkg/calc.py:11 in div"
+  ]
+ },
+ "pytest_collect_error": {
+  "cmd": "pytest",
+  "rc": 2,
+  "tool": "pytest",
+  "facts": [
+   "tests/test_b.py",
+   "(collection)",
+   "ModuleNotFoundError: No module named 'nonexistent_module_xyz'",
+   "L1"
+  ]
+ },
+ "dotnet_test_fail": {
+  "cmd": "dotnet test",
+  "rc": 1,
+  "tool": "dotnet-test",
+  "facts": [
+   "6 failed",
+   "3 passed",
+   "1 skipped",
+   "CalcTests.cs",
+   "L10 Tests.CalcTests.Div_Zero",
+   "System.DivideByZeroException : Attempted to divide by zero.",
+   "Calc.cs:7 Lib.Calc.Div",
+   "Tests.CalcTests.Param(n: 3)",
+   "n too big",
+   "L9 Tests.CalcTests.Parse_Throws",
+   "System.FormatException : The input string 'zz' was not in a correct format.",
+   "Calc.cs:6 Lib.Calc.Inner",
+   "Calc.cs:5 Lib.Calc.Parse",
+   "L7 Tests.CalcTests.Add_Wrong",
+   "Expected: 5",
+   "Actual:   4",
+   "L13 Tests.CalcTests.Strings",
+   "Expected: \"hello world\"",
+   "Actual:   \"hello there\"",
+   "L8 Tests.CalcTests.Fluent_Wrong",
+   "Expected Calc.Add(1, 1) to be 3 because math, but found 2."
+  ]
+ },
+ "dotnet_build_errors": {
+  "cmd": "dotnet build",
+  "rc": 1,
+  "tool": "dotnet-build",
+  "facts": [
+   "4 errors",
+   "Bad.cs",
+   "L4:29 CS0103 The name 'undefinedVar' does not exist in the current context",
+   "L5:33 CS0029 Cannot implicitly convert type 'string' to 'int'",
+   "L5:48 CS0029 Cannot implicitly convert type 'int' to 'string'",
+   "L6:28 CS0117 'Calc' does not contain a definition for 'Nope'",
+   "CS8602",
+   "CS8600"
+  ]
+ },
+ "dotnet_test_compile_error": {
+  "cmd": "dotnet test",
+  "rc": 1,
+  "tool": "dotnet-build",
+  "facts": [
+   "CalcTests.cs",
+   "L6:64 CS1503 Argument 2: cannot convert from 'string' to 'int'"
+  ]
+ },
+ "dotnet_build_ok_warnings": {
+  "cmd": "dotnet build",
+  "rc": 0,
+  "tool": "dotnet-build",
+  "facts": [
+   "exit=0 ok",
+   "build ok",
+   "warnings: 11",
+   "CS8600",
+   "CS8603",
+   "CS8602"
+  ]
+ },
+ "tsc_errors": {
+  "cmd": "npx tsc -p tsconfig.json",
+  "rc": 2,
+  "tool": "tsc",
+  "facts": [
+   "8 errors",
+   "jest/b.test.ts:2",
+   "TS2322",
+   "tscerr/bad.ts:4,6,8",
+   "L2:25 TS2307 Cannot find module './missing-module'",
+   "L3:26 TS2345",
+   "L5:13 TS2552 Cannot find name 'undefinedName'",
+   "L10:9 TS2341 Property 'z' is private"
+  ]
+ },
+ "eslint_errors": {
+  "cmd": "npx eslint src",
+  "rc": 1,
+  "tool": "eslint",
+  "facts": [
+   "6 errors, 3 warnings",
+   "lintme.ts",
+   "L1:10 @typescript-eslint/no-unused-vars 'add' is defined but never used",
+   "L2:7",
+   "L3:5 prefer-const",
+   "L3:8",
+   "L5:22",
+   "L5:29 no-var",
+   "lintme.ts:4 eqeqeq",
+   "lintme.ts:4 no-console",
+   "lintme.ts:5 eqeqeq"
+  ]
+ },
+ "jest_fail": {
+  "cmd": "npx jest",
+  "rc": 1,
+  "tool": "jest",
+  "facts": [
+   "6 failed",
+   "jest/b.test.ts",
+   "TS2322",
+   "Type 'number' is not assignable to type 'string'.",
+   "L4:46 math > adds wrong",
+   "Expected: 3",
+   "Received: 2",
+   "L5:56 math > objects",
+   "-     4,",
+   "+     3,",
+   "L6:36 math > throws",
+   "TypeError: not a number: \"x\"",
+   "src/math.ts:3:95",
+   "src/math.ts:2:51",
+   "L7:29 math > div zero",
+   "division by zero",
+   "src/math.ts:4:72",
+   "math > param 3",
+   "Expected: < 3",
+   "L10:64 math > logs",
+   "hello from test"
+  ]
+ },
+ "vitest_fail": {
+  "cmd": "npx vitest run",
+  "rc": 1,
+  "tool": "vitest",
+  "facts": [
+   "6 failed",
+   "vt/b.test.ts",
+   "Failed to load url ./does-not-exist",
+   "L5:46 math > adds wrong",
+   "AssertionError: expected 2 to be 3",
+   "L6:56 math > objects",
+   "TypeError: not a number: \"x\"",
+   "src/math.ts:3:95",
+   "src/math.ts:2:51",
+   "Error: division by zero",
+   "src/math.ts:4:72",
+   "math > param 3",
+   "expected 3 to be less than 3",
+   "math > logs",
+   "hello from test"
+  ]
+ },
+ "mocha_fail": {
+  "cmd": "npx mocha mocha",
+  "rc": 4,
+  "tool": "mocha",
+  "facts": [
+   "4 failed",
+   "1 passed",
+   "L4:35 math > adds wrong",
+   "2 !== 3",
+   "math > deep",
+   "-     4",
+   "L6:29 math > throws",
+   "SyntaxError: Expected property name or '}' in JSON",
+   "math > msg",
+   "custom message",
+   "L7:28"
+  ]
+ },
+ "dotnet_test_many": {
+  "cmd": "dotnet test",
+  "rc": 1,
+  "tool": "dotnet-test",
+  "facts": [
+   "57 failed",
+   "x50",
+   "DirectoryNotFoundException",
+   "ManyTests.cs:6",
+   "Tests.ManyTests.Loads",
+   "Config.cs:4 Lib.Config.Load",
+   "x2 in 2 files",
+   "Strings differ",
+   "Tests.ManyTests.Other_Wrong",
+   "Div_Zero",
+   "Parse_Throws",
+   "Calc.cs:5 Lib.Calc.Parse",
+   "Add_Wrong",
+   "Fluent_Wrong",
+   "Param(n: 3)"
+  ]
+ },
+ "npm_build_tsc_errors": {
+  "cmd": "npm run build",
+  "rc": 2,
+  "tool": "tsc",
+  "facts": [
+   "8 errors",
+   "jest/b.test.ts:2",
+   "TS2322",
+   "tscerr/bad.ts:4,6,8",
+   "L2:25 TS2307 Cannot find module './missing-module'",
+   "L5:13 TS2552 Cannot find name 'undefinedName'",
+   "L10:9 TS2341"
+  ]
+ }
+}

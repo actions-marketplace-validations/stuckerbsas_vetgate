@@ -78,7 +78,7 @@ async function readSession(req) {
   console.log(token); // SAFE: decoded claims
   const raw = req.headers.authorization;
   const token2 = raw;
-  console.log(token2); // SAFE: name not sensitive (rule matches the logged name)
+  console.log(token2); // EXPECT: LOG_SENSITIVE_DATA (the value is the Authorization header, whatever the variable is called)
 }
 function issue(user, token) {
   console.log("issued", token); // EXPECT: LOG_SENSITIVE_DATA

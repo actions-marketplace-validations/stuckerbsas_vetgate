@@ -1,0 +1,5 @@
+  Determining projects to restore...
+  Restored C:\proj\dn_ce2\Lib\Lib.csproj (in 64 ms).
+  Restored C:\proj\dn_ce2\Tests\Tests.csproj (in 219 ms).
+  Lib -> C:\proj\dn_ce2\Lib\bin\Debug\net10.0\Lib.dll
+C:\proj\dn_ce2\Tests\CalcTests.cs(6,64): error CS1503: Argument 2: cannot convert from 'string' to 'int' [C:\proj\dn_ce2\Tests\Tests.csproj]

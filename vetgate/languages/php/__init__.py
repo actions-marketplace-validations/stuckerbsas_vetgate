@@ -35,9 +35,17 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         return [], False  # minified / generated
     from .common import parser
     root = parser.parse(source).root_node
+    foreign: list[dict] = []
     if "security" in focuses:
-        from . import cost, security
-        findings += security.analyze(root, source, path)
+        from . import cost, security, xfile
+        facts: dict = {}
+        own = security.analyze(root, source, path, facts=facts)
+        findings += own
+        # cross-file taint (xfile.py): the same analysis over this file plus the project files it depends on; findings at a
+        # line of another file carry `file` + `xfile` and are routed to that file's result by the CLI
+        xf = xfile.analyze(path, source, own, options, facts)
+        foreign = [f for f in xf if f.get("file")]
+        findings += [f for f in xf if not f.get("file")]
         findings += cost.analyze(root, source)
         from . import hardening, payments
         findings += hardening.analyze(root, source, path)
@@ -58,6 +66,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
         findings += performance.analyze(root, source, options.get("thresholds"), focuses)
     from ...web import yield_to
     findings = yield_to(findings)
+    findings += foreign
     from ... import agentic
     findings += agentic.analyze(root, source, NAME, path, focuses, agentic.is_test_path(path, is_test_file), options)
     for f in findings:

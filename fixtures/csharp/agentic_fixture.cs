@@ -88,7 +88,7 @@ namespace Fixtures.Agentic
             {
                 return _repo.Names();
             }
-            catch // EXPECT: BROAD_CATCH_SILENT_RETURN
+            catch
             {
                 return new List<string>();
             }

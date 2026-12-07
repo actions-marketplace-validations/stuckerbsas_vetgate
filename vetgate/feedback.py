@@ -495,6 +495,7 @@ def resolve() -> dict:
                 else:
                     source = p.read_bytes()
                     raw, _ = lang.analyze(p, source, list(lang.FOCUSES), {})
+                    raw = [x for x in raw if not x.get("xfile")]
                     current = {(f["rule"], _line_hash(p, f["line"])) for f in finalize(p, raw, "low", source)}
                     hashes: dict[str, list[int]] = {}
                     for i, t in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
@@ -651,6 +652,7 @@ def build_report(target: str, kind: str = "false-positive", rule: str | None = N
     if lang is not None:
         source = path.read_bytes()
         raw, _ = lang.analyze(path, source, list(lang.FOCUSES), {})
+        raw = [x for x in raw if not x.get("xfile")]
         for f in finalize(path, raw, "low"):
             if f["line"] == line and (rule is None or f["rule"] == rule):
                 finding = f

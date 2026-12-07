@@ -12,3 +12,7 @@ vetgate.local.json
 
 # npm wrapper tarballs (npm pack)
 *.tgz
+.venv-graph/
+.vetgate/
+.dbs/
+*.private.md

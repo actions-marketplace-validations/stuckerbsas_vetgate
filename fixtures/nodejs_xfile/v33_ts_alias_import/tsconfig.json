@@ -1,0 +1,4 @@
+{
+  // alias for the source folder
+  "compilerOptions": { "baseUrl": ".", "paths": { "~/*": ["src/*"], } }
+}

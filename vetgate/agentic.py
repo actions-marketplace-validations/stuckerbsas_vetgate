@@ -9,8 +9,8 @@ AUTH_BYPASS_PATTERN        high    auth / token / signature check whose whole bo
                                    (if (process.env.NODE_ENV !== 'production') return next();, if (SKIP_AUTH) ...)
 BROAD_CATCH_SILENT_RETURN  medium  catch-all in an auth / token / permission function that returns true / next():
                                    the check fails open
-                           low     catch-all whose only statement returns a constant (null, false, [], default):
-                                   the error is swallowed and the caller cannot tell failure from "no data"
+                           low     catch-all in a check / validate / guard function that returns true / an allow value
+                                   or the unchecked input. null, false, [], "", default and sentinels are quiet.
 NOT_IMPLEMENTED_STUB       low     NotImplementedException / throw new Error("not implemented") / an empty function
                                    whose only content is a TODO comment
 GATE_BYPASS                low     the code silences a check: bare @ts-ignore / @ts-nocheck (a reason after it or
@@ -303,13 +303,44 @@ def _auth_bypass(root, src, masked, lang, path, module):
 
 # ------------------------------------------------------------------ BROAD_CATCH_SILENT_RETURN
 
-_CONST = (r"(?:true|false|null|undefined|nil|NULL|0|-1|\[\s*\]|\{\s*\}|\"\s*\"|'\s*'|default(?:\s*\([^()]*\))?|"
-          r"string\.Empty|String\.Empty|Array\.Empty<[^>]*>\(\s*\)|Enumerable\.Empty<[^>]*>\(\s*\)|"
-          r"new\s+[\w.]+(?:<[^>]*>)?\s*\(\s*\)|new\s+[\w.]+\[\s*0\s*\]|array\(\s*\)|Ok\s*\(\s*\)|"
-          r"next\s*\(\s*\)|await\s+next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|Task\.FromResult\([^()]*\))")
-CATCH_RETURN_RE = re.compile(rf"^\{{\s*return\s+({_CONST})\s*;?\s*\}}$")
-FAIL_OPEN_RE = re.compile(r"^(?:true|Ok\s*\(\s*\)|(?:await\s+)?next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|"
-                          r"Task\.FromResult\(\s*true\s*\))$")
+# What a catch-all hands back. Only a value that grants / allows (or the unchecked input itself) is a fail-open
+# candidate: null / undefined / None, false, empty collections, "" / sentinel strings and `default` all fail closed.
+CATCH_RETURN_RE = re.compile(r"^\{\s*return\s+(.+?)\s*;?\s*\}$")
+_ALLOW = (r"(?:[A-Za-z_][\w]*\s*\.\s*)*(?:Allow(?:ed)?|Success(?:ful)?|Valid|Authori[sz]ed|Granted|Permit(?:ted)?|"
+          r"Pass(?:ed)?|Ok|OK)(?:\s*\(\s*\))?")
+FAIL_OPEN_RE = re.compile(rf"^(?:true|TRUE|{_ALLOW}|(?:await\s+)?next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|"
+                          rf"Task\.FromResult\(\s*(?:true|{_ALLOW})\s*\))$")
+IDENT_RE = re.compile(r"^\$?[A-Za-z_]\w*$")
+CHECK_VERBS = {"verify", "validate", "check", "guard", "authorize", "authorise", "authenticate", "allow", "permit",
+               "require", "assert"}
+CHECK_STATES = {"valid", "allowed", "permitted", "verified", "authorized", "authorised", "authenticated", "trusted"}
+
+
+def _is_check_fn(name: str) -> bool:
+    """verifyX / validateX / checkX / guardX / requireX, `isValidUrl` / `isAllowed` / `canActivate`-style predicates, and
+    FooValidator / FooVerifier. A plain `isEmpty` / `hasChanged` / `normalizeX` / `selectXPermissions` is not one."""
+    t = tokens(name)
+    if not t:
+        return False
+    return (t[0] in CHECK_VERBS or t[-1] in {"validator", "verifier", "guard"}
+            or (t[0] in {"is", "has", "can"} and bool(set(t[1:]) & CHECK_STATES)))
+
+
+def _param_names(fn, lang) -> set[str]:
+    """Names of the declared parameters (not their types): TS `name?: T = d`, C# `T name = d`, PHP `T $name = d`."""
+    out = set()
+    for p in (_params(fn) if fn is not None else []):
+        txt = p.text.decode("utf-8", errors="ignore").split("=")[0]
+        if lang == "nodejs":
+            txt = txt.split(":")[0]
+        words = re.findall(r"\$?[A-Za-z_]\w*", txt)
+        if lang == "php":
+            words = [w for w in words if w.startswith("$")]
+        if words:
+            out.add((words[-1] if lang != "nodejs" else words[-1]).lstrip("$"))
+    return out - {"null", "undefined", "true", "false", "this"}
+
+
 BROAD_CS = {"", "Exception", "System.Exception", "SystemException"}
 BROAD_PHP_RE = re.compile(r"(?i)^\\?(?:Exception|Throwable)$")
 
@@ -343,9 +374,15 @@ def _broad_catch(root, src, masked, lang, focuses, modules):
         value = m.group(1)
         fn = enclosing_fn(c, lang)
         fname = fn_name(fn, src) if fn is not None else ""
+        # the unchecked input handed back as if it passed the check (`catch { return url; }` in `validateUrl(url)`)
+        echoes_input = (bool(IDENT_RE.match(value)) and (is_auth_name(fname) or _is_check_fn(fname))
+                        and value.lstrip("$") in _param_names(fn, lang))
+        grants = bool(FAIL_OPEN_RE.match(value)) or echoes_input
+        if not grants:
+            continue  # null / false / [] / "" / default / a sentinel: the caller sees a failure, the check stays closed
         # an explaining comment inside the block (not a trailing one on the `catch {` line) marks it as intended
         commented = any(_line(x) > _line(body) for x in _walk(body, COMMENT_TYPES))
-        if FAIL_OPEN_RE.match(value) and (is_auth_name(fname) or mentions_auth(fname)):
+        if is_auth_name(fname) or mentions_auth(fname):
             if "security" not in focuses:
                 continue
             out.append(make_finding(
@@ -354,13 +391,13 @@ def _broad_catch(root, src, masked, lang, focuses, modules):
                 sink=f"access decision in {fname}",
                 reason="An exception in an access check must deny. Return false / 401 / 403 from the catch, "
                        "and log the error.") | {"module": modules["security"]})
-        elif "practices" in focuses and not commented:
+        elif "practices" in focuses and not commented and _is_check_fn(fname):
             out.append(make_finding(
                 "BROAD_CATCH_SILENT_RETURN", _line(c), severity="low", source=f"catch-all returns {value}",
-                guard="the error is swallowed: no log, no rethrow",
-                sink=f"callers of {fname or 'this code'} cannot tell a failure from an empty result",
-                reason="Catch the specific exception you expect, or log it and rethrow; return a fallback value "
-                       "only for an expected, documented failure.") | {"module": modules["practices"]})
+                guard=f"any error inside {fname} passes the check: no log, no rethrow",
+                sink=f"callers of {fname} take a failure for success",
+                reason="A check / validation that hits an exception should fail closed (return false / the "
+                       "rejected value) or rethrow; log the error.") | {"module": modules["practices"]})
     return out
 
 

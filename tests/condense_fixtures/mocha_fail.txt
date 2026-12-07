@@ -1,0 +1,79 @@
+
+
+  math
+    ✔ adds
+    1) adds wrong
+    2) deep
+    3) throws
+    4) msg
+
+
+  1 passing (6ms)
+  4 failing
+
+  1) math
+       adds wrong:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+2 !== 3
+
+      + expected - actual
+
+      -2
+      +3
+      
+      at Context.<anonymous> (mocha\a.test.js:4:35)
+      at process.processImmediate (node:internal/timers:574:21)
+
+  2) math
+       deep:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    a: 1,
+    b: [
+      1,
+      2,
++     3
+-     4
+    ]
+  }
+
+      + expected - actual
+
+         "a": 1
+         "b": [
+           1
+           2
+      -    3
+      +    4
+         ]
+       }
+      
+      at Context.<anonymous> (mocha\a.test.js:5:29)
+      at process.processImmediate (node:internal/timers:574:21)
+
+  3) math
+       throws:
+     SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)
+      at JSON.parse (<anonymous>)
+      at Context.<anonymous> (mocha\a.test.js:6:29)
+      at process.processImmediate (node:internal/timers:574:21)
+
+  4) math
+       msg:
+
+      AssertionError [ERR_ASSERTION]: custom message
+      + expected - actual
+
+      -false
+      +true
+      
+      at Context.<anonymous> (mocha\a.test.js:7:28)
+      at process.processImmediate (node:internal/timers:574:21)
+
+
+

@@ -1,6 +1,7 @@
 """vetgate: multi-language, multi-focus local code gate.
 
   vetgate [targets...]
+  vetgate run -- CMD...            run CMD, save the full log, print a compact summary (exit code = CMD's)
   vetgate feedback [--list]        label logged findings (fixed / suppressed / rule_changed / open); --list shows ids
   vetgate mark fp|tp FILE:LINE|ID  explicit label for a logged finding [--reason TEXT]
   vetgate report FILE:LINE         prepare a reviewed GitHub issue for a false positive / missed issue --focus security,quality,performance [--lang auto|csharp,...] [--diff [REF]] [--files-from PATH]
@@ -17,7 +18,7 @@ from pathlib import Path
 from . import languages
 from . import __version__
 from .core import (
-    expand_targets, files_from_diff, files_from_list, finalize, keep_file, render_compact, render_sarif, render_text,
+    SEVERITY_RANK, expand_targets, files_from_diff, files_from_list, finalize, keep_file, render_compact, render_sarif, render_text,
 )
 
 ALL_FOCUSES = ("security", "debug", "quality", "practices", "performance")
@@ -131,6 +132,49 @@ def _env_checks(args, cfg, targets, candidates, full_scan: bool, results: list[d
         by_file[fpath]["findings"].extend(kept)
 
 
+def _merge_foreign(foreign: dict, results: list[dict], args, cfg, min_sev: str, langs, targets) -> None:
+    """Findings the analysis of one file reported at a line of another file (callee side of a cross-file flow): they join
+    that file's result, skipping files a scan would not look at and lines the file's own analysis already reports."""
+    from .config import apply_severity, is_excluded
+    by_real = {}
+    for r in results:
+        try:
+            by_real[str(Path(r["file"]).resolve())] = r
+        except OSError:
+            continue
+    base = targets[0] if targets and targets[0].is_dir() else None
+    for real, fds in foreign.items():
+        p = Path(real)
+        lang = languages.for_path(p, langs)
+        if lang is None or is_excluded(p, cfg) or not keep_file(p, False, args.include_tests, lang.is_test_file, base=base):
+            continue
+        try:
+            src = p.read_bytes()
+        except OSError:
+            continue
+        r = by_real.get(real)
+        # the file's own analysis already reports (line, rule): the cross-file one only replaces it when it is more severe
+        # (a low "dynamic SQL" hint becomes the high finding with its request source)
+        have = {(x["line"], x["rule"]): x for x in r["findings"]} if r else {}
+        fds = [fd for fd in fds if (fd["line"], fd["rule"]) not in have or
+               SEVERITY_RANK[fd["severity"]] > SEVERITY_RANK[have[(fd["line"], fd["rule"])]["severity"]]]
+        if r and fds:
+            drop = {(fd["line"], fd["rule"]) for fd in fds}
+            r["findings"] = [x for x in r["findings"] if (x["line"], x["rule"]) not in drop]
+        for fd in fds:
+            fd.pop("file", None)
+            fd.setdefault("language", lang.NAME)
+        apply_severity(fds, cfg)
+        kept = finalize(p, fds, min_sev, src, set(args.disable), strict_ignores=args.strict_ignores)
+        if not kept:
+            continue
+        if r is None:
+            r = {"file": real, "language": lang.NAME, "syntax_errors": False, "findings": []}
+            results.append(r)
+            by_real[real] = r
+        r["findings"] = sorted([*r["findings"], *kept], key=lambda x: (x["line"], x["rule"]))
+
+
 def _display_dir(d: str) -> str:
     try:
         return Path(d).resolve().relative_to(Path.cwd().resolve()).as_posix()
@@ -170,6 +214,7 @@ def run(args) -> tuple[dict, int]:
 
     t0 = time.perf_counter()
     targets = [Path(t) for t in args.targets]
+    options["scan_roots"] = [str(t.resolve()) for t in targets if t.is_dir()]  # where a pack may look for sibling project files
     from . import core, gitignore
     core.reset_skipped()
     gitignore.trust_roots(targets)  # git runs only in the repositories that hold the targets
@@ -191,6 +236,7 @@ def run(args) -> tuple[dict, int]:
         options["db_files"] = [f for f in candidates if f.suffix.lower() == ".sql" and not is_excluded(f, cfg)
                                and (args.include_tests or not dbp.is_test_file(f))]
     results, skipped, repo_files, unreadable = [], {}, [], []
+    foreign: dict[str, list[dict]] = {}
     for f in (sorted(set(candidates)) if focuses != ["deps"] else []):  # deps-only: no code analysis
         lang = languages.for_path(f, langs)
         if lang is None:
@@ -209,6 +255,10 @@ def run(args) -> tuple[dict, int]:
             unreadable.append({"file": str(f), "error": _read_error(e)})
             continue
         findings, syntax_errors = lang.analyze(f, source, active, options)
+        # cross-file findings (vetgate/crossfile.py) sit at a line of another file: routed to that file's result below
+        for fd in [x for x in findings if x.get("file")]:
+            foreign.setdefault(str(Path(fd["file"]).resolve()), []).append(fd)
+        findings = [x for x in findings if not x.get("file")]
         findings = core.apply_path_context(f, findings, targets[0] if targets and targets[0].is_dir() else None)
         for fd in findings:
             fd.setdefault("language", lang.NAME)
@@ -217,6 +267,9 @@ def run(args) -> tuple[dict, int]:
         results.append({"file": str(f), "language": lang.NAME, "syntax_errors": syntax_errors,
                         "findings": finalize(f, findings, min_sev, source, set(args.disable),
                                              strict_ignores=args.strict_ignores)})
+
+    if foreign:
+        _merge_foreign(foreign, results, args, cfg, min_sev, langs, targets)
 
     # Repo-level helper checks need every file at once: only on a full scan, never on --diff / --files-from.
     if "quality" in focuses and explicit is None and repo_files:
@@ -264,6 +317,27 @@ def main(argv=None) -> int:
         from . import feedback
         return {"report": feedback.main_report, "feedback": feedback.main_feedback, "mark": feedback.main_mark,
                 "stats": feedback.main_stats}[argv[0]](argv[1:])
+    if argv and argv[0] == "run":  # `vetgate run [--max-tokens N] -- <command...>`: condensed command output for agents
+        from .condense.cli import main as run_main
+        return run_main(argv[1:])
+    if argv and argv[0] == "graph":  # `vetgate graph build|update|where|callers|callees|file|route|show|tests ...`
+        from .graph.cli import main as graph_main
+        return graph_main(argv[1:])
+    if argv and argv[0] == "init":  # `vetgate init [repo] [--local] [--dry-run]`: skill, hooks, graph, dupes index, MCP
+        from .init import main as init_main
+        return init_main(argv[1:])
+    if argv and argv[0] == "rules":  # `vetgate rules split [CLAUDE.md] ...`
+        from .rules.cli import main as rules_main
+        return rules_main(argv[1:])
+    if argv and argv[0] == "dupes":  # `vetgate dupes build|update|check ...`
+        from .dupes_cli import main as dupes_main
+        return dupes_main(argv[1:])
+    if argv and argv[0] == "sessions":  # `vetgate sessions index|search|show|stats ...`
+        from .sessions.cli import main as sessions_main
+        return sessions_main(argv[1:])
+    if argv and argv[0] == "memory":  # `vetgate memory distill|show|confirm|reject|check|import|digest|stats ...`
+        from .memory.cli import main as memory_main
+        return memory_main(argv[1:])
     if argv and argv[0] == "deps":  # `vetgate deps [targets] [--offline]` == `vetgate [targets] --focus deps`
         argv = [*argv[1:], "--focus", "deps"] if "--focus" not in argv else argv[1:]
     args = build_parser().parse_args(argv)

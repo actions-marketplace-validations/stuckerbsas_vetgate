@@ -40,7 +40,7 @@ public sealed class InjectionVariantsController : ControllerBase
     [HttpGet("safe-ldap")]
     public IActionResult SafeLdap([FromQuery] string user)
     {
-        var searcher = new DirectorySearcher { Filter = $"(sAMAccountName={EscapeLdapFilter(user)})" };
+        var searcher = new DirectorySearcher { Filter = $"(sAMAccountName={EscapeLdapFilter(user)})" }; // EXPECT: LDAP_INJ (low: escape helper body not visible)
         return Ok(searcher.FindOne() != null);
     }
 

@@ -20,6 +20,15 @@ the reasoning about business logic. Every finding explains itself with `source` 
   out of git.
 - Every pack implements the shared baseline in `docs/rules/baseline.md`; new packs start from that list.
 
+## Roadmap (follow it)
+
+- Work follows the maintainer's roadmap. It lives outside the repo (it names private projects): its path is the
+  `roadmap` key of the gitignored `vetgate.local.json`. Read it before choosing what to do next.
+- Every task in it carries a **% done** and an **approval** status (approved / pending). Update the % when a task
+  moves, in the same session.
+- Start only approved tasks. New work that is not on the roadmap is added as pending first and waits for approval.
+- Each task keeps its baseline, target and limits written before it runs; do not change them after seeing results.
+
 ## Principles (do not break)
 
 1. **Low noise beats coverage.** Medium/high findings must be close to 0 false positives on real code.
@@ -55,6 +64,7 @@ the reasoning about business logic. Every finding explains itself with `source` 
 
 ```
 vetgate/cli.py          CLI: targets, --focus, --lang, --diff, --files-from, formats, exit codes; `report`/`feedback` subcommands
+vetgate/init.py         `vetgate init`: graph + dupes index, git hooks, .git/info/exclude, Claude hooks, .mcp.json, skill (vetgate/skill/SKILL.md); idempotent
 vetgate/core.py         finding schema (make_finding), severities, suppressions (vetgate-ignore), finalize, diff/file selection, text/compact/SARIF
 vetgate/hook.py         Claude Code PostToolUse hook (`vetgate-hook`): medium+ anywhere, low only on changed lines; silent when clean
 vetgate/baseline.py     baseline mode: hashed fingerprints (path, rule, whitespace-free line, occurrence), filter_new

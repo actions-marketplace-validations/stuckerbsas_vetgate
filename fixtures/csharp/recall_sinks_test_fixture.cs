@@ -23,7 +23,7 @@ public class TransferHandler : IHttpHandler
         ctx.Server.Transfer(page); // EXPECT: OPEN_REDIRECT
         ctx.Server.Transfer("~/Home.aspx");
         string checkedPage = ctx.Request.QueryString["next"];
-        if (checkedPage.StartsWith("/"))
+        if (checkedPage.StartsWith("/pages/"))
         {
             ctx.Server.Transfer(checkedPage);
         }

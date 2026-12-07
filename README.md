@@ -268,6 +268,12 @@ medium+ unless `fail: false`. Inputs and a full workflow: [docs/github-action.md
 
 ## Coding-agent integration
 
+- **One command:** `vetgate init [repo]` builds the code graph and the duplicate-helper index, installs the git hooks that
+  keep them fresh, keeps `.vetgate/` out of git (`.git/info/exclude`), adds the Claude Code hooks (post-edit gate, pre-edit
+  duplicate check) to `.claude/settings.json` (`--local`: `settings.local.json`), the graph MCP server to `.mcp.json`, and
+  the `vetgate` skill to `.claude/skills/vetgate/SKILL.md`. It writes nothing to CLAUDE.md. Safe to re-run: a vetgate hook
+  already present in user, project or local settings is not added again, foreign entries are kept, and a settings file that
+  does not parse is left untouched. `--dry-run` says what would change.
 - **Post-edit hook (Claude Code):** the `vetgate-hook` command runs as a `PostToolUse` hook on `Edit|Write`.
   It reports medium+ findings anywhere in the edited file and low findings only on lines changed vs git `HEAD`,
   so legacy noise does not flood the context. It says nothing when the file is clean and never blocks the edit.
@@ -344,3 +350,19 @@ vetgate/pre_commit.py        git pre-commit gate (`vetgate-pre-commit`)
 fixtures/                    regression fixtures per language
 hooks/post_edit_gate.py      Claude Code post-edit hook (repo checkout wrapper)
 ```
+
+## Session index (`vetgate sessions`)
+
+On-demand index over past Claude Code transcripts, local only (SQLite FTS5, BM25). Ask only when useful: "was X dealt with?", "did we see this error before?", "what happened to file Y?".
+
+```
+vetgate sessions index <dir>                  # incremental (size+mtime); <dir>/*.jsonl only, non-recursive
+vetgate sessions search "query" [--file path] [--error text] [--since date] [--max-tokens N] [--no-auto]
+vetgate sessions show <sid6> --around <msg idx> [--max-tokens N]
+vetgate sessions summarize [--limit N] [--max-cost USD] [--dry-run] [--backend claude|api|module:fn]
+vetgate sessions config [--summaries on|off]
+```
+
+Output is ranked, budgeted and cites `<sid6>@<msg idx>`; assistant-only claims are marked `[model-only]`, summaries `summary[model]`. Secrets are redacted at index time (best effort). Python entry points for a future MCP wrapper: `vetgate.sessions.api` (`TOOLS`, `call_tool`).
+
+Optional LLM summaries (interactive sessions only) are OFF by default. `vetgate sessions config --summaries on` is the explicit opt-in: it prints what is sent (a compact digest with secrets, emails, IPs, internal hosts, phones and user names in paths masked; never the raw transcript) and to whom (default backend: headless `claude -p --model haiku`, your existing login). No backend or switch off = nothing is sent. See `SESSIONS-REPORT.md`.

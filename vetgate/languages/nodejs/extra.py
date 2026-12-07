@@ -54,12 +54,19 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
             out.append(_f("XXE", n, "high", "nodejs-security", source=f"{name}(..., {{ noent: true }})",
                           guard="external entities expanded", sink="XML parser (libxmljs)",
                           reason="noent:true resolves external entities: local file read and SSRF from XML input."))
+        elif name in {"parseXml", "parseXmlString", "parseXmlAsync"} and args[1:] and unwrap(args[1]) is not None and \
+                unwrap(args[1]).type != "object":
+            # parser settings built in steps (flag set later, by a helper, from a constant)
+            flag = taint.const_field(n, args[1], ("noent",))
+            if flag and any(v == "true" for v, _ in taint.lit_values(flag)):
+                out.append(_f("XXE", n, "high", "nodejs-security", source=f"{name}(..., settings) with noent: true",
+                              guard="external entities expanded", sink="XML parser (libxmljs)",
+                              reason="noent:true resolves external entities: local file read and SSRF from XML input."))
         # REGEX_INJECTION (`new RegExp(x)` and the equivalent `RegExp(x)` call)
-        if (n.type == "new_expression" or (n.type == "call_expression" and not recv)) and name == "RegExp" and args:
-            arg_txt = node_text(args[0], src)
-            origin = taint.taint_at(n, args[0])
-            if origin and not re.search(r"(?i)escape|quote|sanitiz", arg_txt):
-                out.append(_f("REGEX_INJECTION", n, "medium", "nodejs-security", source=origin,
+        if (n.type == "new_expression" or (n.type == "call_expression" and not recv)) and name == "RegExp" and args and                 not _engine_is_re2(root, src):
+            origin = _regex_origin(taint, n, args[0])
+            if origin:
+                out.append(_f("REGEX_INJECTION", n, "low" if _length_capped(taint, n, args[0], src) else "medium", "nodejs-security", source=origin,
                               guard="request data compiled as a regex without escaping",
                               sink="new RegExp(...)",
                               reason="A crafted pattern causes catastrophic backtracking (ReDoS) that blocks the event "
@@ -68,10 +75,10 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
         if n.type == "call_expression" and name in {"match", "search"} and recv and len(args) == 1:
             a0 = unwrap(args[0])
             if a0 is not None and a0.type not in {"regex", "new_expression"} | STRING_NODES:
-                origin = taint.taint_at(n, a0)
+                origin = _regex_origin(taint, n, a0)
                 stringy = _is_string_value(n.child_by_field_name("function").child_by_field_name("object"), src)
-                if origin and (stringy or name == "match") and not re.search(r"(?i)escape|quote|sanitiz", node_text(a0, src)):
-                    out.append(_f("REGEX_INJECTION", n, "medium" if stringy else "low", "nodejs-security", source=origin,
+                if origin and (stringy or name == "match"):
+                    out.append(_f("REGEX_INJECTION", n, ("low" if _length_capped(taint, n, a0, src) else "medium") if stringy else "low", "nodejs-security", source=origin,
                                   guard=f"request data passed to String.{name}(), which compiles it as a regex",
                                   sink=f"{name}(...) -> new RegExp(...)",
                                   reason="A string argument to match()/search() becomes a regex: a crafted pattern causes "
@@ -87,6 +94,53 @@ def analyze_security(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
                                  "public on purpose with a vetgate-ignore comment."))
     out.extend(_redos(root, src, taint))
     return out
+
+
+def _regex_origin(taint: TaintAnalyzer, n, arg):
+    """Taint of a pattern argument for the regex sink: escapers of the regex kind (same-file helper judged by its body, escapeRegExp,
+    escape-string-regexp, RegExp.escape) and validated values are clean; other sanitisers (HTML, URL, SQL) are not."""
+    from .common import ACTIVE_SINK
+    saved, saved_active = taint.sink_kind, ACTIVE_SINK["kind"]
+    taint.sink_kind = ACTIVE_SINK["kind"] = "regex"
+    try:
+        return taint.taint_at(n, arg)
+    finally:
+        taint.sink_kind, ACTIVE_SINK["kind"] = saved, saved_active
+
+
+def _engine_is_re2(root, src: bytes) -> bool:
+    """`RegExp` is rebound to the linear-time engine (`const RegExp = require('re2')`, `import RegExp from 're2'`)."""
+    text = src.decode("utf-8", errors="ignore")
+    if re.search(r"(?:RegExp\s*(?:=\s*require\(|,[^;]*from)|import\s+RegExp\s+from)\s*\(?\s*['\"]re2['\"]", text):
+        return True
+    names = set(re.findall(r"(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['\"]re2['\"]", text)) | set(re.findall(r"import\s+(\w+)\s+from\s+['\"]re2['\"]", text))
+    return any(re.search(r"(?:const|let|var)\s+RegExp\s*=\s*" + re.escape(nm) + r"\b", text) for nm in names)
+
+
+def _length_capped(taint: TaintAnalyzer, n, arg, src: bytes) -> bool:
+    """The pattern text was cut to a fixed length (`.slice(0, 20)`, `.substring(0, 20)`) and nothing else restricts it: a cap bounds
+    the backtracking budget but not the pattern syntax, so the finding is reported at low severity only."""
+    e = unwrap(arg)
+    seen = 0
+    while e is not None and seen < 4:
+        seen += 1
+        if e.type == "call_expression":
+            _, nm = callee(e, src)
+            if nm in {"slice", "substring", "substr"}:
+                return True
+            fn = e.child_by_field_name("function")
+            e = unwrap(fn.child_by_field_name("object")) if fn is not None and fn.type == "member_expression" else None
+        elif e.type == "identifier":
+            fn = enclosing(e, FUNCTION_LIKE)
+            nm = node_text(e, src)
+            val = None
+            for d in iter_nodes(fn, FUNCTION_LIKE) if fn is not None else ():
+                if d.type == "variable_declarator" and d.start_byte < e.start_byte and d.child_by_field_name("name") is not None                         and node_text(d.child_by_field_name("name"), src) == nm:
+                    val = d.child_by_field_name("value")
+            e = unwrap(val)
+        else:
+            return False
+    return False
 
 
 def _is_string_value(expr, src: bytes) -> bool:

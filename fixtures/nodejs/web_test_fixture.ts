@@ -31,7 +31,7 @@ router.get("/safe-root", (req, res) => {
 router.get("/safe-contained", (req, res) => {
   const full = path.resolve(BASE, String(req.query.name));
   if (!full.startsWith(BASE)) return res.status(400).end();
-  res.send(fs.readFileSync(full));
+  res.send(fs.readFileSync(full)); // EXPECT: PATH_TRAVERSAL (startsWith(BASE) without a separator also matches /srv/files-evil)
 });
 
 // ---------------- SSRF

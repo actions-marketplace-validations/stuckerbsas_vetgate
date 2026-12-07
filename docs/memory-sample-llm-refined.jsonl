@@ -1,0 +1,4 @@
+{"type":"preference","text":"always run the linter before committing, no exceptions","quote":"please always run the linter before you commit anything, no exceptions at all","session":"example","ts":"2026-01-01T10:00:00Z"}
+{"type":"fact","text":"orders are stored in table orders; created by OrderService.Create via POST /v2/orders","files":["src/orders.py:10-40"],"session":"example","ts":"2026-01-01T10:05:00Z","ttl":60}
+{"type":"rule","text":"an order is refunded only while status is paid (model-stated, unconfirmed until `memory confirm`)","session":"example","ts":"2026-01-01T10:06:00Z"}
+{"type":"task","text":"migration 0007 not applied on staging yet","session":"example","ts":"2026-01-01T10:07:00Z","ttl":14}

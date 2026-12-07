@@ -1,0 +1,125 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\Users/dev\wt-vetgate-condense\.venv\Scripts\python.exe
+rootdir: C:\Users/dev\wt-vetgate-condense
+configfile: pyproject.toml
+collecting ... collected 12 items
+
+tests\test_a.py::test_ok_1 PASSED                                        [  8%]
+tests\test_a.py::test_ok_2 PASSED                                        [ 16%]
+tests\test_a.py::test_assert_fail FAILED                                 [ 25%]
+tests\test_a.py::test_message FAILED                                     [ 33%]
+tests\test_a.py::test_exception_stack FAILED                             [ 41%]
+tests\test_a.py::test_param[1] PASSED                                    [ 50%]
+tests\test_a.py::test_param[2] PASSED                                    [ 58%]
+tests\test_a.py::test_param[3] FAILED                                    [ 66%]
+tests\test_a.py::TestKlass::test_inner FAILED                            [ 75%]
+tests\test_a.py::test_uses_boom ERROR                                    [ 83%]
+tests\test_a.py::test_prints FAILED                                      [ 91%]
+tests\test_a.py::test_skipped SKIPPED (no)                               [100%]
+
+=================================== ERRORS ====================================
+______________________ ERROR at setup of test_uses_boom _______________________
+
+    @pytest.fixture
+    def boom():
+>       raise RuntimeError("fixture exploded")
+E       RuntimeError: fixture exploded
+
+tests\test_a.py:28: RuntimeError
+================================== FAILURES ===================================
+______________________________ test_assert_fail _______________________________
+
+    def test_assert_fail():
+        got = {"a": 1, "b": [1, 2, 3], "c": "x"}
+>       assert got == {"a": 1, "b": [1, 2, 4], "c": "x"}
+E       AssertionError: assert {'a': 1, 'b':... 3], 'c': 'x'} == {'a': 1, 'b':... 4], 'c': 'x'}
+E         
+E         Omitting 2 identical items, use -vv to show
+E         Differing items:
+E         {'b': [1, 2, 3]} != {'b': [1, 2, 4]}
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E           {...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+tests\test_a.py:9: AssertionError
+________________________________ test_message _________________________________
+
+    def test_message():
+>       assert calc.add(1, 1) == 3, "arithmetic is broken"
+E       AssertionError: arithmetic is broken
+E       assert 2 == 3
+E        +  where 2 = <function add at 0xADDR>(1, 1)
+E        +    where <function add at 0xADDR> = calc.add
+
+tests\test_a.py:12: AssertionError
+____________________________ test_exception_stack _____________________________
+
+    def test_exception_stack():
+        assert calc.parse("12") == 12
+>       calc.parse("zz")
+
+tests\test_a.py:16: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+pkg\calc.py:5: in parse
+    return _conv(s)
+           ^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+s = 'zz'
+
+    def _conv(s):
+>       return int(s)
+               ^^^^^^
+E       ValueError: invalid literal for int() with base 10: 'zz'
+
+pkg\calc.py:8: ValueError
+________________________________ test_param[3] ________________________________
+
+n = 3
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+    def test_param(n):
+>       assert n < 3
+E       assert 3 < 3
+
+tests\test_a.py:20: AssertionError
+____________________________ TestKlass.test_inner _____________________________
+
+self = <test_a.TestKlass object at 0xADDR>
+
+    def test_inner(self):
+>       assert calc.div(1, 0) == 0
+               ^^^^^^^^^^^^^^
+
+tests\test_a.py:24: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+a = 1, b = 0
+
+    def div(a, b):
+>       return a / b
+               ^^^^^
+E       ZeroDivisionError: division by zero
+
+pkg\calc.py:11: ZeroDivisionError
+_________________________________ test_prints _________________________________
+
+    def test_prints():
+        print("some captured stdout")
+>       assert False
+E       assert False
+
+tests\test_a.py:35: AssertionError
+---------------------------- Captured stdout call -----------------------------
+some captured stdout
+=========================== short test summary info ===========================
+FAILED tests\test_a.py::test_assert_fail - AssertionError: assert {'a': 1, 'b...
+FAILED tests\test_a.py::test_message - AssertionError: arithmetic is broken
+FAILED tests\test_a.py::test_exception_stack - ValueError: invalid literal fo...
+FAILED tests\test_a.py::test_param[3] - assert 3 < 3
+FAILED tests\test_a.py::TestKlass::test_inner - ZeroDivisionError: division b...
+FAILED tests\test_a.py::test_prints - assert False
+ERROR tests\test_a.py::test_uses_boom - RuntimeError: fixture exploded
+=============== 6 failed, 4 passed, 1 skipped, 1 error in 0.15s ===============

@@ -92,7 +92,6 @@ class Lookup : Controller {
 
 @pytest.mark.parametrize("expr,arg", [
     ('"(uid=" + uid + ")"', '"admin"'),  # constant argument
-    ('"(uid=" + EscapeFilter(uid) + ")"', "user"),  # escaped in the helper
 ])
 def test_ldap_helper_near_misses_silent(tmp_path, expr, arg):
     code = CS_LDAP.format(helper="Mk", expr=expr, arg=arg).replace(
@@ -224,3 +223,21 @@ def test_js_upload_server_path_is_not_request_data(tmp_path, body):
 def test_js_upload_client_names_stay_tainted(tmp_path, body):
     code = UPLOAD.format(body=body) + "\nconst drop2 = (n) => fs.unlink(n);\n"
     assert "PATH_TRAVERSAL" in js(tmp_path, code)
+
+
+HELPER_AT = "class Lookup : Controller {"
+
+
+def _with_helper(body):
+    code = CS_LDAP.format(helper="Mk", expr='"(uid=" + EscapeFilter(uid) + ")"', arg="user")
+    return code.replace(HELPER_AT, HELPER_AT + chr(10) + "  " + body)
+
+
+def test_ldap_helper_named_escape_but_returning_input_is_flagged(tmp_path):
+    """A helper's name proves nothing when its body is in the file: `EscapeFilter(s) => s` escapes nothing."""
+    assert "LDAP_INJ" in cs(tmp_path, _with_helper("static string EscapeFilter(string s) => s;"))
+
+
+def test_ldap_helper_that_strips_to_safe_characters_is_silent(tmp_path):
+    body = 'static string EscapeFilter(string s) => System.Text.RegularExpressions.Regex.Replace(s, "[^a-zA-Z0-9_-]", "");'
+    assert "LDAP_INJ" not in cs(tmp_path, _with_helper(body))

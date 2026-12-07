@@ -1,8 +1,9 @@
 """nodejs-security: high-signal rules for Node.js / TypeScript backends and front-ends."""
+import os
 import re
 
-from .common import (
-    FUNCTION_LIKE, STRING_NODES, TaintAnalyzer, call_args, callee, collect_const_names, dynamic_parts, enclosing,
+from .common import (ACTIVE_SINK, H3_WRAPPERS, analyzer_for, 
+    COERCED, FUNCTION_LIKE, STRING_NODES, TaintAnalyzer, call_args, callee, collect_const_names, dynamic_parts, enclosing,
     is_constant, is_string_building, is_tagged_template, iter_nodes, line_of, literal_text, make_finding,
     module_bindings, node_text, object_props, short, unwrap,
 )
@@ -11,11 +12,18 @@ MODULE = "nodejs-security"
 
 SQL_KEYWORD_RE = re.compile(r"(?i)\b(?:select\s|insert\s+into|update\s+\w+\s+set|delete\s+from|where\s|order\s+by|"
                             r"group\s+by|limit\s|values\s*\(|create\s+table|drop\s+table|alter\s+table|exec\s)")
+# PostgreSQL statements without a DML keyword (SET search_path, COPY, CALL, DDL...): SQL text only for the statement methods
+PG_STMT_RE = re.compile(r"(?i)^[\s'\"`(;]*(?:set|copy|call|do|create|drop|alter|truncate|lock|listen|unlisten|notify|grant|revoke|"
+                        r"vacuum|analyze|refresh|reindex|comment|declare|fetch|savepoint|explain|show|prepare|discard|reset)\s")
+PG_COPY_MODULES = {"pg-copy-streams"}
 SQL_METHODS = {"query", "execute", "raw", "$queryRawUnsafe", "$executeRawUnsafe", "unsafe", "exec", "run", "all",
                "get", "prepare", "whereRaw", "orderByRaw", "havingRaw", "joinRaw", "selectRaw", "fromRaw",
                "queryRaw", "sql",
                # pg-promise
                "any", "many", "manyOrNone", "multi", "multiResult", "none", "one", "oneOrNone", "result"}
+SQL_STATEMENT_METHODS = {"query", "execute", "raw", "unsafe", "queryRaw", "$queryRawUnsafe", "$executeRawUnsafe", "prepare"}
+SQL_STMT_RE = re.compile(r"(?i)['\"`]\s*(?:select\b[^'\"`]{0,300}?\bfrom\b|insert\s+into\b|update\s+\w+\s+set\b|delete\s+from\b|"
+                         r"copy\s|set\s+(?:local\s+|session\s+)?[\w.]+\s*(?:to\b|=))")
 PLACEHOLDER_PART_RE = re.compile(r"=>\s*['\"`](?:\?\??|\$\d*|:\w+)['\"`]|placeholders?|bindings")
 MONGO_LIB_RE = re.compile(r"(?:require\(|from\s+)['\"](?:mongoose|mongodb|monk|mongojs|marsdb|@typegoose/typegoose)['\"]|\.collection\(|Collection\b")
 MONGO_METHODS = {"find", "findOne", "findOneAndUpdate", "findOneAndDelete", "findOneAndReplace", "updateOne",
@@ -81,7 +89,7 @@ PATH_GUARDS = [re.compile(p) for p in (r"\.includes\(\s*['\"]\.\.", r"\.indexOf\
 # .replace(/\.\./g, '') / .replace(/[..]/g, "") / .replace(/^(\.\.[\/\\])+/, ''): removes dots from a path
 DOT_STRIP_RE = re.compile(r"\.replace(?:All)?\(\s*/(?:[^/\\\n\[]|\\.|\[[^\]\n]*\])*?(?:\\\.|\[[^\]\n]*\.[^\]\n]*\])"
                           r"(?:[^/\\\n\[]|\\.|\[[^\]\n]*\])*/[a-z]*\s*,\s*(?:''|\"\"|``)\s*\)")
-URL_GUARDS = [re.compile(p) for p in (r"\.hostname\b", r"\.host\b", r"\.origin\b", r"\.startsWith\(",
+URL_GUARDS = [re.compile(p) for p in (r"(?<![/\w])[A-Za-z_]\w*\.test\(", r"\.hostname\b", r"\.host\b", r"\.origin\b", r"\.startsWith\(",
                                         r"\b\w*(?:allow|Allow|trusted|Trusted|whitelist)\w*\.(?:includes|has)\(",
                                         r"\bis\w*(?:Allowed|Authori[sz]ed|Safe|Trusted|Valid|Local|Relative|Whitelisted)\w*\(", r"\bvalidate\w*(?:Url|Uri|Redirect)\w*\(")]
 DEV_GUARD_RE = re.compile(r"(?i)NODE_ENV|isDev|isProduction|isProd|development|process\.env\.\w*(?:DEBUG|VERIFY|TLS|SSL|INSECURE)")
@@ -98,11 +106,20 @@ def _f(rule, node, sev, **kw):
 
 
 class Ctx:
+    @property
+    def logger_names(self) -> set[str]:
+        if self._logger_names is None:
+            self._logger_names = _logger_variables(self.root, self.src)
+        return self._logger_names
+
     def __init__(self, root, src: bytes):
         self.root, self.src = root, src
-        self.taint = TaintAnalyzer(root, src)
+        self.taint = analyzer_for(root, src)
         self.archive_flows: dict[tuple, dict] = {}  # (scope id, origin) -> first PATH_TRAVERSAL finding of that entry flow
         self.consts = collect_const_names(root, src)
+        self.orm_ns, self.orm_fns = module_bindings(root, src, ORM_MODULES)
+        self.http_ns, self.http_fns = module_bindings(root, src, HTTP_CLIENT_MODULES)
+        self._logger_names = None
         self.cp_ns, self.cp_fns = module_bindings(root, src, {"child_process", "shelljs", "execa"})
         self.fs_ns, self.fs_fns = module_bindings(root, src, {"fs", "fs/promises", "fs-extra", "graceful-fs", "original-fs"})
         pl_ns, pl_fns = module_bindings(root, src, {"open", "opn", "resolve", "prettier", "open-file"})
@@ -118,6 +135,7 @@ class Ctx:
         self.code = src.decode("utf-8", errors="ignore")
         self.is_mongo = bool(MONGO_LIB_RE.search(self.code))
         self.is_i18n = False
+        self.qb_names = None
 
 
 def _local_value(ctx: Ctx, ident) -> object | None:
@@ -325,11 +343,48 @@ def rule_code_injection(node, ctx: Ctx, out):
                       reason="eval of dynamic text becomes code execution as soon as any part is attacker-influenced; use JSON.parse or a lookup table."))
 
 
+def _is_query_builder(ctx: Ctx, recv: str) -> bool:
+    """Receiver of a TypeORM clause call: a chain through createQueryBuilder / `...QueryBuilder`, or a local initialised by one
+    (`const qb = repo.createQueryBuilder('v'); qb.andWhere(...)`)."""
+    if "QueryBuilder" in recv:
+        return True
+    root = re.match(r"[A-Za-z_$][\w$]*", recv or "")
+    if root is None or b"QueryBuilder" not in ctx.src:
+        return False
+    if ctx.qb_names is None:
+        names: set[str] = set()
+        for d in iter_nodes(ctx.root):
+            if d.type == "variable_declarator":
+                nm, val = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is not None and val is not None and nm.type == "identifier" and "QueryBuilder" in node_text(val, ctx.src):
+                    names.add(node_text(nm, ctx.src))
+        ctx.qb_names = names
+    return root.group(0) in ctx.qb_names
+
+
+def _is_copy_stream(ctx: Ctx, recv: str, name: str) -> bool:
+    """`copyTo(sql)` / `copyFrom(sql)` of pg-copy-streams: the argument is the COPY statement that runs on the server."""
+    if b"pg-copy-streams" not in ctx.src:
+        return False
+    ns, fns = module_bindings(ctx.root, ctx.src, PG_COPY_MODULES)
+    if not recv:
+        return name in fns
+    return (recv in ns and name in {"to", "from"}) or "pg-copy-streams" in recv
+
+
 def rule_sql(node, ctx: Ctx, out):
     if node.type != "call_expression" or is_tagged_template(node):
         return
     recv, name = callee(node, ctx.src)
-    if name not in SQL_METHODS:
+    qb_clause = name in {"where", "andWhere", "orWhere", "having", "andHaving", "orHaving", "orderBy", "addOrderBy", "groupBy", "addGroupBy"}         and _is_query_builder(ctx, recv)  # TypeORM: repo.createQueryBuilder('u').where(`u.name = '${n}'`), qb.andWhere(...)
+    raw_method = name in {"whereRaw", "orWhereRaw", "havingRaw", "orderByRaw", "joinRaw", "selectRaw", "fromRaw", "groupByRaw"} or (
+        name in {"raw", "lit"} and recv.split(".")[-1] == "sql")  # drizzle / kysely `sql.raw(text)`, `sql.lit(v)`
+    copy_stream = _is_copy_stream(ctx, recv, name)
+    fragment = qb_clause or raw_method
+    sequelize_literal = name == "literal" and (not recv or recv.split(".")[-1] in {"Sequelize", "sequelize"}) and bool(ctx.orm_ns | ctx.orm_fns)
+    if sequelize_literal:
+        fragment = True
+    if name not in SQL_METHODS and not qb_clause and not sequelize_literal and not raw_method and not copy_stream:
         return
     args = call_args(node)
     if not args:
@@ -344,16 +399,43 @@ def rule_sql(node, ctx: Ctx, out):
         if val is not None:
             via = f" (via '{node_text(expr, ctx.src)}')"
             expr = unwrap(val)
+    if expr is not None and expr.type not in {"template_string", "binary_expression"} and (
+            qb_clause or sequelize_literal or raw_method):
+        origin = ctx.taint.taint_at(node, expr)  # TypeORM / Sequelize fragment taken straight from a request value
+        if origin:
+            out.append(_f("SQL_INJ", node, "high", source=origin + via, guard="request value used as a raw SQL fragment (identifier / clause)",
+                          sink=f"SQL fragment ({name})",
+                          reason="Identifiers and clauses cannot be parameterised: check the value against a list of known columns."))
+        return
+    if expr is not None and expr.type not in {"template_string", "binary_expression"} and (name in SQL_STATEMENT_METHODS or copy_stream):
+        # the statement text is built elsewhere (helper, class, steps with +=): follow the data
+        origin = ctx.taint.taint_at(node, args[0]) if unwrap(args[0]).type != "object" else \
+            ctx.taint.taint_at(node, expr)
+        if origin and (SQL_STMT_RE.search(ctx.code) or (ctx.taint.xf is not None and ctx.taint.xf.sqlish(args[0])) or
+                       recv.split(".")[0] in _orm_variables(ctx) or
+                       (recv.startswith("this.") and recv.split(".")[1] in _orm_variables(ctx))):
+            out.append(_f("SQL_INJ", node, "medium", confidence=0.8, source=origin + via,
+                          guard="SQL text assembled from request data in several steps instead of placeholders ($1, ?)",
+                          sink=f"SQL execution ({name})",
+                          reason=("Quotes or keywords in the value change the query (read/modify/delete other rows). Pass "
+                                  "values as parameters, or use the driver's tagged template.")))
+        return
     if expr is None or expr.type not in {"template_string", "binary_expression"}:
         return
-    if not SQL_KEYWORD_RE.search(literal_text(expr, ctx.src)):
-        return
+    stmt = name in SQL_STATEMENT_METHODS or copy_stream
+    if not fragment and not SQL_KEYWORD_RE.search(literal_text(expr, ctx.src)) and not (
+            stmt and PG_STMT_RE.search(literal_text(expr, ctx.src))):
+        return  # a raw SQL fragment method (whereRaw, QueryBuilder.where) needs no keyword to be SQL
     parts = [p for p in dynamic_parts(expr, ctx.consts, ctx.src)
              if not re.search(r"(?i)^(?:placeholders?|columns?|cols|fields|setClause|whereClause|sql\w*|\w*Sql)$", p.strip())
              and not re.match(r"^\$\d+$|^\?$", p.strip())]
     if not parts:
         return
     origin = ctx.taint.taint_at(node, expr)
+    if not origin and not SQL_KEYWORD_RE.search(literal_text(expr, ctx.src)):
+        # a keyword-less fragment (`${col} asc`) or a statement without a DML keyword (SET / COPY / DDL / SAVEPOINT: migrations
+        # and session setup template their own table prefixes and ids) is only reported when request data reaches it
+        return
     if not origin and all(PLACEHOLDER_PART_RE.search(p) for p in parts):
         return  # only placeholder lists like ids.map(() => '?').join(',')
     out.append(_f("SQL_INJ", node, "high" if origin else "low", confidence=1.0 if origin else 0.5,
@@ -440,6 +522,11 @@ def rule_nosql(node, ctx: Ctx, out):
                                   "data dump. Build the filter from validated scalar fields.")))
         elif not origin and a0.type == "identifier":
             hit = _filter_field_source(ctx, a0, node, taint, aliases)
+            if not hit:  # filter object built field by field elsewhere (helper result, parameter): a tainted raw field
+                for key, o in ctx.taint.tainted_fields(taint, a0).items():
+                    if o.startswith("HTTP request data") and COERCED not in o and not key.startswith("$"):
+                        hit = (key, o)
+                        break
             if hit:
                 key, origin = hit
                 out.append(_f("NOSQL_INJ", node, "medium", confidence=0.8, source=origin,
@@ -457,7 +544,7 @@ def rule_nosql(node, ctx: Ctx, out):
                     out.append(_f("NOSQL_INJ", node, "high", source=origin, guard="request data in $where (server-side JavaScript)",
                                   sink=f"MongoDB query ({name})", reason="$where runs JavaScript on the database server."))
                     return
-            if v is not None and v.type in {"member_expression", "subscript_expression", "identifier"}:
+            if v is not None and v.type in {"member_expression", "subscript_expression", "identifier", "call_expression"}:
                 origin = _raw_request_value(ctx, v, taint, aliases, node)
                 if origin:
                     out.append(_f("NOSQL_INJ", node, "medium", confidence=0.8, source=origin,
@@ -472,10 +559,15 @@ def _raw_request_value(ctx: Ctx, v, taint, aliases, call) -> str | None:
     """Origin when v is request data itself (req.body.x) or a local holding it, not a value derived from it,
     and the enclosing functions never check its type (`typeof v`)."""
     v = unwrap(v)
+    if v is not None and v.type == "call_expression" and ctx.taint._local_callees(v):
+        # a same-file helper that hands the request value back unchanged: findOne({ owner: readOwner(req) })
+        o = ctx.taint._value(v, taint, aliases, "any")[0]
+        return o if o and o.startswith("HTTP request data") and COERCED not in o else None
     if v is None or v.type not in {"member_expression", "subscript_expression", "identifier"}:
         return None
     origin = ctx.taint.expr_taint(v, taint, aliases)
-    if not (origin and (ctx.taint.source_of(v, aliases) or (v.type == "identifier" and "HTTP request data" in origin))):
+    if not (origin and (ctx.taint.source_of(v, aliases) or (
+            v.type in {"identifier", "member_expression"} and origin.startswith("HTTP request data") and COERCED not in origin))):
         return None
     vtxt = re.sub(r"\s+", "", node_text(v, ctx.src)).replace("?.", ".")
     check = re.compile(rf"typeof\(?{re.escape(vtxt)}(?![\w$.\[])")
@@ -542,6 +634,11 @@ def _promisified_fs_call(node, ctx: Ctx) -> bool:
     return bool(m) and m.group(2) in FS_METHODS and (m.group(1) in ctx.fs_ns or m.group(1) in {"fs", "fse", "promises"})
 
 
+DENO_FS_METHODS = {"readFile", "readTextFile", "readFileSync", "readTextFileSync", "open", "openSync", "writeFile", "writeTextFile",
+                   "writeFileSync", "writeTextFileSync", "remove", "removeSync", "readDir", "readDirSync", "stat", "statSync",
+                   "mkdir", "mkdirSync", "copyFile", "copyFileSync", "rename", "renameSync", "truncate", "readLink"}
+
+
 def rule_path(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -554,6 +651,8 @@ def rule_path(node, ctx: Ctx, out):
     if name in FS_METHODS and (r in ctx.fs_ns or r in {"fs", "fsp", "promises", "fse"} or (not recv and name in ctx.fs_fns)):
         label = f"fs.{name}"
         targets = args[:2] if name in {"rename", "renameSync", "copyFile", "copyFileSync"} else args[:1]
+    elif (recv == "Bun" and name in {"file", "write"}) or (recv == "Deno" and name in DENO_FS_METHODS):
+        label, targets = f"{recv}.{name}", args[:1]  # runtime file API: the path argument is opened as given
     elif name in {"sendFile", "download", "attachment", "sendfile"} and r in {"res", "response", "reply", "ctx"}:
         opts = next((a for a in args[1:] if unwrap(a) is not None and unwrap(a).type == "object"), None)
         if opts is not None and "root" in object_props(unwrap(opts), ctx.src):
@@ -600,10 +699,6 @@ def rule_path(node, ctx: Ctx, out):
         return
     body = node_text(scope, ctx.src)
     before = ctx.src[scope.start_byte:node.start_byte].decode("utf-8", errors="ignore")
-    # resolve/normalize + a startsWith check that actually covers this call (inside it, or before it with an early exit)
-    if re.search(r"\.resolve\(|\.normalize\(", before) and \
-            ctx.taint.guarded_names(scope, [re.compile(r"\.startsWith\(")], at=node):
-        return
     guarded = ctx.taint.guarded_names(scope, PATH_GUARDS, at=node)
     # p = p.replace(/\.\./g, ''): the dots are stripped before the path is used
     guarded |= {m.group(1) for m in re.finditer(rf"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*\1{DOT_STRIP_RE.pattern}", body)}
@@ -643,10 +738,15 @@ def rule_ssrf(node, ctx: Ctx, out):
     if node.type == "new_expression":
         if name in {"WebSocket", "ws", "EventSource"} and re.search(r"websocket|['\"]ws['\"]|eventsource|WebSocket", ctx.code):
             url = args[0]  # new WebSocket(url): outbound connection to a caller-chosen host
-    elif not recv and name in HTTP_CLIENT_FNS:
+    elif not recv and (name in HTTP_CLIENT_FNS or name in ctx.http_ns or name in ctx.http_fns):
         url = args[0]
-    elif name in HTTP_CLIENT_METHODS and r in HTTP_CLIENT_RECEIVERS:
+    elif name in HTTP_CLIENT_METHODS and (r in HTTP_CLIENT_RECEIVERS or r in ctx.http_ns):
         url = args[0]
+    elif name in {"create", "extend"} and (r in {"axios", "ky", "got"} or r in ctx.http_ns) and unwrap(args[0]) is not None and unwrap(args[0]).type == "object":
+        base = object_props(unwrap(args[0]), ctx.src)  # a client factory fixes the origin every later request goes to
+        url = base.get("baseURL") or base.get("prefixUrl") or base.get("prefix_url") or base.get("baseUrl")
+        if url is None:
+            return
     elif name == "fromURL" and r == "JSDOM":
         url = args[0]
     elif (name == "goto" and r in {"page", "Page"}) or (name == "navigate" and r == "Page"):
@@ -668,6 +768,9 @@ def rule_ssrf(node, ctx: Ctx, out):
     guarded = ctx.taint.guarded_names(scope, URL_GUARDS, at=node)
     lead = ctx.taint.tainted_excluding(scope, "leading", guarded)
     origin = ctx.taint.leading_taint(url, lead, ctx.taint.request_aliases(scope))
+    if not origin and u is not None and u.type in {"identifier", "member_expression"} and             node_text(u, ctx.src) not in ctx.taint.request_aliases(scope):
+        # options object built in steps or by a helper: its url / uri / baseURL field carries the taint
+        origin = ctx.taint.field_taint(lead, u, ("url", "uri", "baseURL"))
     if origin:
         out.append(_f("SSRF", node, "high", source=origin, guard="request data controls the URL scheme/host; no host allowlist",
                       sink=f"server-side HTTP request ({(r + '.') if r else ''}{name})",
@@ -718,11 +821,20 @@ def rule_redirect(node, ctx: Ctx, out):
         return
     target = None
     if name == "redirect" and r in {"res", "response", "reply", "ctx", "NextResponse", "Response"}:
-        target = args[-1] if r in {"res", "response", "reply"} else args[0]
+        if r in {"res", "response", "reply"}:
+            # express res.redirect(status?, url), restify res.redirect(status?, url, next), koa/hapi variants: the URL is the argument
+            # that is neither a status code nor the continuation callback
+            cands = [a for a in args if unwrap(a) is not None and unwrap(a).type != "number"
+                     and not (unwrap(a).type == "identifier" and node_text(unwrap(a), ctx.src) in {"next", "cb", "done", "callback"})]
+            target = cands[-1] if cands else args[-1]
+        else:
+            target = args[0]
     elif name == "redirect" and not recv:
         target = args[0]  # next/navigation redirect(), remix redirect()
     elif name in {"assign", "replace"} and r == "location":
         target = args[0]  # location.assign(x), window.location.replace(x), win.location.assign(x)
+    elif name in {"setHeader", "header", "set", "append", "writeHead"} and len(args) >= 2 and re.split(r"[.(]", recv)[0] in {"res", "response", "reply", "ctx"}             and unwrap(args[0]) is not None and unwrap(args[0]).type == "string" and node_text(unwrap(args[0]), ctx.src).strip("'\"`").lower() == "location":
+        target = args[1]  # res.setHeader('Location', x) / res.status(302).set('Location', x)
     if target is None:
         return
     scope = ctx.taint.scope_of(node)
@@ -734,6 +846,46 @@ def rule_redirect(node, ctx: Ctx, out):
     if origin:
         out.append(_f("OPEN_REDIRECT", node, "medium", source=origin, guard="redirect target not restricted to relative paths / allowlist",
                       sink="HTTP redirect (Location)",
+                      reason="Links on your domain can bounce users to phishing sites or leak OAuth codes. Allow only relative paths or listed hosts."))
+
+
+def _redirect_decorated(fn, ctx: Ctx) -> bool:
+    """NestJS handler method decorated with @Redirect(...): the framework redirects to the `url` of the returned object."""
+    if fn is None or fn.type != "method_definition":
+        return False
+    decos = [c for c in fn.children if c.type == "decorator"]
+    prev = fn.prev_sibling  # class members: the decorators are the siblings right before the method_definition
+    while prev is not None and prev.type in {"decorator", "comment"}:
+        if prev.type == "decorator":
+            decos.append(prev)
+        prev = prev.prev_sibling
+    if any(re.match(r"@\s*Redirect(?![A-Za-z0-9_])", node_text(d, ctx.src)) for d in decos):
+        return True
+    return False
+
+
+def rule_redirect_return(node, ctx: Ctx, out):
+    """`return { url: x }` from a NestJS @Redirect() handler: the returned url becomes the Location header."""
+    if node.type != "return_statement" or not node.named_children:
+        return
+    fn = enclosing(node, FUNCTION_LIKE)
+    if not _redirect_decorated(fn, ctx):
+        return
+    a = unwrap(node.named_children[0])
+    if a is None or a.type != "object":
+        return
+    target = object_props(a, ctx.src).get("url")
+    if target is None:
+        return
+    scope = ctx.taint.scope_of(node)
+    if scope is None:
+        return
+    guarded = ctx.taint.guarded_names(scope, URL_GUARDS, at=node)
+    lead = ctx.taint.tainted_excluding(scope, "leading", guarded)
+    origin = ctx.taint.leading_taint(target, lead, ctx.taint.request_aliases(scope))
+    if origin:
+        out.append(_f("OPEN_REDIRECT", node, "medium", source=origin, guard="redirect target not restricted to relative paths / allowlist",
+                      sink="HTTP redirect (@Redirect handler returns { url })",
                       reason="Links on your domain can bounce users to phishing sites or leak OAuth codes. Allow only relative paths or listed hosts."))
 
 
@@ -781,7 +933,7 @@ def rule_xss_response(node, ctx: Ctx, out):
     recv, name = callee(node, ctx.src)
     r = recv.split(".")[-1]
     if name not in {"send", "write", "end"} or not re.match(r"^(?:res|response|reply)$", r or recv):
-        if not (name in {"send", "write", "end"} and re.search(r"\b(?:res|response)\.status\(", recv)):
+        if not (name in {"send", "write", "end"} and re.search(r"\b(?:res|response)\.(?:status|type|contentType|set|header|setHeader|append|cookie|vary)\(", recv)):
             return
     args = call_args(node)
     if not args:
@@ -796,7 +948,7 @@ def rule_xss_response(node, ctx: Ctx, out):
     origin = ctx.taint.taint_at(node, a)
     if not origin:
         return
-    html_like = "<" in literal_text(a, ctx.src) or a.type in {"identifier", "member_expression", "subscript_expression"} or         (a.type == "call_expression" and callee(a, ctx.src)[1] in {"format", "sprintf", "printf"} and "<" in node_text(a, ctx.src))
+    html_like = "<" in literal_text(a, ctx.src) or (ctx.taint.xf is not None and ctx.taint.xf.htmlish(a)) or a.type in {"identifier", "member_expression", "subscript_expression"} or         (a.type == "call_expression" and callee(a, ctx.src)[1] in {"format", "sprintf", "printf"} and "<" in node_text(a, ctx.src))
     text_like = a.type in {"binary_expression", "template_string"}
     if html_like or text_like:
         out.append(_f("XSS_RAW_HTML", node, "high" if html_like else "low", confidence=1.0 if html_like else 0.6,
@@ -804,6 +956,41 @@ def rule_xss_response(node, ctx: Ctx, out):
                       sink=f"HTTP response ({r or 'res'}.{name})",
                       reason=("res.send(string) is served as text/html: <script> in the value runs in the victim's browser. "
                               "Escape it, render with a template engine, or send JSON.")))
+
+
+def _returns_response(fn, ctx: Ctx) -> bool:
+    """The value a function returns is the HTTP response body: h3 / Nitro event handlers and hapi route handlers."""
+    par = fn.parent
+    if par is not None and par.type == "arguments" and par.parent is not None and par.parent.type == "call_expression":
+        return callee(par.parent, ctx.src)[1] in H3_WRAPPERS
+    if par is not None and par.type == "pair" and node_text(par.child_by_field_name("key"), ctx.src).strip("'\"") == "handler":
+        route = par.parent.parent if par.parent is not None else None
+        return route is not None and route.type == "arguments" and re.search(r"(?i)route", node_text(route.parent.child_by_field_name("function"), ctx.src) or "") is not None
+    return False
+
+
+def rule_xss_return(node, ctx: Ctx, out):
+    """`return page` from a handler whose return value is sent as the response (a string is served as text/html)."""
+    if node.type != "return_statement" or not node.named_children:
+        return
+    fn = enclosing(node, FUNCTION_LIKE)
+    if fn is None or not _returns_response(fn, ctx):
+        return
+    a = unwrap(node.named_children[0])
+    if a is None or a.type in {"object", "array", "await_expression"} or (a.type == "call_expression" and callee(a, ctx.src)[1] in {"stringify", "json", "send"}):
+        if not (a is not None and a.type == "await_expression"):
+            return
+    body_text = node_text(fn, ctx.src)
+    if re.search(r"(?i)content-type['\"`]?\s*[,:]\s*['\"`](?!text/html)", body_text) and not re.search(r"(?i)text/html", body_text):
+        return  # a non-HTML Content-Type is set
+    html = any(n.type in {"string", "template_string", "string_fragment"} and re.search(r"<[A-Za-z!/]", node_text(n, ctx.src)) for n in iter_nodes(fn))
+    if not html:
+        return
+    origin = ctx.taint.taint_at(node, a)
+    if origin:
+        out.append(_f("XSS_RAW_HTML", node, "high", source=origin, guard="request data returned in an HTML response body without escaping",
+                      sink="HTTP response (handler return value)",
+                      reason="A string returned from the handler is served as text/html: <script> in the value runs in the victim's browser. Escape it or return JSON."))
 
 
 DOM_URL_PROPS = {"href", "src", "action", "formAction", "formaction"}
@@ -1156,12 +1343,32 @@ def _loop_key(key, ctx: Ctx):
     return False
 
 
+def _loop_source(key, ctx: Ctx):
+    """Object iterated by the `for (k in obj)` loop (or Object.keys(obj) / entries) that binds `key`."""
+    name = node_text(key, ctx.src)
+    n = key.parent
+    while n is not None:
+        if n.type == "for_in_statement":
+            left = n.child_by_field_name("left")
+            if left is not None and name in ([node_text(left, ctx.src)] if left.type == "identifier"
+                                             else ctx.taint._pattern_names(left)):
+                right = unwrap(n.child_by_field_name("right"))
+                if right is not None and right.type == "call_expression" and                         re.match(r"^Object\.(?:keys|entries|getOwnPropertyNames)$", ".".join(callee(right, ctx.src)).strip(".")) and call_args(right):
+                    return call_args(right)[0]
+                return right
+        n = n.parent
+    return None
+
+
 def _proto_recursive_merge(node, left, target, ctx: Ctx, out):
     """dst[key] = ... in a recursive merge helper: key comes from iterating the source object, the helper calls
     itself on nested values and never filters __proto__ / constructor. Reported low: no request source is known."""
     key = unwrap(left.child_by_field_name("index"))
     if key is None or key.type != "identifier" or not _loop_key(key, ctx):
         return
+    rhs = unwrap(node.child_by_field_name("right"))
+    if rhs is not None and rhs.type in {"object", "array"} and not rhs.named_children:
+        return  # dst[key] = {}: creates the nested container; the copy of the value is the other write
     fn = enclosing(node, FUNCTION_LIKE)
     while fn is not None and fn.type not in {"function_declaration", "method_definition"} and not (
             fn.parent is not None and fn.parent.type == "variable_declarator"):
@@ -1191,6 +1398,15 @@ def _proto_recursive_merge(node, left, target, ctx: Ctx, out):
         return
     if re.search(rf"for\s*\(\s*(?:const|let|var)?\s*{k}\s+in\s+{t}\s*\)", body):
         return  # rewriting the iterated object itself (src[key] = transform(src[key]))
+    iterated = _loop_source(key, ctx)
+    origin = ctx.taint.taint_at(node, iterated) if iterated is not None else None
+    if origin and "HTTP request data" in origin:
+        out.append(_f("PROTOTYPE_POLLUTION", node, "medium", source=origin,
+                      guard="recursive merge copies every key of request data without rejecting __proto__ / constructor",
+                      sink=f"object graph ({node_text(target, ctx.src)}[{node_text(key, ctx.src)}] = ...)",
+                      reason=("A body containing __proto__ or constructor.prototype makes the recursive call write into "
+                              "Object.prototype for the whole process. Skip __proto__, constructor and prototype keys.")))
+        return
     out.append(_f("PROTOTYPE_POLLUTION", node, "low", confidence=0.6, source=f"keys of the object merged by {fname}()",
                   guard="recursive merge copies every key without rejecting __proto__ / constructor",
                   sink=f"object graph ({node_text(target, ctx.src)}[{node_text(key, ctx.src)}] = ...)",
@@ -1206,6 +1422,10 @@ def rule_weak_crypto(node, ctx: Ctx, out):
     if not args:
         return
     algo = node_text(args[0], ctx.src).strip("'\"`").lower()
+    if name in {"createHash", "createCipheriv"} and unwrap(args[0]).type not in {"string", "template_string"}:
+        vals = ctx.taint.lit_values(ctx.taint.const_at(node, args[0]))  # algorithm held in a constant / config object
+        if len(vals) == 1 and vals[0][0][:1] in "'\"`":
+            algo = vals[0][0].strip("'\"`").lower()
     hit = None
     if name == "createHash" and algo in {"md5", "sha1", "md4"}:
         stmt = enclosing(node, {"lexical_declaration", "variable_declaration", "expression_statement", "return_statement"})
@@ -1215,6 +1435,8 @@ def rule_weak_crypto(node, ctx: Ctx, out):
             n = fn.child_by_field_name("name")
             fname = node_text(n, ctx.src) if n is not None else ""
         context = f"{fname} {node_text(stmt, ctx.src) if stmt is not None else ''}"
+        if fn is not None:  # what the digest is fed with, and what the function is given: `hash.update(secret)` / `function digest(password, salt)`
+            context += " " + " ".join(node_text(c, ctx.src) for c in iter_nodes(fn) if c.type == "call_expression" and callee(c, ctx.src)[1] == "update")
         pair = enclosing(node, {"pair"})
         pkey = node_text(pair.child_by_field_name("key"), ctx.src) if pair is not None else ""
         if re.search(r"(?i)md5|gravatar|avatar|etag|checksum|fingerprint", pkey):
@@ -1295,11 +1517,59 @@ def _is_jwt_claims(ctx: Ctx, ident, init) -> bool:
     return False
 
 
+SENSITIVE_PROP_RE = re.compile(r"(?i)\b(?:password|passwd|pwd|passphrase|client_?secret|api_?key|access_?token|refresh_?token|"
+                               r"otp|card_?number|cvv|ssn)\b")
+WHOLE_BODY_RE = re.compile(r"HTTP request data '(?:\w+\.)?(?:req|request|ctx\.request|ctx)\.body'")
+
+
+SENSITIVE_SOURCE_RE = re.compile(
+    r"(?i)'(?:[\w$]+\.)*(?:headers(?![\w.\[])|headers(?:\.|\[['\"])(?:authorization|cookie|set-cookie|x-api-key|proxy-authorization)\b|"
+    r"cookies?(?![\w])|authorization\b|password\w*|passwd|pwd|client_?secret|api_?key|access_?token|refresh_?token|card_?(?:number|no|num)\b|"
+    r"card\b|cvv|cvc|ssn\b|iban\b)[^']*'")
+
+
+def _is_redactor(fn, ctx: Ctx) -> bool:
+    """A same-file helper that masks credential fields: its body names credential keys (directly or through a list / set it reads)."""
+    body = fn.child_by_field_name("body")
+    if body is None:
+        return False
+    decls = {}
+    for d in iter_nodes(ctx.root):
+        if d.type == "variable_declarator" and d.child_by_field_name("name") is not None and d.child_by_field_name("value") is not None:
+            decls.setdefault(node_text(d.child_by_field_name("name"), ctx.src), d.child_by_field_name("value"))
+    seen: set[str] = set()
+    for n in iter_nodes(body, FUNCTION_LIKE):
+        scopes = [n]
+        if n.type == "identifier" and node_text(n, ctx.src) in decls and node_text(n, ctx.src) not in seen:
+            seen.add(node_text(n, ctx.src))
+            scopes = [decls[node_text(n, ctx.src)]]
+        for sc in scopes:
+            for x in iter_nodes(sc):
+                if x.type == "string" and SENSITIVE_NAME_RE.match(node_text(x, ctx.src).strip("'\"`")):
+                    return True
+    return False
+
+
+def _redacted_on_the_way(origin: str, ctx: Ctx) -> bool:
+    """The value travelled through a same-file helper (`-> returned by buildEntry()`) that masks credential fields itself or by
+    calling a masking helper."""
+    for nm in re.findall(r"returned by (\w+)\(\)", origin):
+        for m in ctx.taint.functions.get(nm, []):
+            if _is_redactor(m, ctx):
+                return True
+            body = m.child_by_field_name("body")
+            for c in (iter_nodes(body, FUNCTION_LIKE) if body is not None else []):
+                if c.type == "call_expression" and any(_is_redactor(x, ctx) for x in ctx.taint._local_callees(c)):
+                    return True
+    return False
+
+
 def rule_logs(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
     recv, name = callee(node, ctx.src)
-    if name not in LOG_METHODS or not LOG_RECEIVERS_RE.match(recv):
+    if name not in LOG_METHODS or not (LOG_RECEIVERS_RE.match(recv) or recv.split(".")[0] in ctx.logger_names or
+                                       (recv.startswith("this.") and recv.split(".")[1] in ctx.logger_names)):
         return
     names = []
     for a in call_args(node):
@@ -1324,6 +1594,36 @@ def rule_logs(node, ctx: Ctx, out):
                         if nm == "token" and _is_jwt_claims(ctx, n, init):
                             continue  # decoded JWT claims (NextAuth jwt/session callbacks, getToken, jwt.verify)
                     names.append(nm)
+    if not names:
+        # request fields that are credentials by what they are (headers as a whole, authorization, cookies, card data) reach the log
+        # through objects / helpers
+        scope = ctx.taint.scope_of(node)
+        if scope is not None:
+            taint, aliases = ctx.taint.tainted(scope), ctx.taint.request_aliases(scope)
+            for a in call_args(node):
+                ua = unwrap(a)
+                if ua is not None and ua.type == "call_expression" and any(_is_redactor(m, ctx) for m in ctx.taint._local_callees(ua)):
+                    continue  # logger.info(redact(headers))
+                whole, fields = ctx.taint._value(a, taint, aliases, "any")
+                for o in [whole, *fields.values()]:
+                    if o and SENSITIVE_SOURCE_RE.search(o) and COERCED not in o and "(allow-listed keys)" not in o and                             not _redacted_on_the_way(o, ctx):
+                        out.append(_f("LOG_SENSITIVE_DATA", node, "medium", source=o,
+                                      guard="request headers / credentials / card data passed to the logger without masking",
+                                      sink=f"logs ({recv}.{name})",
+                                      reason="Authorization headers, cookies and card numbers end up in log files and third-party log services. Log selected non-secret fields."))
+                        return
+    if not names:
+        sens_in_file = bool(SENSITIVE_PROP_RE.search(ctx.code))  # credential-like names in the file raise the severity; they are not required
+        # the whole request body (a credentials form) reaches the logger through objects, arrays and helpers
+        for a in call_args(node):
+            o = ctx.taint.taint_at(node, a)
+            if o and WHOLE_BODY_RE.search(o) and not any(
+                    SENSITIVE_NAME_RE.match(k.strip()) for m in re.finditer(r"\(without ([^)]*)\)", o) for k in m.group(1).split(",")):
+                out.append(_f("LOG_SENSITIVE_DATA", node, "medium" if sens_in_file else "low", confidence=1.0 if sens_in_file else 0.5, source=o,
+                              guard="request body (which carries credentials) passed to the logger without masking",
+                              sink=f"logs ({recv}.{name})",
+                              reason="Log pipelines copy secrets to consoles, files and third-party services. Log selected fields, or redact the credentials first."))
+                return
     if names:
         out.append(_f("LOG_SENSITIVE_DATA", node, "medium", source=f"logged value(s): {', '.join(sorted(set(names)))}",
                       guard="secret value passed to the logger without masking", sink=f"logs ({recv}.{name})",
@@ -1353,6 +1653,26 @@ def rule_cors(node, ctx: Ctx, out):
                       reason="Any website can make credentialed requests to this API from a victim's browser and read the responses. List trusted origins."))
 
 
+JWT_GUARD_MODULES = {"express-jwt", "passport", "passport-jwt", "passport-local", "passport-oauth2", "passport-google-oauth20", "express-oauth2-jwt-bearer", "jwks-rsa", "@nestjs/passport", "@nestjs/jwt",
+                     "@fastify/jwt", "fastify-jwt", "koa-jwt", "hono/jwt", "next-auth", "@auth/core", "jwt-decode-verify"}
+JWT_VERIFY_NAMES = {"verify", "jwtVerify", "verifyJwt", "verifyToken", "verifyAsync", "authenticate", "checkJwt", "compactVerify", "flattenedVerify"}
+
+
+def _token_verified(node, tok, ctx: Ctx) -> bool:
+    """The token that is decoded is also handed to a verifying call in this file, or a JWT middleware / auth library is imported."""
+    ns, fns = module_bindings(ctx.root, ctx.src, JWT_GUARD_MODULES)
+    if ns or fns:
+        return True
+    ttxt = re.sub(r"\s+", "", node_text(tok, ctx.src))
+    here = ctx.taint.scope_of(node)
+    for n in iter_nodes(ctx.root):
+        if n.type == "call_expression" and n is not node and ctx.taint.scope_of(n) == here:
+            _, nm = callee(n, ctx.src)
+            if nm in JWT_VERIFY_NAMES and any(ttxt and ttxt == re.sub(r"\s+", "", node_text(a, ctx.src)) for a in call_args(n)):
+                return True
+    return False
+
+
 def rule_jwt(node, ctx: Ctx, out):
     if node.type != "call_expression":
         return
@@ -1365,14 +1685,57 @@ def rule_jwt(node, ctx: Ctx, out):
                 out.append(_f("JWT_VALIDATION_DISABLED", node, "high", source=short(node_text(a, ctx.src), 60),
                               guard="'none' algorithm or expiry check disabled", sink="JWT verification",
                               reason="Unsigned or expired tokens are accepted, so anyone can mint a session for any user."))
+            elif unwrap(a) is not None and unwrap(a).type != "object":
+                # options built in steps / by a helper: what the object holds when it reaches verify()
+                weak = ctx.taint.const_field(node, a, ("ignoreExpiration",))
+                none_alg = next((o for o in (ctx.taint.const_field(node, a, (f"algorithms.{i}",)) for i in range(4))
+                                 if o and re.search(r"['\"]none['\"]", o, re.I)), None)
+                if (weak and any(v == "true" for v, _ in ctx.taint.lit_values(weak))) or none_alg:
+                    out.append(_f("JWT_VALIDATION_DISABLED", node, "high", source=short(node_text(a, ctx.src), 60),
+                                  guard="'none' algorithm or expiry check disabled in the options handed to verify()",
+                                  sink="JWT verification",
+                                  reason="Unsigned or expired tokens are accepted, so anyone can mint a session for any user."))
+    elif name in {"decode", "decodeJwt", "jwtDecode", "jwt_decode"} and args and \
+            (name != "decode" or re.search(r"(?i)^(?:jwt|jsonwebtoken|jose)$", recv)) and \
+            not _token_verified(node, args[0], ctx):
+        # a token read from the request is decoded and trusted: there is no signature check anywhere in this file
+        origin = ctx.taint.taint_at(node, args[0])
+        if origin and not origin.startswith(("error", "lit:", "user-controlled URL", "DOM text", "pasted")):
+            out.append(_f("JWT_VALIDATION_DISABLED", node, "high", source=origin,
+                          guard="token decoded without verifying its signature (no verify call in this file)",
+                          sink=f"JWT decoding ({name})",
+                          reason="decode only reads the claims: anyone can craft a token with any user id or role. Verify the signature with the issuer's key before trusting the claims."))
     elif name in {"sign", "verify"} and re.search(r"(?i)^(?:jwt|jsonwebtoken|jose)$", recv) and len(args) >= 2:
         key = unwrap(args[1])
+        if key is not None and key.type not in {"string", "object"}:
+            # the key is a variable / field / helper result that holds a string literal
+            lit = ctx.taint.const_at(node, key)
+            for txt, _ in ctx.taint.lit_values(lit):
+                val = txt.strip("'\"`")
+                if txt[:1] in "'\"`" and not PLACEHOLDER_RE.match(val) and len(val) >= 6 and not _in_example(node, ctx):
+                    out.append(_f("HARDCODED_SECRET", key, "high", source=f"jwt.{name} key: string literal (value redacted) reaching it through '{short(node_text(key, ctx.src), 40)}'",
+                                  guard="signing key embedded in source", sink="JWT signing / verification",
+                                  reason="Anyone with the source can forge tokens for any user. Load the key from env / a secret store."))
+                    break
         if key is not None and key.type == "string":
             val = node_text(key, ctx.src).strip("'\"`")
             if not PLACEHOLDER_RE.match(val) and len(val) >= 6:
                 out.append(_f("HARDCODED_SECRET", key, "high", source=f"jwt.{name} secret literal (value redacted)",
                               guard="signing key embedded in source", sink="JWT signing / verification",
                               reason="Anyone with the source can forge tokens for any user. Load the key from env / a secret store."))
+    elif (name == "jwtVerify" and len(args) >= 2) or (name == "sign" and args and "SignJWT" in recv):
+        key = unwrap(args[1] if name == "jwtVerify" else args[0])  # jose: key is bytes made from a string
+        for _ in range(2):
+            if key is not None and key.type == "identifier":
+                key = unwrap(_local_value(ctx, key))
+        if key is not None and key.type == "call_expression" and callee(key, ctx.src)[1] in {"encode", "from"} and call_args(key):
+            lit = unwrap(call_args(key)[0])
+            if lit is not None and lit.type == "string":
+                val = node_text(lit, ctx.src).strip("'\"`")
+                if not PLACEHOLDER_RE.match(val) and len(val) >= 6 and not _in_example(node, ctx):
+                    out.append(_f("HARDCODED_SECRET", key, "high", source=f"jose {name} key: string literal (value redacted)",
+                                  guard="signing key embedded in source", sink="JWT signing / verification",
+                                  reason="Anyone with the source can forge tokens for any user. Load the key from env / a secret store."))
     elif name == "createHmac" and len(args) >= 2 and (not recv or recv.split(".")[-1] in ctx.crypto_ns | {"crypto"}):
         key = unwrap(args[1])
         if key is not None and key.type == "string" and _looks_secret(node_text(key, ctx.src)[1:-1]) and \
@@ -1441,6 +1804,203 @@ def rule_exception_leak(node, ctx: Ctx, out):
                                   else f"error '{ename}'.message returned to the client"),
                           guard="internal error details in HTTP response", sink="HTTP response body",
                           reason="Error text and stack traces map files, queries and library versions for an attacker. Log server-side and return a generic error id."))
+
+
+RESPONSE_SENDERS = {"send", "json", "end", "write", "jsonp", "render"}
+
+
+def rule_exception_flow(node, ctx: Ctx, out):
+    """An error object (or its message / stack) reaches the response body through objects and helpers."""
+    if node.type != "call_expression":
+        return
+    recv, name = callee(node, ctx.src)
+    scope = ctx.taint.scope_of(node)
+    if scope is None:
+        return
+    hscope = scope
+    while hscope is not None and hscope is not ctx.root and not ctx.taint._is_handler(hscope) and len(ctx.taint._params(hscope)) != 4:
+        hscope = ctx.taint.scope_of(hscope)
+    hp = ctx.taint._params(hscope) if hscope is not None and hscope is not ctx.root else []
+    resp = {node_text(hp[i], ctx.src) for i in ((2,) if len(hp) == 4 else (1,)) if i < len(hp) and hp[i].type == "identifier"}
+    if name not in RESPONSE_SENDERS or not (recv.split(".")[0] in resp or re.search(r"\b(?:res|response|reply|ctx)\b|getResponse\s*\(", recv)) and \
+            not (name == "json" and recv in {"Response", "NextResponse"}):
+        return
+    taint = ctx.taint.tainted(scope, "err")
+    best = None
+    for a in call_args(node):
+        w, f = ctx.taint._value(a, taint, set(), "err")
+        for o in [w] + list(f.values()):
+            if o and (best is None or ("error stack" in o and "error stack" not in best)):
+                best = o
+    if best is None:
+        return
+    cond = enclosing(node, {"if_statement", "ternary_expression"})
+    if cond is not None and DEV_GUARD_RE.search(node_text(cond, ctx.src)[:200]):
+        return
+    out.append(_f("EXCEPTION_DETAILS_IN_RESPONSE", node, "medium" if "error stack" in best else "low",
+                  source=f"{best} returned to the client", guard="internal error details in HTTP response",
+                  sink="HTTP response body",
+                  reason="Error text and stack traces map files, queries and library versions for an attacker. Log server-side and return a generic error id."))
+
+
+def rule_random_flow(node, ctx: Ctx, out):
+    """A value derived from Math.random() (through helpers, loops, string building) is stored in a security-named variable."""
+    if node.type == "variable_declarator":
+        name_node, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+    elif node.type == "assignment_expression":
+        name_node, value = node.child_by_field_name("left"), node.child_by_field_name("right")
+    else:
+        return
+    if name_node is None or value is None or name_node.type not in {"identifier", "member_expression"}:
+        return
+    nm = node_text(name_node, ctx.src).split(".")[-1]
+    if not RANDOM_SECURITY_RE.search(nm) or RANDOM_BENIGN_RE.search(nm):
+        return
+    scope = ctx.taint.scope_of(node)
+    if scope is None:
+        return
+    if re.search(r"(?i)(?:events?|list|items?|count|total|length)$", nm):
+        return
+    origin = ctx.taint.taint_at(value, value, "rand")
+    if not origin or not origin.startswith("Math.random()"):
+        return
+    m = re.match(r"Math\.random\(\) at line (\d+)", origin)
+    line = int(m.group(1)) if m else line_of(node)
+    anchor = next((n for n in iter_nodes(ctx.root) if n.type == "call_expression" and line_of(n) == line and
+                   node_text(n, ctx.src).replace(" ", "").startswith("Math.random()")), node)
+    out.append(_f("INSECURE_RANDOM", anchor, "medium", source=f"{origin} -> stored in '{nm}'",
+                  guard="non-cryptographic PRNG for a secret/token value", sink="token / secret generation",
+                  reason="Math.random() is predictable; tokens, codes and passwords built from it can be guessed. Use crypto.randomBytes / randomUUID / getRandomValues."))
+
+
+MASS_WRITE_METHODS = {"update", "updateOne", "updateMany", "create", "createMany", "insert", "insertOne", "insertMany",
+                      "save", "upsert", "findByIdAndUpdate", "findOneAndUpdate", "bulkCreate", "build", "merge", "patch"}
+MASS_PAYLOAD_KEYS = {"data", "$set", "set", "values", "update", "doc"}
+MASS_SENSITIVE_RE = re.compile(r"(?i)\b(?:role|roles|is_?admin|admin|is_?staff|is_?superuser|permissions?|privileges?|"
+                               r"email_?verified|is_?verified|credit_?balance|balance|account_?type|owner_?id|tenant_?id|"
+                               r"password_?hash|is_?owner)\b")
+ORM_MODULES = {"@prisma/client", "prisma", "mongoose", "sequelize", "sequelize-typescript", "typeorm", "knex", "drizzle-orm", "objection",
+               "@mikro-orm/core", "mongodb", "@nestjs/mongoose", "@nestjs/typeorm", "bookshelf", "waterline", "@typegoose/typegoose",
+               "slonik", "kysely", "pg", "mysql", "mysql2", "sqlite3", "better-sqlite3", "mssql", "oracledb", "mariadb", "pg-promise",
+               "@libsql/client", "@vercel/postgres", "@neondatabase/serverless", "postgres", "sql.js", "tedious", "@planetscale/database",
+               "@databases/pg", "@databases/mysql", "@databases/sqlite", "node:sqlite", "bun:sqlite", "sqlite", "@electric-sql/pglite"}
+
+
+HTTP_CLIENT_MODULES = {"undici", "node-fetch", "got", "axios", "ky", "needle", "superagent", "request", "cross-fetch", "isomorphic-fetch",
+                       "ofetch", "wretch", "phin", "bent", "node:http", "node:https", "http", "https", "make-fetch-happen", "follow-redirects",
+                       "request-promise", "request-promise-native", "undici-types", "@sindresorhus/fetch"}
+LOGGER_FACTORIES = {"pino", "createLogger", "getLogger", "bunyan", "log4js", "consola", "signale", "Logger", "createConsola"}
+LOGGER_MODULES = {"pino", "winston", "bunyan", "log4js", "consola", "signale", "loglevel", "electron-log", "pino-http", "debug", "roarr"}
+
+
+def _logger_variables(root, src: bytes) -> set[str]:
+    """Names bound to a logger object: `const x = pino(...)`, `winston.createLogger(...)`, `new Logger(...)`, or a default import of a
+    logging library."""
+    names: set[str] = set()
+    ns, fns = module_bindings(root, src, LOGGER_MODULES)
+    names |= ns
+    for n in iter_nodes(root):
+        if n.type == "variable_declarator":
+            nm, v = n.child_by_field_name("name"), unwrap(n.child_by_field_name("value"))
+            if nm is not None and nm.type == "identifier" and v is not None and v.type in {"call_expression", "new_expression"}:
+                recv, fname = callee(v, src)
+                if fname in LOGGER_FACTORIES or fname in fns or recv.split(".")[0] in ns or fname == "child" and recv.split(".")[0] in names:
+                    names.add(node_text(nm, src))
+    return names
+
+
+DATA_TYPE_RE = re.compile(r"(?:Repository|Model|PrismaService|PrismaClient|EntityManager|Collection|DataSource|Knex|Sequelize|Connection|Database|Db)\b")
+
+
+def _orm_variables(ctx: Ctx) -> set[str]:
+    """Names bound (transitively) to an ORM / query-builder object or model in this file, plus names whose declared type is a data-access type."""
+    cached = ctx.__dict__.get("_orm_vars")
+    if cached is not None:
+        return cached
+    names = set(ctx.orm_ns) | set(ctx.orm_fns)
+    decls = [n for n in iter_nodes(ctx.root) if n.type == "variable_declarator" and n.child_by_field_name("value") is not None
+             and n.child_by_field_name("name") is not None and n.child_by_field_name("name").type == "identifier"]
+    for _ in range(3):
+        for d in decls:
+            nm = node_text(d.child_by_field_name("name"), ctx.src)
+            if nm in names:
+                continue
+            if any(i.type == "identifier" and node_text(i, ctx.src) in names for i in iter_nodes(d.child_by_field_name("value"))):
+                names.add(nm)
+    for n in iter_nodes(ctx.root):  # constructor(private readonly users: Repository<User>) / users: Model<User> = ...
+        if n.type in {"required_parameter", "optional_parameter", "public_field_definition"}:
+            tn = n.child_by_field_name("type")
+            nm = n.child_by_field_name("pattern") or n.child_by_field_name("name")
+            if tn is not None and nm is not None and DATA_TYPE_RE.search(node_text(tn, ctx.src)):
+                names.add(node_text(nm, ctx.src))
+    ctx.__dict__["_orm_vars"] = names
+    return names
+
+
+def _writes_to_record(node, ctx: Ctx, recv: str, name: str) -> bool:
+    """The write goes to a data-access object: the receiver is (derived from) an ORM / query-builder import, a model class imported from a
+    sibling module, or a member typed as a repository / model. A service or cache object does not qualify."""
+    if name == "assign" and recv == "Object":
+        return True  # Object.assign(target, request.body): the target is whatever record the handler is updating
+    parts = recv.split(".")
+    root = parts[1] if parts[0] == "this" and len(parts) > 1 else parts[0]
+    if root in _orm_variables(ctx):
+        return True
+    if name in {"create", "update", "upsert", "createMany", "updateMany"} and len(parts) >= 2 and call_args(node):
+        a0 = unwrap(call_args(node)[0])  # Prisma shape: <client>.<model>.update({ where, data }), reached through a context object
+        if a0 is not None and a0.type == "object" and "data" in object_props(a0, ctx.src) and re.search(r"(?i)(?:^|\.)(?:\w*prisma\w*|db|orm|database|models?|\w+db)(?:\.|$)", recv):
+            return True
+    if root[:1].isupper() and re.search(r"(?:import\s+(?:[^;]*[\s,{])?" + re.escape(root) + r"[\s,}][^;]*from\s*['\"]\.{1,2}/|"
+                                        r"(?:const|let|var)\s+" + re.escape(root) + r"\s*=\s*require\(\s*['\"]\.{1,2}/)", ctx.code):
+        return True
+    return False
+
+
+WHOLE_REQUEST_RE = re.compile(r"'(?:\w+\.)*(?:body|payload)'|request parameter '\w+' \(@(?:Body|Query)|Server Action argument|"
+                              r"GraphQL resolver argument|tRPC procedure input|'(?:\w+\.)*(?:formData|json)\(\)'")
+
+
+def rule_mass_assignment(node, ctx: Ctx, out):
+    """The whole request body (not a copy of allow-listed fields) is written to a record whose schema has privileged columns."""
+    if node.type != "call_expression":
+        return
+    recv, name = callee(node, ctx.src)
+    args = call_args(node)
+    if not args or not (name in MASS_WRITE_METHODS and recv and recv.split(".")[-1] not in {"res", "response", "console", "Object"}
+                        or (name == "assign" and recv == "Object" and len(args) >= 2)):
+        return
+    fn_here = enclosing(node, FUNCTION_LIKE)
+    reg = fn_here.parent if fn_here is not None else None
+    admin_only = reg is not None and reg.type == "arguments" and reg.parent is not None and reg.parent.type == "call_expression" and (
+        re.search(r"(?i)admin", node_text(reg.parent.child_by_field_name("function"), ctx.src)) is not None)
+    privileged = bool(MASS_SENSITIVE_RE.search(ctx.code)) and not admin_only  # administrators write privileged columns on purpose: low
+    if not _writes_to_record(node, ctx, recv, name):
+        return  # only a write straight into a model / repository counts, not a call into another layer
+    scope = ctx.taint.scope_of(node)
+    if scope is None:
+        return
+    taint, aliases = ctx.taint.tainted(scope), ctx.taint.request_aliases(scope)
+    cands = []
+    for a in (args[1:] if name == "assign" else args):
+        u = unwrap(a)
+        if u is not None and u.type == "object":
+            props = object_props(u, ctx.src)
+            cands += [props[k] for k in MASS_PAYLOAD_KEYS if k in props]
+            cands += [c.named_children[0] for c in u.children if c.type == "spread_element" and c.named_children]
+        elif u is not None:
+            cands.append(u)
+    for c in cands:
+        if c.type == "member_expression" and not re.search(r"(?:body|payload)$", node_text(c, ctx.src)):
+            continue  # one field of the body, not the whole of it
+        o = ctx.taint._value(c, taint, aliases, "any")[0]
+        dropped = [k.strip() for m in re.finditer(r"\(without ([^)]*)\)", o or "") for k in m.group(1).split(",")]
+        if o and WHOLE_REQUEST_RE.search(o) and COERCED not in o and not any(MASS_SENSITIVE_RE.search(k) for k in dropped) and "(allow-listed keys)" not in o:
+            out.append(_f("MASS_ASSIGNMENT_ROLE", node, "medium" if privileged else "low", confidence=1.0 if privileged else 0.5, source=o,
+                          guard="the whole request body is written to the record (no allow-list of fields)",
+                          sink=f"record write ({name})",
+                          reason=("A caller can send role / admin / balance / verification fields along with the allowed "
+                                  "ones and set them. Copy an explicit list of fields instead of spreading the body.")))
+            return
 
 
 def rule_secrets(node, ctx: Ctx, out):
@@ -1587,11 +2147,153 @@ def _server_checks_client_cert(node, ctx) -> bool:
         re.search(r"\brequestCert\s*:\s*true\b", node_text(obj, ctx.src)))
 
 
+def _consumed_hardened(node, ctx: Ctx, field: str) -> bool:
+    """The literal at `node` is part of an options object that is handed on (variable / helper result) to calls in this file,
+    and at every such call the value that actually arrives for `field` is NOT this literal (it was overwritten on the way)."""
+    obj = node.parent
+    if obj is None or (obj.parent is not None and obj.parent.type == "arguments"):
+        return False  # an inline literal argument: nothing can change it
+    here = line_of(node)
+    seen = False
+    for n in iter_nodes(ctx.root):
+        if n.type not in {"call_expression", "new_expression"} or ctx.taint._local_callees(n):
+            continue  # same-file helpers only pass the options along; the consumer is the library call
+        for a in call_args(n):
+            ua = unwrap(a)
+            if ua is None or ua.type not in {"identifier", "call_expression", "member_expression"}:
+                continue
+            origin = ctx.taint.const_field(n, a, (field,))
+            if not origin:
+                continue
+            seen = True
+            if any(ln == here and v == "false" for v, ln in ctx.taint.lit_values(origin)):
+                return False
+    return seen
+
+
+SESSION_COOKIE_RE = re.compile(r"(?i)sess|sid\b|^sid|token|auth|jwt|login|remember|refresh|connect\.sid")
+
+
+def rule_cookie_flow(node, ctx: Ctx, out):
+    """`reply.setCookie('sid', v, opts)` / `res.cookie('session', v, opts)` where `opts` is built in this file (literal, variable,
+    helpers) and, once all its steps are applied, has no httpOnly or has httpOnly:false."""
+    if node.type != "call_expression":
+        return
+    recv, name = callee(node, ctx.src)
+    args = call_args(node)
+    if len(args) < 3 or not (name == "setCookie" or (name == "cookie" and re.search(r"(?i)\b(?:res|response|reply)\b", recv))):
+        return
+    if unwrap(args[2]) is not None and unwrap(args[2]).type == "object":
+        return  # options written inline at the call are judged by the cookie-attribute rules; this rule follows options built elsewhere
+    cname = ctx.taint.const_at(node, args[0])
+    names = [v.strip("'\"`") for v, _ in ctx.taint.lit_values(cname)]
+    if not names or not all(SESSION_COOKIE_RE.search(n) for n in names):
+        return
+    fields = ctx.taint.const_fields(node, args[2])
+    if fields is None:
+        return
+    http_only = {v for v, _ in ctx.taint.lit_values(fields.get("httpOnly"))} if "httpOnly" in fields else set()
+    if "httpOnly" in fields and http_only - {"false", "0"}:
+        return  # set to true, or to a value computed at run time
+    out.append(_f("INSECURE_COOKIE", node, "medium", source=f"cookie '{names[0]}' options: httpOnly " +
+                  ("false" if http_only else "not set"), guard="session cookie readable from JavaScript",
+                  sink="browser cookie", reason="Without httpOnly any XSS can read the session cookie; secure keeps it off plain HTTP."))
+
+
+CONNECT_APIS = {"knex", "createConnection", "createPool", "createPoolCluster", "Pool", "Client", "Sequelize", "DataSource", "createClient",
+                "Redis", "IORedis", "connect", "MongoClient", "Connection", "createDataSource", "Cluster"}
+
+
+def rule_hardcoded_conn(node, ctx: Ctx, out):
+    """A client / pool / ORM is created with connection settings that were assembled elsewhere in the file (constants,
+    spreads, helpers) and, at the call, carry a string literal as the password."""
+    if node.type not in {"call_expression", "new_expression"}:
+        return
+    recv, name = callee(node, ctx.src)
+    args = call_args(node)
+    if name not in CONNECT_APIS or not args or unwrap(args[0]) is None or unwrap(args[0]).type == "string":
+        return
+    fields = ctx.taint.const_fields(node, args[0], allow_unknown=True)  # a literal default ships with the code even if a caller may override it
+    if not fields:
+        return
+    span = (node.start_byte, node.end_byte)
+    for key, origin in sorted(fields.items()):
+        if key.split(".")[-1].lower() not in {"password", "passwd", "pwd"}:
+            continue
+        for lit, ln in ctx.taint.lit_values(origin):
+            if lit[:1] in "'\"`" and len(lit.strip("'\"`")) >= 1 and not re.search(r"\$\{|\{\{", lit) and                     not (node.start_point[0] + 1 <= ln <= node.end_point[0] + 1 and lit in {node_text(x, ctx.src) for x in iter_nodes(node) if x.type == "string"}):
+                fallback = _is_fallback_literal(ctx, lit, ln)  # `opts.password || env.PW || 'root'`: still shipped with the code
+                out.append(_f("HARDCODED_SECRET", node, "high",
+                              source=f"{name}(...): '{key}' is a string literal defined at line {ln} (value redacted)" +
+                              (" and used as the default when no configuration is given" if fallback else ""),
+                              guard="database / service password embedded in source", sink="connection settings",
+                              reason="The password ships with the code and every clone of the repository. Read it from the environment or a secret store."))
+                return
+
+
+def _is_fallback_literal(ctx: Ctx, lit: str, line: int) -> bool:
+    """The string literal at `line` is the right-hand side of `||` / `??` (a default used when nothing is configured)."""
+    for n in iter_nodes(ctx.root):
+        if n.type == "string" and n.start_point[0] + 1 == line and node_text(n, ctx.src) == lit:
+            par = n.parent
+            if par is not None and par.type == "binary_expression" and par.child_by_field_name("right") == n and                     node_text(par.child_by_field_name("operator"), ctx.src) in {"||", "??"}:
+                return True
+    return False
+
+
+def _hardened_before_use(node, ctx: Ctx, field: str) -> bool:
+    """The object literal holding `field: <insecure>` is bound to a variable, and a later unconditional statement in the same
+    function overwrites `<variable>.<field>` with something other than the insecure literal (so what reaches the client /
+    agent is the hardened value)."""
+    obj = node.parent
+    holder = obj.parent if obj is not None else None
+    while holder is not None and holder.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
+        holder = holder.parent
+    var = None
+    if holder is not None and holder.type == "variable_declarator":
+        var = node_text(holder.child_by_field_name("name"), ctx.src)
+    elif holder is not None and holder.type == "assignment_expression":
+        var = node_text(holder.child_by_field_name("left"), ctx.src)
+    if not var or not re.fullmatch(r"[\w.$]+", var):
+        return False
+    scope = ctx.taint.scope_of(node)
+    body = scope.child_by_field_name("body") or scope if scope is not None else None
+    if body is None:
+        return False
+    target = f"{var}.{field}"
+    for n in iter_nodes(body, FUNCTION_LIKE):
+        if n.type == "assignment_expression" and n.start_byte > holder.end_byte and                 re.sub(r"\s+", "", node_text(n.child_by_field_name("left"), ctx.src)) == target and                 not ctx.taint._conditional(n):
+            right = ctx.taint.const_at(n, n.child_by_field_name("right"))
+            if "false" not in {v for v, _ in ctx.taint.lit_values(right)} or not right:
+                return True
+    return False
+
+
+def _assigned_later(node, ctx: Ctx, target: str) -> bool:
+    """A later unconditional statement of the same function assigns `target` something other than false."""
+    scope = ctx.taint.scope_of(node)
+    body = (scope.child_by_field_name("body") or scope) if scope is not None else None
+    for n in iter_nodes(body, FUNCTION_LIKE) if body is not None else []:
+        if n.type == "assignment_expression" and n.start_byte > node.end_byte and                 re.sub(r"\s+", "", node_text(n.child_by_field_name("left"), ctx.src)) == target and not ctx.taint._conditional(n)                 and node_text(n.child_by_field_name("right"), ctx.src).strip() != "false":
+            return True
+    return False
+
+
 def rule_props(node, ctx: Ctx, out):
     """Object-literal security settings: rejectUnauthorized:false, insecure cookies."""
     if node.type == "pair":
         key = node_text(node.child_by_field_name("key"), ctx.src).strip("'\"")
         val = node_text(node.child_by_field_name("value"), ctx.src).strip()
+        if key == "rejectUnauthorized" and val != "false" and node.child_by_field_name("value").type in {"identifier", "member_expression", "call_expression", "unary_expression", "ternary_expression"}:
+            lit = ctx.taint.const_at(node, node.child_by_field_name("value"))  # rejectUnauthorized: allowSelfSigned (const false)
+            vals = {v for v, _ in ctx.taint.lit_values(lit)}
+            if vals == {"false"} and not _hardened_before_use(node, ctx, key):
+                out.append(_f("CERT_VALIDATION_DISABLED", node, "high", source=f"rejectUnauthorized: {short(val, 30)} (always false)",
+                              guard="TLS certificate not validated", sink="outbound TLS connection",
+                              reason="Anyone on the network path can impersonate the server and read or change the traffic, including credentials."))
+            return
+        if key == "rejectUnauthorized" and val == "false" and (_hardened_before_use(node, ctx, key) or _consumed_hardened(node, ctx, key)):
+            return
         if key == "rejectUnauthorized" and val == "false":
             cond = enclosing(node, {"if_statement", "ternary_expression"})
             head = cond.child_by_field_name("condition") if cond is not None else None
@@ -1614,6 +2316,10 @@ def rule_props(node, ctx: Ctx, out):
     elif node.type == "assignment_expression":
         left = node_text(node.child_by_field_name("left"), ctx.src).replace(" ", "")
         right = node_text(node.child_by_field_name("right"), ctx.src).strip("'\"` ")
+        if left.endswith(".rejectUnauthorized") and right == "false" and not ctx.taint._conditional(node) and                 not _assigned_later(node, ctx, left):
+            out.append(_f("CERT_VALIDATION_DISABLED", node, "high", source=f"{left} = false", guard="TLS certificate not validated",
+                          sink="outbound TLS connection",
+                          reason="Anyone on the network path can impersonate the server and read or change the traffic, including credentials."))
         if left.endswith("NODE_TLS_REJECT_UNAUTHORIZED") and right == "0":
             out.append(_f("CERT_VALIDATION_DISABLED", node, "high", source="NODE_TLS_REJECT_UNAUTHORIZED = '0'",
                           guard="TLS validation disabled for the whole process", sink="every outbound TLS connection",
@@ -1628,23 +2334,30 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
     has = {
         "cmd": bool(ctx.cp_ns or ctx.cp_fns),
         "cmd2": bool(ctx.cp_promised_fns or ctx.cp_promised_ns or ctx.xlib_ns or ctx.xlib_fns or "require(" in code),
-        "sql": bool(SQL_KEYWORD_RE.search(code)),
+        "sql": bool(SQL_KEYWORD_RE.search(code)) or bool(set(re.findall(r"(\w+)\s*\(", code)) & SQL_METHODS) or "literal(" in code,
         "sqlc": "graphql" in code.lower() or "aws-sdk" in code,
         "mongo": any(f".{m}(" in code for m in MONGO_METHODS),
-        "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns or ctx.pathlib_ns or ctx.cp_ns or ctx.cp_fns) or "sendFile" in code or "download(" in code
+        "fs": bool(ctx.fs_ns or ctx.fs_fns or ctx.dirlib_ns or ctx.dirlib_fns or ctx.pathlib_ns or ctx.cp_ns or ctx.cp_fns) or "sendFile" in code or "download(" in code or "Bun." in code or "Deno." in code
               or "require(" in code or ".pdf(" in code or ".screenshot(" in code,
         "http": any(k in code for k in ("WebSocket", "new ws(", "EventSource", "fetch(", "axios", "got(", "got.", "http.", "https.", "needle", "superagent", "ky(", "ky.", "request(",
                                         "fromURL(", ".goto(", ".navigate(")),
-        "redirect": "redirect" in code or "location" in code,
+        "redirect": "redirect" in code or "location" in code or "Redirect" in code,
         "html": any(k in code for k in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "dangerouslySetInnerHTML", ".send(", ".write(", ".end(", "bypassSecurityTrust",
                                         ".html(", "$(", "jQuery(", ".append(", ".replaceWith(",
                                         "createContextualFragment", "trustAs", "text/html", "JSDOM", "setAttribute", "importScripts",
                                         "Worker(", ".attr(", "history", "router")),
         "merge": bool(ctx.lodash_ns or ctx.lodash_fns) or "merge" in code or "extend(" in code,
     }
+    if os.environ.get("VETGATE_NO_PREFILTER"):  # test hook: every rule runs on every node (findings must not change)
+        has = {k: True for k in has}
+    xfile_rule = None
+    if ctx.taint.xf is not None:  # imports project files: a call may hand request data to a sink in another file
+        from .xfile import rule_xfile as xfile_rule
     for n in iter_nodes(root):
         t = n.type
         if t in {"call_expression", "new_expression"}:
+            if xfile_rule is not None:
+                xfile_rule(n, ctx, out)
             if has["cmd"]:
                 rule_cmd(n, ctx, out)
             if has["cmd2"]:
@@ -1672,6 +2385,10 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             rule_weak_crypto(n, ctx, out)
             rule_random(n, ctx, out)
             rule_logs(n, ctx, out)
+            rule_exception_flow(n, ctx, out)
+            rule_cookie_flow(n, ctx, out)
+            rule_hardcoded_conn(n, ctx, out)
+            rule_mass_assignment(n, ctx, out)
             rule_cors(n, ctx, out)
             rule_jwt(n, ctx, out)
         elif t == "assignment_expression":
@@ -1679,6 +2396,15 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
                 rule_dom_xss(n, ctx, out)
             rule_proto_pollution(n, ctx, out)
             rule_props(n, ctx, out)
+            if "Math.random" in code:
+                rule_random_flow(n, ctx, out)
+        elif t == "return_statement":
+            rule_xss_return(n, ctx, out)
+            if has["redirect"]:
+                rule_redirect_return(n, ctx, out)
+        elif t == "variable_declarator":
+            if "Math.random" in code:
+                rule_random_flow(n, ctx, out)
         elif t == "jsx_attribute":
             rule_dom_xss(n, ctx, out)
         elif t == "catch_clause" or t in {"arrow_function", "function_expression", "function", "function_declaration",
@@ -1693,3 +2419,26 @@ def analyze(root, src: bytes, i18n: bool = False, **_) -> list[dict]:
             if has["html"] or "dangerouslySetInnerHTML" in code:
                 rule_xss_extra(n, ctx, out)
     return out
+
+
+# ---- sink-specific sanitizers: each rule declares which kind of sink it reports; a value cleaned for another kind stays tainted
+RULE_SINK_KINDS = {"rule_cmd": "cmd", "rule_cmd_libs": "cmd", "rule_code_injection": "code", "rule_sql": "sql", "rule_sql_clients": "sql",
+                   "rule_nosql": "nosql", "rule_path": "path", "rule_ssrf": "ssrf", "rule_redirect": "redirect", "rule_redirect_return": "redirect",
+                   "rule_xss_response": "xss", "rule_xss_return": "xss", "rule_dom_xss": "xss", "rule_xss_extra": "xss"}
+
+
+def _with_sink_kind(fn, kind):
+    def wrapper(node, ctx, out):
+        saved, saved_active = ctx.taint.sink_kind, ACTIVE_SINK["kind"]
+        ctx.taint.sink_kind = ACTIVE_SINK["kind"] = kind
+        try:
+            return fn(node, ctx, out)
+        finally:
+            ctx.taint.sink_kind, ACTIVE_SINK["kind"] = saved, saved_active
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
+
+for _name, _kind in RULE_SINK_KINDS.items():
+    if _name in globals():
+        globals()[_name] = _with_sink_kind(globals()[_name], _kind)

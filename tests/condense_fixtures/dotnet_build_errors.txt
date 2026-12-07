@@ -1,0 +1,21 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+C:\proj\dn_ce\Lib\Bad.cs(4,29): error CS0103: The name 'undefinedVar' does not exist in the current context [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(5,33): error CS0029: Cannot implicitly convert type 'string' to 'int' [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(5,48): error CS0029: Cannot implicitly convert type 'int' to 'string' [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(6,28): error CS0117: 'Calc' does not contain a definition for 'Nope' [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(7,54): warning CS8602: Dereference of a possibly null reference. [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(8,43): warning CS8600: Converting null literal or possible null value to non-nullable type. [C:\proj\dn_ce\Lib\Lib.csproj]
+
+Build FAILED.
+
+C:\proj\dn_ce\Lib\Bad.cs(7,54): warning CS8602: Dereference of a possibly null reference. [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(8,43): warning CS8600: Converting null literal or possible null value to non-nullable type. [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(4,29): error CS0103: The name 'undefinedVar' does not exist in the current context [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(5,33): error CS0029: Cannot implicitly convert type 'string' to 'int' [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(5,48): error CS0029: Cannot implicitly convert type 'int' to 'string' [C:\proj\dn_ce\Lib\Lib.csproj]
+C:\proj\dn_ce\Lib\Bad.cs(6,28): error CS0117: 'Calc' does not contain a definition for 'Nope' [C:\proj\dn_ce\Lib\Lib.csproj]
+    2 Warning(s)
+    4 Error(s)
+
+Time Elapsed 00:00:01.06

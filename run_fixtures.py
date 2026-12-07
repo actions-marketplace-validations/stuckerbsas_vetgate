@@ -53,7 +53,8 @@ def check_fixture(path: Path, lang) -> list[str]:
             expected |= {(i, r.strip()) for r in em.group(1).split(",")}
     source = path.read_bytes()
     findings, _ = lang.analyze(path, source, list(lang.FOCUSES), ALL_OPTIONS)
-    findings = finalize(path, findings, "low", source)
+    ms = re.search(r"FIXTURE-MIN-SEVERITY:\s*(low|medium|high)", text)  # taint-decision fixtures: dynamic-string hints (low) are not judged
+    findings = finalize(path, findings, ms.group(1) if ms else "low", source)
     actual = {(f["line"], f["rule"]) for f in findings if f["rule"] in owned}
     errors = [f"{lang.NAME}/{path.name}:{ln}: MISSED {r} (false negative)" for ln, r in sorted(expected - actual)]
     errors += [f"{lang.NAME}/{path.name}:{ln}: UNEXPECTED {r} (false positive)" for ln, r in sorted(actual - expected)]

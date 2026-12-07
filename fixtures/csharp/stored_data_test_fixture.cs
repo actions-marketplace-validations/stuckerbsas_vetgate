@@ -25,7 +25,7 @@ public class StoredDataHandler : IHttpHandler
 
                 string name = reader.GetString(0);
                 var searcher = new DirectorySearcher("(cn=" + name + ")"); // EXPECT: LDAP_INJ
-                var escaped = new DirectorySearcher("(cn=" + EscapeLdap(name) + ")");
+                var escaped = new DirectorySearcher("(cn=" + EscapeLdap(name) + ")"); // EXPECT: LDAP_INJ (low: escape helper body not visible)
 
                 XmlNode node = null;
                 node.SelectNodes("//users/user[name='" + name + "']"); // EXPECT: XPATH_INJ

@@ -564,3 +564,22 @@ def test_php_redos_variable_subject_checked_by_the_same_preg_match(tmp_path):
 def test_php_redos_constant_variable_stays_quiet(tmp_path):
     code = "$q = 'aaaa!';\nif (preg_match('/^(a+)+$/', $q)) { echo 'ok'; }\n"
     assert phpf(tmp_path, code, "REDOS") == []
+
+
+def _conn_pw_findings(tmp_path, rel):
+    from vetgate.languages import nodejs
+    code = ("const knex = require('knex');\n"
+            "const opts = { password: process.env.DB_PASSWORD || 'root' };\n"
+            "const db = knex({ client: 'mysql2', connection: { host: 'h', password: opts.password } });\n")
+    f = tmp_path / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(code)
+    findings, _ = nodejs.analyze(f, code.encode(), ["security"], {})
+    return [x for x in findings if x["rule"] == "HARDCODED_SECRET"]
+
+
+def test_js_connection_password_fallback_is_high_in_app_code_low_in_tooling(tmp_path):
+    app = _conn_pw_findings(tmp_path, "src/db.js")
+    tool = _conn_pw_findings(tmp_path, "scripts/db.js")
+    assert [f["severity"] for f in app] == ["high"]
+    assert [f["severity"] for f in tool] == ["low"]

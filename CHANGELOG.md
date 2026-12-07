@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.13.0 (2026-12-07)
+Two things in one release: deeper security analysis (cross-file taint, PostgreSQL), and a set of local, deterministic tools that help a coding agent work in a repo for less, installed with one command.
+
+**Setup**
+- `vetgate init [repo]`: builds the code graph and the duplicate-helper index, installs git hooks that keep both fresh, keeps `.vetgate/` out of git, adds the Claude Code hooks (post-edit gate, pre-edit duplicate check), the graph MCP server (`.mcp.json`) and a `vetgate` skill. Safe to re-run; a hook already present in user, project or local settings is not added twice; a settings file that does not parse is left untouched. `--local`, `--dry-run`.
+
+**Security**
+- Cross-file taint for C#, JavaScript/TypeScript and PHP: summaries, export and type indexes, caller review, work budgets. Blind validation set: 61% of cross-file flaws found (from 17% on the first exam), one more false alarm.
+- PostgreSQL: Npgsql batch / `CreateCommand` / `COPY` sinks and DTO, builder, getter and claim flows (C#); pg-format, query builders, `COPY` streams and middleware flows (Node). Blind validation: 58% -> 85% found, 1 false alarm in 20.
+- C#, Node.js and PHP precision and breadth passes: sink-class-aware sanitizers and guards, value flow through settings, helpers and lists, credential and certificate-validation forms, more input channels (minimal APIs, WCF, Nancy, ServiceStack, h3, tRPC, socket.io, queue jobs).
+- C# `SQL_INJ`: a `FormattableString` built in a helper (by return type) or a typed local, passed to `SqlQuery` / `FromSql` / `ExecuteSql`, is parameterized and quiet. `CERT_VALIDATION_DISABLED`: an `SslStream` that accepts any certificate on a socket connected only to loopback is `low`.
+- `BROAD_CATCH_SILENT_RETURN` fires only when the catch grants (`true`, an allow value, `next()` or the unchecked input); a catch that fails closed is quiet.
+
+**Agent tools**
+- `vetgate graph`: language-neutral code graph (SQLite, incremental): `where`, `callers`, `callees`, `file`, `route`, `table`, `path` (UI -> route -> handler -> table), `tests`, `suspects` (failing test -> files), batch `q`, exact lines and budgeted snippets. `table T` lists the table's migrations (each change at its own line) and where a new migration goes. MCP server, git hooks, staleness guard. In an A/B on real tasks: same quality, 15% lower cost, half the turns.
+- `vetgate dupes` and a pre-edit hook that stops an edit adding a function that already exists, once, and names the one to reuse (88-90% correct stops on two real repos, ~2% of edits stopped). `vetgate dupes stats` reads the local usage log.
+- `vetgate run -- <command>`: condensed build/test output with the full log kept.
+- `vetgate sessions`: search over past Claude Code transcripts (SQLite FTS5, redaction, optional summaries).
+- `vetgate rules split`: moves long CLAUDE.md rule detail into path-scoped `.claude/rules/` files. Not measured yet.
+- `vetgate memory`: experimental; no measured gain, off by default.
+
 ## 0.12.0 (2026-12-04)
 Recall pass on single-file gaps, measured against CodeQL's test cases: C# 72% -> 93% recall and 86% -> 90% precision; JS 58% -> 70% recall at 92% precision. Calibration over 35 real repositories: 686 -> 699 findings; 12 of the new ones are in deliberately vulnerable applications and 1 is a reviewed Zip Slip in a build script.
 - C#: Zip Slip (under `PATH_TRAVERSAL`), new sinks for `OPEN_REDIRECT` (`Server.Transfer`, `RedirectToPage`, low), `XSS_RAW_HTML`, `LDAP_INJ`, `XPATH_INJ`, `CODE_INJECTION`; hard-coded key bytes and `Membership.GeneratePassword` (low); database-reader values reaching XSS / LDAP / XPath sinks (low); `LOG_SENSITIVE_DATA` through getters. WebForms `.aspx` / `.ascx` / `.master`: `<%= Request... %>` is `XSS_RAW_HTML`.

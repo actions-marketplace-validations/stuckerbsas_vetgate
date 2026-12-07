@@ -4,6 +4,7 @@ security: NOSQL_INJ, JWT_VALIDATION_DISABLED, CORS_PERMISSIVE, INSECURE_COOKIE, 
 debug:    SECURITY_BYPASS_TODO, TEST_STUB_LEAK (low)
 """
 import re
+from functools import lru_cache
 
 from ... import redos
 from ...core import make_finding, short
@@ -28,6 +29,9 @@ AUTH_COOKIE_RE = re.compile(r"(?i)sess|token|auth|jwt|sid|remember|login|refresh
 
 
 def _f(rule, node, sev, module, **kw):
+    if ("checked by guard helper" in str(kw.get("source", "")) or "queue job argument" in str(kw.get("source", ""))) \
+            and sev in {"high", "medium"}:
+        sev = "low"  # an unrecognised same-file validator ran between the source and this sink
     f = make_finding(rule, line_of(node), severity=sev, **kw)
     f["module"] = module
     return f
@@ -55,6 +59,14 @@ def _is_false(n, src):
 
 
 # ------------------------------------------------------------------ NOSQL_INJ
+def _unscalared(t: TaintAnalyzer, node):
+    """Description of a request-data fact that was not forced to a scalar (cast, strval, is_string guard)."""
+    for desc, _lead in t.comp_of(node).values():
+        if "scalar-checked" not in desc:
+            return desc
+    return None
+
+
 def _nosql(t: TaintAnalyzer, n, name, args, src, out):
     if n.type == "function_call_expression" or name not in MONGO_METHODS or not args:
         return
@@ -65,7 +77,7 @@ def _nosql(t: TaintAnalyzer, n, name, args, src, out):
         inner = a0
         if a0.type == "function_call_expression" and call_name(a0, src)[1] == "json_decode" and call_args(a0):
             inner = call_args(a0)[0]
-        origin = t.taint_of(inner)
+        origin = _unscalared(t, inner)
         if origin:
             out.append(_sec("NOSQL_INJ", n, "high", source=origin, guard="request data used directly as a query filter",
                             sink=sink, reason=("Arrays like ['$ne' => null] or ['$where' => ...] in the input become "
@@ -76,15 +88,15 @@ def _nosql(t: TaintAnalyzer, n, name, args, src, out):
         return
     for key, val in _pairs(a0, src).items():
         if key == "$where":
-            origin = t.taint_of(val)
+            origin = _unscalared(t, val)
             if origin:
                 out.append(_sec("NOSQL_INJ", n, "high", source=origin, guard="request data in $where (server-side "
                                 "JavaScript)", sink=sink, reason="$where runs JavaScript on the database server."))
                 return
         elif val.type in {"variable_name", "subscript_expression", "member_call_expression", "scoped_call_expression",
                           "function_call_expression"} and t.is_source(val) or \
-                (val.type == "variable_name" and t.taint_of(val)):
-            origin = t.taint_of(val)
+                (val.type in {"variable_name", "member_access_expression", "subscript_expression"} and t.taint_of(val)):
+            origin = _unscalared(t, val)
             if origin:
                 out.append(_sec("NOSQL_INJ", n, "medium", confidence=0.8, source=origin,
                                 guard=f"request value used as filter field '{key}' without (string) cast / validation",
@@ -123,8 +135,13 @@ def _cors_value_bad(val, src) -> str | None:
     return None
 
 
+@lru_cache(maxsize=4)
+def _cred_true(code) -> bool:
+    return bool(CRED_TRUE_RE.search(code))
+
+
 def _cors(code, n, name, args, src, out):
-    if not CRED_TRUE_RE.search(code) or not args:
+    if not args or not _cred_true(code):
         return
     what = None
     if n.type == "function_call_expression" and name == "header":
@@ -154,6 +171,9 @@ def _cookie(n, name, args, src, out):
     if n.type != "function_call_expression" or name not in {"setcookie", "setrawcookie", "session_set_cookie_params"}:
         return
     is_session = name == "session_set_cookie_params"
+    opts_idx = 0 if is_session else 2
+    if len(args) == opts_idx + 1 and args[opts_idx].type in {"variable_name", "member_access_expression"}:
+        return  # options array built elsewhere: the value-flow rule judges it
     cname = "session" if is_session else (string_value(args[0], src) or node_text(args[0], src) if args else "")
     auth = is_session or bool(AUTH_COOKIE_RE.search(cname))
     opts = next((a for a in args if a.type == "array_creation_expression"), None)
@@ -185,6 +205,24 @@ def _cookie(n, name, args, src, out):
                                "XSS steal it."))
 
 
+def _non_auth_cookie(arr, src) -> bool:
+    """The options array is handed to setcookie() for a cookie whose literal name is not a session / auth cookie."""
+    asg = arr.parent
+    if asg is None or asg.type != "assignment_expression":
+        return False
+    left = asg.child_by_field_name("left")
+    scope = enclosing(asg, FUNCTION_LIKE)
+    if left is None or scope is None:
+        return False
+    var = node_text(left, src)
+    for c in iter_nodes(scope):
+        if c.type == "function_call_expression" and call_name(c, src)[1] in {"setcookie", "setrawcookie"}:
+            a = call_args(c)
+            if len(a) >= 3 and node_text(a[2], src) == var and a[0].type == "string":
+                return not AUTH_COOKIE_RE.search(string_value(a[0], src) or "")
+    return False
+
+
 def _cookie_pair(n, src, out):
     kids = n.named_children
     if len(kids) != 2:
@@ -201,6 +239,12 @@ def _cookie_pair(n, src, out):
         return
     if holder is not None and holder.type == "function_call_expression":
         return  # setcookie/session_set_cookie_params are handled by _cookie
+    if arr is not None:
+        from .optflow import OptFlow, tls_value
+        if OptFlow(src, string_value(kids[0], src), tls_value).literal_is_hardened_later(arr):
+            return  # the same options variable is later set to the safe value (checked on the AST)
+        if k in {"http_only", "httponly"} and _non_auth_cookie(arr, src):
+            return
     out.append(_sec("INSECURE_COOKIE", n, "medium", source=f"cookie option {k} => false",
                     guard=("cookie sent over plain HTTP" if k == "secure" else "session cookie readable from JavaScript"),
                     sink="browser cookie",
@@ -317,7 +361,7 @@ def _preg(t: TaintAnalyzer, idx: _PregIndex, n, name, args, src, out, raw=None):
         return
     literal = idx.pattern(pat_expr, n)
     if literal is None:
-        origin = t.taint_of(pat_expr)
+        origin = t.taint_of(pat_expr, "regex")
         if origin and "preg_quote" not in node_text(pat_expr, src):
             out.append(_sec("REGEX_INJECTION", n, "medium", source=origin,
                             guard="request data used as a regex pattern without preg_quote()", sink=f"{name}()",
@@ -329,10 +373,10 @@ def _preg(t: TaintAnalyzer, idx: _PregIndex, n, name, args, src, out, raw=None):
     a = redos.analyze(parts[0], "pcre", parts[1]) if parts else None
     if a is None or a.kind is None:
         return
-    origin = t.taint_of(subject)
+    origin = t.taint_of(subject, "regex")
     if not origin and raw is not None and subject.type == "variable_name":
         # `if (preg_match($re, $q))` makes $q count as validated, but the match itself still runs on the raw value
-        origin = raw().taint_of(subject)
+        origin = raw().taint_of(subject, "regex")
     state = "tainted" if origin else "other"
     if not origin and subject.type == "variable_name" and node_text(subject, src) in _php_params(n, src):
         state, origin = "param", f"parameter '{node_text(subject, src)}' of the enclosing function"

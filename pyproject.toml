@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vetgate"
-version = "0.12.0"
+version = "0.13.0"
 description = "Fast local security and quality gate for LLM-written code: C#, Node.js/TypeScript, PHP, SQL migrations (PostgreSQL/T-SQL), config/env/Docker, GitHub Actions workflows, dependencies, HTML/JSX. Explainable rules, post-edit and pre-commit hooks."
 readme = "README.md"
 keywords = ["security", "sast", "csharp", "dotnet", "nodejs", "typescript", "javascript", "php", "sql", "postgresql", "mssql", "performance", "accessibility", "llm", "code-review", "claude-code"]
@@ -36,7 +36,13 @@ Issues = "https://github.com/stuckerbsas/vetgate/issues"
 [project.scripts]
 vetgate = "vetgate.cli:main"
 vetgate-hook = "vetgate.hook:main"
+vetgate-graph-hook = "vetgate.graph_hook:main"
+vetgate-dupes-hook = "vetgate.dupes_hook:main"
 vetgate-pre-commit = "vetgate.pre_commit:main"
 
 [tool.setuptools.packages.find]
 include = ["vetgate*"]
+
+[tool.setuptools.package-data]
+"vetgate.graph" = ["lang/*.scm"]
+"vetgate.skill" = ["SKILL.md"]

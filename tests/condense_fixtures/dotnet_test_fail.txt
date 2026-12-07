@@ -1,0 +1,78 @@
+  Determining projects to restore...
+  Restored C:\proj\dn\Lib\Lib.csproj (in 87 ms).
+  Restored C:\proj\dn\Tests\Tests.csproj (in 286 ms).
+  Lib -> C:\proj\dn\Lib\bin\Debug\net10.0\Lib.dll
+  Tests -> C:\proj\dn\Tests\bin\Debug\net10.0\Tests.dll
+Test run for C:\proj\dn\Tests\bin\Debug\net10.0\Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.97]     Tests.CalcTests.Skipped [SKIP]
+[xUnit.net 00:00:00.99]     Tests.CalcTests.Div_Zero [FAIL]
+[xUnit.net 00:00:00.99]     Tests.CalcTests.Param(n: 3) [FAIL]
+[xUnit.net 00:00:01.16]     Tests.CalcTests.Parse_Throws [FAIL]
+[xUnit.net 00:00:01.16]     Tests.CalcTests.Add_Wrong [FAIL]
+[xUnit.net 00:00:01.16]     Tests.CalcTests.Strings [FAIL]
+  Skipped Tests.CalcTests.Skipped [1 ms]
+  Failed Tests.CalcTests.Div_Zero [< 1 ms]
+  Error Message:
+   System.DivideByZeroException : Attempted to divide by zero.
+  Stack Trace:
+     at Lib.Calc.Div(Int32 a, Int32 b) in C:\proj\dn\Lib\Calc.cs:line 7
+   at Tests.CalcTests.Div_Zero() in C:\proj\dn\Tests\CalcTests.cs:line 10
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Failed Tests.CalcTests.Param(n: 3) [< 1 ms]
+  Error Message:
+   n too big
+  Stack Trace:
+     at Tests.CalcTests.Param(Int32 n) in C:\proj\dn\Tests\CalcTests.cs:line 11
+   at InvokeStub_CalcTests.Param(Object, Span`1)
+   at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+  Failed Tests.CalcTests.Parse_Throws [166 ms]
+  Error Message:
+   System.FormatException : The input string 'zz' was not in a correct format.
+  Stack Trace:
+     at System.Number.ThrowFormatException[TChar](ReadOnlySpan`1 value)
+   at System.Int32.Parse(String s)
+   at Lib.Calc.Inner(String s) in C:\proj\dn\Lib\Calc.cs:line 6
+   at Lib.Calc.Parse(String s) in C:\proj\dn\Lib\Calc.cs:line 5
+   at Tests.CalcTests.Parse_Throws() in C:\proj\dn\Tests\CalcTests.cs:line 9
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Failed Tests.CalcTests.Add_Wrong [1 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 5
+Actual:   4
+  Stack Trace:
+     at Tests.CalcTests.Add_Wrong() in C:\proj\dn\Tests\CalcTests.cs:line 7
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Failed Tests.CalcTests.Strings [1 ms]
+  Error Message:
+   Assert.Equal() Failure: Strings differ
+                 ↓ (pos 6)
+Expected: "hello world"
+Actual:   "hello there"
+                 ↑ (pos 6)
+  Stack Trace:
+     at Tests.CalcTests.Strings() in C:\proj\dn\Tests\CalcTests.cs:line 13
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:01.25]     Tests.CalcTests.Fluent_Wrong [FAIL]
+  Failed Tests.CalcTests.Fluent_Wrong [83 ms]
+  Error Message:
+   Expected Calc.Add(1, 1) to be 3 because math, but found 2.
+  Stack Trace:
+     at FluentAssertions.Execution.XUnit2TestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+   at Tests.CalcTests.Fluent_Wrong() in C:\proj\dn\Tests\CalcTests.cs:line 8
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+Failed!  - Failed:     6, Passed:     3, Skipped:     1, Total:    10, Duration: 546 ms - Tests.dll (net10.0)
+RC=1
