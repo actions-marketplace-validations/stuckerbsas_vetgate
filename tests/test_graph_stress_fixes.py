@@ -63,3 +63,9 @@ def test_empty_target_and_bad_depth_are_refused(proj, capsys):
     assert run(capsys, "where", "   ", "--root", r, "--no-fresh").strip() == "error: empty TARGET"
     for d in ("0", "-5"):
         assert "--depth must be 1 or more" in run(capsys, "path", "Deep.Hop00", "ledgers", "--root", r, "--depth", d, "--no-fresh")
+
+
+def test_mcp_depth_zero_is_refused_like_the_cli(proj):
+    from vetgate.graph.mcp import Server
+    out, err = Server(root=str(proj)).call("path", {"target": "Deep.Hop00", "to": "ledgers", "depth": 0})
+    assert "--depth must be 1 or more" in out
