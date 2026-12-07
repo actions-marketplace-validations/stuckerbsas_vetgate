@@ -87,7 +87,7 @@ class Server:
             argv.append(str(args["to"]))
         if args.get("all"):
             argv.append("--all")
-        if args.get("depth"):
+        if args.get("depth") is not None:
             argv += ["--depth", str(int(args["depth"]))]
         if args.get("sig"):
             argv += ["--fmt", "sig"]
