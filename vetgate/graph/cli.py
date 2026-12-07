@@ -285,15 +285,20 @@ def items_table(q, a):
     return {"tables": res}, items
 
 
+PATH_DEPTH = 9   # default hop limit of `path`; --depth N raises it
+
+
 def items_path(q, a):
     X = XQ(q)
     if a.to:
         frm, to = a.target, a.to
     else:
         frm, _, to = a.target.rpartition(" ")
-    r = X.path(frm.strip(), to.strip(), a.all)
+    r = X.path(frm.strip(), to.strip(), a.all, maxd=max(PATH_DEPTH, a.depth))
     if r is None:
         return None, []
+    if not r["chain"]:
+        return r, []
     items = []
     for s, how, lines in r["chain"]:
         items.append(fmt.item(s, text=f"{s['kind']} {s['qname']}", tail=("" if how == "start" else f" <{how}") + (" " + _at(lines) if lines else "")))
@@ -353,8 +358,13 @@ def none_tests(db, a):
 def run_query(g: Graph, a) -> str:
     from . import xquery
     xquery.COLS_FULL = bool(getattr(a, "cols", False) or getattr(a, "col", None))
-    q = Q(g)
     cmd = "where" if a.cmd == "find" else a.cmd   # `find` is the old name of `where`
+    if getattr(a, "depth", 1) < 1:
+        return "error: --depth must be 1 or more"
+    tgt = getattr(a, "target", None)
+    if tgt is not None and not tgt.strip() and not (cmd == "tests" and (a.file or a.diff or a.agreement)):
+        return "error: empty TARGET"
+    q = Q(g)
     if cmd == "show":
         out = []
         budget = a.max_tokens
@@ -407,6 +417,8 @@ def run_query(g: Graph, a) -> str:
         if obj is None:
             return "none (no such start or table)"
         if not items:
+            if obj.get("capped"):
+                return f"no path within {obj['maxd']} hops (--depth {obj['maxd'] * 2} to look further; --all allows heuristic edges)"
             return "no path (--all allows heuristic edges)"
         return render_with_snippets(g, a, items, "b")
     elif cmd == "suspects":

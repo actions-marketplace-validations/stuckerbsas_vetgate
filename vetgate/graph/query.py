@@ -9,6 +9,13 @@ SEL = ("SELECT s.id,f.path,s.kind,s.name,p.name,p.kind,s.start,s.end,s.sig,f.lan
        "FROM symbols s JOIN files f ON f.id=s.file_id LEFT JOIN symbols p ON p.id=s.parent")
 
 
+LIKE = " LIKE ? ESCAPE '\\'"   # every LIKE on user text: `%` and `_` are literal (`where %` must not match everything)
+
+
+def esc(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _sym(r):
     if r is None:
         return None
@@ -35,8 +42,8 @@ class Q:
         base = SEL + " WHERE s.kind NOT IN ('route')"
         args = []
         if path_filter:
-            base += " AND f.path LIKE ?"
-            args.append(f"%{path_filter}%")
+            base += " AND f.path" + LIKE
+            args.append(f"%{esc(path_filter)}%")
         if kinds:
             base += f" AND s.kind IN ({','.join('?' * len(kinds))})"
             args += list(kinds)
@@ -47,7 +54,7 @@ class Q:
             ex = [s for s in ex if s["qname"].lower() == t or s["qname"].lower().endswith("." + t)]   # whole name parts: `OrderService.Save` is not `IOrderService.Save`
         if ex or exact_only:
             return ex[:limit]
-        low = [_sym(r) for r in self.db.execute(base + " AND LOWER(s.name) LIKE ?", [*args, f"%{last.lower()}%"]).fetchall()]
+        low = [_sym(r) for r in self.db.execute(base + " AND LOWER(s.name)" + LIKE, [*args, f"%{esc(last.lower())}%"]).fetchall()]
         return sorted(low, key=lambda s: (0 if s["name"].lower() == last.lower() else 1 if s["name"].lower().startswith(last.lower()) else 2, len(s["name"]), s["path"]))[:limit]
 
     def where(self, text, limit=60):
@@ -149,7 +156,7 @@ class Q:
     def file_outline(self, path):
         f = self.db.execute("SELECT id,path,nlines,lang FROM files WHERE path=?", (path.replace("\\", "/"),)).fetchone()
         if not f:
-            c = self.db.execute("SELECT id,path,nlines,lang FROM files WHERE path LIKE ? ORDER BY length(path)", (f"%{path.replace(chr(92), '/')}%",)).fetchall()
+            c = self.db.execute("SELECT id,path,nlines,lang FROM files WHERE path" + LIKE + " ORDER BY length(path)", (f"%{esc(path.replace(chr(92), '/'))}%",)).fetchall()
             if not c:
                 return None
             f = c[0]
@@ -164,7 +171,7 @@ class Q:
 
     def route(self, substr, depth=1):
         out = []
-        rows = self.db.execute(SEL + " WHERE s.kind='route' AND LOWER(s.name) LIKE ? ORDER BY s.name", (f"%{substr.lower()}%",)).fetchall()
+        rows = self.db.execute(SEL + " WHERE s.kind='route' AND LOWER(s.name)" + LIKE + " ORDER BY s.name", (f"%{esc(substr.lower())}%",)).fetchall()
         for r in rows:
             rs = _sym(r)
             handlers = [(self.sym(d), c, n) for d, c, n in self.db.execute("SELECT r.dst,r.conf,n.name FROM refs r JOIN names n ON n.id=r.name_id WHERE r.src=? AND r.kind='handler'", (rs["id"],)).fetchall()]

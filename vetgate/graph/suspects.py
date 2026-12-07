@@ -25,7 +25,8 @@ def resolve_target(db, target, is_test_path):
     """-> (list of test file ids, set of focused test symbol ids or None)."""
     t = target.replace("\\", "/").strip()
     if "/" in t or re.search(r"\.(cs|tsx?|jsx?|py|php)$", t):
-        rows = db.execute("SELECT id,path FROM files WHERE path=? OR path LIKE ?", (t, "%/" + t.lstrip("./"))).fetchall()
+        from .query import LIKE, esc
+        rows = db.execute("SELECT id,path FROM files WHERE path=? OR path" + LIKE, (t, "%/" + esc(t.lstrip("./")))).fetchall()
         return [r[0] for r in rows], None
     parts = [p for p in re.split(r"[.:]+", t) if p]
     if not parts:

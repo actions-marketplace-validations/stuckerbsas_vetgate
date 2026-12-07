@@ -5,7 +5,7 @@ import re
 from collections import defaultdict, deque
 
 from . import fmt
-from .query import _sym, SEL
+from .query import _sym, SEL, LIKE, esc
 
 EXACT = ("r", "i", "e")
 
@@ -77,7 +77,7 @@ class XQ:
         t = text.lower().strip()
         rows = self.db.execute("SELECT id,name,defined,fid,line FROM x_tab WHERE name=?", (t,)).fetchall()
         if not rows:
-            rows = self.db.execute("SELECT id,name,defined,fid,line FROM x_tab WHERE name LIKE ? ORDER BY defined DESC, length(name), name LIMIT ?", (f"%{t}%", limit)).fetchall()
+            rows = self.db.execute("SELECT id,name,defined,fid,line FROM x_tab WHERE name" + LIKE + " ORDER BY defined DESC, length(name), name LIMIT ?", (f"%{esc(t)}%", limit)).fetchall()
         return rows
 
     # --- walks over the call graph ---------------------------------------------------------------------------------
@@ -251,8 +251,8 @@ class XQ:
         dirs = {m[0].rpartition("/")[0] for m in migs}
 
         def sql_in(d):
-            pat = (d + "/%") if d else "%"
-            return [r[0] for r in self.db.execute("SELECT path FROM files WHERE path LIKE ? AND path LIKE '%.sql'", (pat,))
+            pat = (esc(d) + "/%") if d else "%"
+            return [r[0] for r in self.db.execute("SELECT path FROM files WHERE path" + LIKE + " AND path LIKE '%.sql'", (pat,))
                     if r[0].rpartition("/")[0] == d]
         listing = {d: sql_in(d) for d in dirs}
         best = max(dirs, key=lambda d: (len(listing[d]), d))
@@ -344,10 +344,10 @@ class XQ:
         up = t.split(" ", 1)[0].upper()
         rows = []
         if t.startswith("/") or up in ("GET", "POST", "PUT", "PATCH", "DELETE", "ANY"):
-            rows = self.db.execute("SELECT id FROM symbols WHERE kind='route' AND LOWER(name) LIKE ? LIMIT 40", (f"%{t.lower()}%",)).fetchall()
+            rows = self.db.execute("SELECT id FROM symbols WHERE kind='route' AND LOWER(name)" + LIKE + " LIMIT 40", (f"%{esc(t.lower())}%",)).fetchall()
             return [r[0] for r in rows]
         if "/" in t or "." in t.split("::")[-1][-6:] and "::" not in t:
-            fs = self.db.execute("SELECT id FROM files WHERE path LIKE ? LIMIT 3", (f"%{t.replace(chr(92), '/')}%",)).fetchall()
+            fs = self.db.execute("SELECT id FROM files WHERE path" + LIKE + " LIMIT 3", (f"%{esc(t.replace(chr(92), '/'))}%",)).fetchall()
             if fs:
                 return [r[0] for f in fs for r in self.db.execute("SELECT id FROM symbols WHERE file_id=? AND kind IN ('fn','method') LIMIT 200", (f[0],))]
         return [s["id"] for s in self.q.callable_targets(text) if s["kind"] in ("fn", "method")]
@@ -367,12 +367,14 @@ class XQ:
         parent = {s: None for s in starts}
         dq = deque((s, 0) for s in starts)
         end = None
+        capped = False   # the walk stopped at maxd with edges still unexplored: "no path" would be a lie
         while dq:
             cur, d = dq.popleft()
             if cur in goal:
                 end = cur
                 break
             if d >= maxd:
+                capped = capped or self.db.execute("SELECT 1 FROM refs WHERE src=? AND kind IN ('call','handler') AND dst IS NOT NULL LIMIT 1", (cur,)).fetchone() is not None
                 continue
             nxt = []
             for dst, conf, kind, line in self.db.execute("SELECT dst,conf,kind,line FROM refs WHERE src=? AND kind IN ('call','handler') AND dst IS NOT NULL", (cur,)).fetchall():
@@ -390,7 +392,7 @@ class XQ:
                     parent[dst] = (cur, how, line)
                     dq.append((dst, d + 1))
         if end is None:
-            return {"table": tname, "chain": []}
+            return {"table": tname, "chain": [], "capped": capped, "maxd": maxd}
         chain, cur, nxt_line = [], end, None
         tl = sorted({ln for (ln,) in self.db.execute("SELECT line FROM x_edge WHERE kind='t' AND b=? AND a=?", (tid, end))})[:4]
         nxt_line = tl
