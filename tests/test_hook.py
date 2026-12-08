@@ -301,7 +301,7 @@ def test_hook_pass_and_repo_fallback_without_session(home, project, monkeypatch,
     assert first.splitlines()[0] == "vetgate Fetcher.cs: PASS. No blocking fixes required."
     assert "ASYNC_NO_TRY_CATCH x1 @ L3" in first
     second = run_hook(monkeypatch, capsys, src, project, session=None)
-    assert second == "vetgate Fetcher.cs: PASS. No blocking fixes required."
+    assert second == ""   # already-shown lows only: silent (a bare PASS cost tokens and said nothing new)
 
 
 def test_hook_pass_after_fix(home, project, monkeypatch, capsys):

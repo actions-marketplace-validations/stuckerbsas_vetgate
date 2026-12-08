@@ -11,7 +11,7 @@ are shown as one `H/M RULE xN (aH @ ...; bM @ ...)` group when their cause and f
   - escalated lows (GATE_BYPASS, TEST_WEAKENED: `escalate` in vetgate/agentic.py) just added on a changed line:
     one `W` group each with cause / fix under a `WARN` header (non-blocking), shown once;
   - a `loop:` line when a rule stayed blocking for hookfmt.LOOP_MIN consecutive runs on the file.
-A bare PASS line when only already-shown lows remain or the file was just fixed. Silent when the file has no
+A bare PASS line only when the file was just fixed (it had blocking findings). Silent when the file has no
 finding at all (and was not failing before in this session) or the file is not handled
 by any language pack. The deps focus never runs here. VETGATE_NO_LOG=1 disables the findings log only; the
 session state still applies. Never blocks; never fails the edit; any internal error prints nothing.
@@ -155,7 +155,7 @@ def run() -> int:
     new_low = [f for f in new_low if not f.get("escalate")]
 
     text, shown = hookfmt.render(path.name, display_path(path, payload.get("cwd")), blocking, new_low,
-                                 blocking_severity=block_sev, announce_pass=prev_blocking > 0 or bool(low),
+                                 blocking_severity=block_sev, announce_pass=prev_blocking > 0,   # PASS only confirms a fix; already-shown lows alone stay silent (tokens)
                                  warnings=warnings, loops=streak)
     xblock = [f for f in cross if SEVERITY_RANK[f["severity"]] >= rank]
     if xblock:
