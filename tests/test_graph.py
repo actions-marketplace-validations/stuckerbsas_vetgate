@@ -299,11 +299,13 @@ def test_default_shows_only_resolved_edges_and_counts_the_rest(tmp_path):
 
 
 def test_callers_lists_every_call_line_in_the_caller_not_only_the_first(tmp_path):
-    g = build(tmp_path, {"A.cs": "class A {\n public void Run() {\n  Helper.Go();\n  // Helper.Go() in a comment\n  var x = 1;\n  Helper.Go();\n  Helper.GoFast();\n }\n}\n"
-                                 "class Helper { public static void Go() {} public static void GoFast() {} }\n"})
+    g = build(tmp_path, {"A.cs": "class A {\n public void Run() {\n  Helper.Go();\n  // Helper.Go() in a comment\n  var x = new R { Go = 1 };\n"
+                                 "  if (x.Go > 0) Helper.Go();\n  Helper.GoFast();\n  Other.Go();\n  My.Ns.Helper.Go();\n }\n}\n"
+                                 "class Helper { public static void Go() {} public static void GoFast() {} }\nclass R { public int Go; }\nclass Other { public static void Go() {} }\n"})
     try:
         out = run_query(g, A(cmd="callers", target="Helper.Go"))
-        assert "A.Run" in out and "@3,6" in out and "@3,4" not in out and ",7" not in out   # comment and longer name skipped
+        # comment, property of the same name, longer name and another type's Go are skipped; a namespace-qualified call counts
+        assert "A.Run" in out and "@3,6,9" in out, out
     finally:
         g.close()
 

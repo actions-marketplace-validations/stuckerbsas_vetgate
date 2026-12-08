@@ -76,12 +76,39 @@ CALL_LINES_CAP = 12
 _COMMENT = re.compile(r"^\s*(//|#|\*|/\*|--)")
 
 
-def _all_call_lines(db, root, merged, names):
-    """The index keeps one ref per (caller, name); add every line in the caller's body that names the target again,
-    so `callers` shows (and counts) each call site, not only the first. Depth 1 symbols only; comments skipped."""
+def _call_line_matcher(targets):
+    """A line calls a target when it has `Owner.Name` (call or method group), or `Name(` / `x.Name(` whose receiver is not
+    another capitalized type. Properties or fields that share the name (`IsDryRun = ...`, `o.IsDryRun ?`) do not count."""
+    owned, names = set(), set()
+    for t in targets:
+        names.add(t["name"])
+        parts = t["qname"].split(".")
+        if len(parts) > 1:
+            owned.add((parts[-2], t["name"]))
     if not names:
+        return None
+    qual = [re.compile(r"(?<![\w$])" + re.escape(o) + r"\s*\.\s*" + re.escape(n) + r"(?![\w$])") for o, n in owned]
+    owners = {o for o, _ in owned}
+    call = re.compile(r"(?:([\w$]+)\s*(?:\?\.|\.|->|::)\s*)?(?<![\w$])(" + "|".join(re.escape(n) for n in sorted(names)) +
+                      r")\s*(?:<[^<>()]*>)?\s*\(")
+
+    def hit(text):
+        if any(p.search(text) for p in qual):
+            return True
+        for m in call.finditer(text):
+            recv = m.group(1)
+            if not recv or not recv[0].isupper() or recv in owners:
+                return True
+        return False
+    return hit
+
+
+def _all_call_lines(db, root, merged, targets):
+    """The index keeps one ref per (caller, name); add every line in the caller's body that calls the target again,
+    so `callers` shows (and counts) each call site, not only the first. Depth 1 symbols only; comments skipped."""
+    hit = _call_line_matcher(targets)
+    if not hit:
         return
-    pat = re.compile(r"(?<![\w$])(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")(?![\w$])")
     cache: dict = {}
     merged = [m for m in merged if m["depth"] == 1]
     spans: dict = {}   # top-level items: skip every line inside a declared body (other callers, the target itself, classes)
@@ -106,7 +133,7 @@ def _all_call_lines(db, root, merged, names):
             text = src[ln - 1]
             if top and any(a <= ln <= b for a, b in spans.get(s["path"], ())):
                 continue
-            if pat.search(text) and not _COMMENT.match(text):
+            if not _COMMENT.match(text) and hit(text):
                 m["lines"].append(ln)
 
 
@@ -119,7 +146,7 @@ def items_callers(q, a):
         m["lines"].append(i["line"])
         if RANK[i["conf"]] < RANK[m["conf"]]:
             m["conf"] = i["conf"]
-    _all_call_lines(q.db, q.g.root, merged.values(), {t["name"] for t in r["targets"]})
+    _all_call_lines(q.db, q.g.root, merged.values(), r["targets"])
     keep, hidden = _split(list(merged.values()), a.all)
     keep.sort(key=lambda m: ((RANK[m["conf"]] if a.all else 0), m["depth"], m["sym"]["path"], m["sym"]["start"]))
     items = [fmt.item(m["sym"], tail=_lines_tail(m, CALL_LINES_CAP), text=_mark(m["conf"]) + fmt.head(m["sym"])) for m in keep]
