@@ -298,6 +298,22 @@ def test_default_shows_only_resolved_edges_and_counts_the_rest(tmp_path):
         g.close()
 
 
+def test_callers_lists_every_call_line_in_the_caller_not_only_the_first(tmp_path):
+    g = build(tmp_path, {"A.cs": "class A {\n public void Run() {\n  Helper.Go();\n  // Helper.Go() in a comment\n  var x = 1;\n  Helper.Go();\n  Helper.GoFast();\n }\n}\n"
+                                 "class Helper { public static void Go() {} public static void GoFast() {} }\n"})
+    try:
+        out = run_query(g, A(cmd="callers", target="Helper.Go"))
+        assert "A.Run" in out and "@3,6" in out and "@3,4" not in out and ",7" not in out   # comment and longer name skipped
+    finally:
+        g.close()
+
+
+def test_callers_tail_caps_long_line_lists():
+    from vetgate.graph.cli import _lines_tail
+    assert _lines_tail({"lines": list(range(1, 16)), "depth": 1}, 12) == " @1,2,3,4,5,6,7,8,9,10,11,12 +3"
+    assert _lines_tail({"lines": [5, 5, 2], "depth": 2}) == " @2,5 d2"
+
+
 def test_all_ranks_by_evidence(tmp_path):
     g = build(tmp_path, {"A.cs": "class H { public void Go() {} }\nclass R { public void One() { new H().Go(); } }\n",
                          "B.cs": "class B { object Make() { return null; } public void Z() { var o = Make(); o.Go(); } }\n"})

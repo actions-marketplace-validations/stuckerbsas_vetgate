@@ -66,8 +66,48 @@ def items_where(q, a):
     return out
 
 
-def _lines_tail(m):
-    return " @" + ",".join(str(x) for x in sorted(set(m["lines"]))[:4]) + (f" d{m['depth']}" if m["depth"] > 1 else "")
+def _lines_tail(m, cap=4):
+    ls = sorted(set(m["lines"]))
+    more = f" +{len(ls) - cap}" if len(ls) > cap else ""
+    return " @" + ",".join(str(x) for x in ls[:cap]) + more + (f" d{m['depth']}" if m["depth"] > 1 else "")
+
+
+CALL_LINES_CAP = 12
+_COMMENT = re.compile(r"^\s*(//|#|\*|/\*|--)")
+
+
+def _all_call_lines(db, root, merged, names):
+    """The index keeps one ref per (caller, name); add every line in the caller's body that names the target again,
+    so `callers` shows (and counts) each call site, not only the first. Depth 1 symbols only; comments skipped."""
+    if not names:
+        return
+    pat = re.compile(r"(?<![\w$])(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")(?![\w$])")
+    cache: dict = {}
+    merged = [m for m in merged if m["depth"] == 1]
+    spans: dict = {}   # top-level items: skip every line inside a declared body (other callers, the target itself, classes)
+    for m in merged:
+        p = m["sym"]["path"]
+        if not m["sym"]["id"] and p not in spans:
+            spans[p] = db.execute("SELECT s.start,s.end FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.path=? AND s.end>s.start",
+                                  (p,)).fetchall()
+    for m in merged:
+        s = m["sym"]
+        if s["path"] not in cache:
+            try:
+                cache[s["path"]] = (Path(root) / s["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                cache[s["path"]] = None
+        src = cache[s["path"]]
+        if not src:
+            continue
+        top = not s["id"]   # top-level code (e.g. C# Program.cs): the whole file, minus the callers listed apart
+        lo, hi = (1, len(src)) if top else (max(1, s["start"]), min(len(src), s["end"]))
+        for ln in range(lo, hi + 1):
+            text = src[ln - 1]
+            if top and any(a <= ln <= b for a, b in spans.get(s["path"], ())):
+                continue
+            if pat.search(text) and not _COMMENT.match(text):
+                m["lines"].append(ln)
 
 
 def items_callers(q, a):
@@ -79,9 +119,10 @@ def items_callers(q, a):
         m["lines"].append(i["line"])
         if RANK[i["conf"]] < RANK[m["conf"]]:
             m["conf"] = i["conf"]
+    _all_call_lines(q.db, q.g.root, merged.values(), {t["name"] for t in r["targets"]})
     keep, hidden = _split(list(merged.values()), a.all)
     keep.sort(key=lambda m: ((RANK[m["conf"]] if a.all else 0), m["depth"], m["sym"]["path"], m["sym"]["start"]))
-    items = [fmt.item(m["sym"], tail=_lines_tail(m), text=_mark(m["conf"]) + fmt.head(m["sym"])) for m in keep]
+    items = [fmt.item(m["sym"], tail=_lines_tail(m, CALL_LINES_CAP), text=_mark(m["conf"]) + fmt.head(m["sym"])) for m in keep]
     for it, m in zip(items, keep):
         it["at"] = (m["sym"]["path"], min(m["lines"]))   # exact call line (in the caller's file) for --fmt sig
     r["hidden"] = hidden
