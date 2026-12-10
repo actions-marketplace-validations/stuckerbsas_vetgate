@@ -305,7 +305,9 @@ def _auth_bypass(root, src, masked, lang, path, module):
 
 # What a catch-all hands back. Only a value that grants / allows (or the unchecked input itself) is a fail-open
 # candidate: null / undefined / None, false, empty collections, "" / sentinel strings and `default` all fail closed.
-CATCH_RETURN_RE = re.compile(r"^\{\s*return\s+(.+?)\s*;?\s*\}$")
+# Log lines before the return do not change the outcome: `catch { logger.warning(...); return true; }` still grants.
+CATCH_RETURN_RE = re.compile(r"^\{\s*(?:[^;{}]*\b(?:\w*log\w*|logger|console|warn\w*|report\w*|Sentry|"
+                             r"captureException)\b[^;{}]*;\s*)*return\s+(.+?)\s*;?\s*\}$", re.I)
 _ALLOW = (r"(?:[A-Za-z_][\w]*\s*\.\s*)*(?:Allow(?:ed)?|Success(?:ful)?|Valid|Authori[sz]ed|Granted|Permit(?:ted)?|"
           r"Pass(?:ed)?|Ok|OK)(?:\s*\(\s*\))?")
 FAIL_OPEN_RE = re.compile(rf"^(?:true|TRUE|{_ALLOW}|(?:await\s+)?next\s*\(\s*\)|\$next\s*\(\s*\$request\s*\)|"

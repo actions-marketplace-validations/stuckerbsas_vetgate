@@ -219,7 +219,8 @@ def analyze_practices(root, src: bytes, code: str) -> list[dict]:
         m = enclosing(n, {"method_declaration"})
         if m is None:
             continue
-        header = node_text(m, src).split("{", 1)[0]
+        mb = m.child_by_field_name("body")  # header up to the body: a route template `"{id}"` has a "{"
+        header = src[m.start_byte:mb.start_byte].decode("utf-8", errors="ignore") if mb is not None             else node_text(m, src).split("{", 1)[0]
         cls = enclosing(m, {"class_declaration"})
         cls_head = node_text(cls, src).split("{", 1)[0] if cls is not None else ""
         if re.search(r"\basync\b", header) or ACTION_ATTR_RE.search(header) or \

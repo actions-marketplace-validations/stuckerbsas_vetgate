@@ -54,6 +54,18 @@ RULE_FIX_OVERRIDE = {
     ("SQL_INJ", "nodejs"): "pass values as parameters, or use the driver's tagged template (sql`` / Prisma $queryRaw``)",
 }
 RULE_FIX = {
+    "PAID_CALL_NO_CACHE": "cache the lookup by normalized input (memory / Redis / DB) with a TTL",
+    "PAID_CALL_UNCAPPED": "cap the loop (take / slice / MAX_*), dedupe, or throttle before the paid call",
+    "CHARGE_NO_IDEMPOTENCY": "pass an idempotency key built from the order / attempt id to the charge call",
+    "MONEY_FLOAT": "use decimal or integer cents for money; round only for display",
+    "BALANCE_LOST_UPDATE": "update relative to the stored value (SET x = x - @d WHERE x >= @d) or lock the row",
+    "CLIENT_DISCOUNT_UNBOUNDED": "clamp the discount to its allowed range or look it up on the server",
+    "REFUND_UNBOUNDED": "check amount <= captured - already refunded before calling the gateway",
+    "CLIENT_BILLING_TERM": "take the trial length / tax rate from the plan or a server tax table, not the request",
+    "CURRENCY_MINOR_UNITS": "convert with the currency's minor-unit exponent (JPY / KRW have none), not a fixed 100",
+    "PAYMENT_STATUS_UNCHECKED": "check payment_status == 'paid' (and the amount) on the fetched object before fulfilling",
+    "WEBHOOK_REPLAY_CREDIT": "record the event / PSP reference uniquely, or flip the state conditionally, then credit",
+    "CLIENT_QUANTITY_UNBOUNDED": "require an integer quantity >= 1 (and a sane maximum) before pricing",
     "WEBSERVER_DIR_LISTING": "turn directory listing off (Options -Indexes, autoindex off, directoryBrowse enabled=false)",
     "WEBSERVER_WEAK_TLS": "allow only TLS 1.2 / 1.3 and the Mozilla intermediate cipher list",
     "WEBSERVER_TRACE_ENABLED": "set TraceEnable Off",

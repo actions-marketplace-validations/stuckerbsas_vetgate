@@ -1,0 +1,1096 @@
+"""Money and paid-resource rules shared by the C#, Node.js / TypeScript and PHP packs (docs/rules/payments.md).
+
+Text heuristics on one file, function by function (a function = the outermost `{...}` block whose header has a
+parameter list). Strings and comments are blanked before any structural match, so a `{` in a route template or a
+keyword in a comment changes nothing. All findings are `low` (focus practices): they report, never block.
+
+Syntax tree (roadmap 6.20 v1, vetgate/money_ast.py): the packs pass the tree-sitter tree they already built. With it,
+function bodies, member calls (receiver + method: CHARGE_NO_IDEMPOTENCY, PAID_CALL_*), `* 100` (CURRENCY_MINOR_UNITS)
+and `(1 - discount)` / `discount / 100` (CLIENT_DISCOUNT_UNBOUNDED) come from the tree: only real code, C# `100M` /
+`1m` read as numbers, generic calls seen, declarations not taken as calls; paid receivers match by name token
+(`enrollmentService` is not an `llm`). The rest of the rules (and every rule when there is no tree, the tree has parse
+errors or the bytes are not clean UTF-8) still run on the masked text below.
+
+MONEY_FLOAT                low  a money value typed / cast / computed as binary floating point (C# double/float,
+                                PHP float, JS dollars from cents or times a fractional rate, not rounded)
+CHARGE_NO_IDEMPOTENCY      low  a payment-gateway charge / capture call with no idempotency key (or an explicit null)
+PAID_CALL_UNCAPPED         low  a paid call (SMS, LLM, geocoding, e-mail / PDF provider) inside a loop or a .map /
+                                array_map callback, with no cap, cache, quota or rate limit in the function
+PAID_CALL_NO_CACHE         low  a geocoding / places / distance lookup on a request path with no cache in the file
+BALANCE_LOST_UPDATE        low  `UPDATE ... SET balance = @value` (a value computed in code after a SELECT) with no
+                                transaction / row lock and no condition on the balance: concurrent requests overwrite
+                                each other (double spend)
+CLIENT_DISCOUNT_UNBOUNDED  low  a discount percentage applied as `(1 - discount)` / `discount / 100` with no bound
+                                check (min / max / clamp / range) on it in the function
+"""
+import re
+import threading
+
+from .core import make_finding, short
+from .money_ast import OPERAND_TYPES
+
+# ------------------------------------------------------------------ masking and functions
+
+
+def mask(code: str, lang: str, strings: bool = True) -> str:
+    """Same length and line layout; comments (and, with strings=True, string contents) become spaces."""
+    out = list(code)
+    i, n = 0, len(code)
+    while i < n:
+        c = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/" or (lang == "php" and c == "#" and nxt != "["):
+            j = code.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        if c == "/" and nxt == "*":
+            j = code.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        if c in "'\"`":
+            verbatim = lang == "csharp" and i > 0 and code[i - 1] == "@" and c == '"'
+            j = i + 1
+            while j < n:
+                if code[j] == "\\" and not verbatim:
+                    j += 2
+                    continue
+                if code[j] == c:
+                    if verbatim and j + 1 < n and code[j + 1] == '"':
+                        j += 2
+                        continue
+                    break
+                if code[j] == "\n" and c != "`" and not verbatim and lang != "php":
+                    break  # unterminated: stop at the line end
+                j += 1
+            if strings:
+                for k in range(i + 1, min(j, n)):
+                    if out[k] != "\n":
+                        out[k] = " "
+            i = j + 1
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _match_brace(m: str, i: int) -> int:
+    depth = 0
+    for j in range(i, len(m)):
+        if m[j] == "{":
+            depth += 1
+        elif m[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(m) - 1
+
+
+# `(?<![.$>])`: `router.get(...)` / `$app->get(...)` are calls, not C# property accessors
+NOT_FN_HEAD = re.compile(r"(?<![.$>])\b(?:class|interface|namespace|struct|record|trait|enum|switch|if|else|try|catch|finally|"
+                         r"do|for|foreach|while|using|lock|unsafe|fixed|checked|get|set|init)\b\s*[^;{}]*$")
+
+
+def functions(m: str) -> list[tuple[int, int]]:
+    """(start, end) of the outermost function-like blocks: `{` preceded by a header that closes a parameter list
+    (`)` or `) =>` or `): T`), and not a control statement / type declaration. With a tree: the function bodies
+    tree-sitter found (money_ast.Ast.functions), same header rule for the start."""
+    if _ast() is not None:
+        return _ast().functions(m)
+    out = []
+    i = 0
+    n = len(m)
+    while i < n:
+        if m[i] != "{":
+            i += 1
+            continue
+        head_start = max(m.rfind(";", 0, i), m.rfind("}", 0, i), m.rfind("{", 0, i)) + 1
+        head = m[head_start:i]
+        flat = " ".join(head.split())
+        if re.search(r"\)\s*(?:=>|:\s*[\w?<>\[\]|\\ ,]+|use\s*\([^()]*\)|where\b[^{]*|:\s*base\([^()]*\)|"
+                     r":\s*this\([^()]*\))?\s*$", flat) and not NOT_FN_HEAD.search(flat.split("(")[0] + " ") \
+                and not re.search(r"\b(?:if|for|foreach|while|switch|catch|using|lock|fixed)\s*\(", flat):
+            end = _match_brace(m, i)
+            out.append((head_start, end + 1))
+            i = end + 1
+            continue
+        i += 1
+    return out
+
+
+def line_at(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def _call_args(m: str, open_paren: int) -> int:
+    """index just after the ')' matching m[open_paren] == '('."""
+    depth = 0
+    for j in range(open_paren, len(m)):
+        if m[j] in "([{":
+            depth += 1
+        elif m[j] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(m)
+
+
+# a call: receiver chain + method name + "("
+CALL_RE = re.compile(r"(?P<recv>(?:\$?[A-Za-z_][\w]*(?:\(\))?\s*(?:\?\.|\.|->|::|\?->)\s*)+)(?P<meth>[A-Za-z_]\w*)\s*\(")
+
+# the syntax tree of the file being analyzed (money_ast.Ast), or None: regex path (no tree, parse errors, bad UTF-8);
+# per thread, so two files analyzed at once never share a tree
+_STATE = threading.local()
+
+
+def _ast():
+    return getattr(_STATE, "ast", None)
+
+
+def _calls(m: str, a: int = 0, b: int | None = None) -> list:
+    """Member calls starting in m[a:b]: from the tree when there is one, else CALL_RE (same match surface)."""
+    b = len(m) if b is None else b
+    if _ast() is not None:
+        return _ast().calls_in(a, b)
+    return list(CALL_RE.finditer(m, a, b))
+
+
+def _f(rule: str, line: int, lang: str, source: str, guard: str, sink: str, reason: str, conf: float = 0.5) -> dict:
+    f = make_finding(rule, line, severity="low", confidence=conf, source=source, guard=guard, sink=sink, reason=reason)
+    f["module"] = f"{lang}-practices"
+    return f
+
+
+def _tokens(s: str) -> set[str]:
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", s)
+    return {t for t in re.split(r"[^A-Za-z0-9]+", s.lower()) if t}
+
+
+# ------------------------------------------------------------------ MONEY_FLOAT
+
+MONEY_TOKENS = {"price", "prices", "amount", "amounts", "total", "totals", "subtotal", "discount", "cost", "costs",
+                "fee", "fees", "tax", "taxes", "dollars", "dollar", "cents", "credit", "credits", "charge", "charges",
+                "due", "balance", "refund", "payout", "payment", "salary", "wage", "wages", "fare", "invoice",
+                "premium", "commission", "tip", "revenue", "money", "net", "gross"}
+NOT_MONEY_TOKENS = {"rate", "ratio", "pct", "percent", "percentage", "fraction", "factor", "count", "id", "ids",
+                    "qty", "quantity", "days", "hours", "minutes", "lat", "lng", "km", "distance", "weight", "score",
+                    "index", "is", "has", "code", "type", "name", "status", "date", "at", "ms", "seconds", "version",
+                    "page", "pages", "limit", "max", "min", "threshold", "multiplier", "precision", "gb", "mb", "kb",
+                    "tb", "bytes", "files", "users", "devices", "items", "size", "storage", "memory", "cpu", "seats"}
+
+
+def is_money_name(name: str) -> bool:
+    t = _tokens(name.lstrip("$"))
+    if "rate" in t and t & {"hourly", "daily", "nightly", "monthly", "pay", "billing", "billable"}:
+        return True  # `HourlyRate` is an amount of money per hour, not a ratio
+    return bool(t & MONEY_TOKENS) and not t & NOT_MONEY_TOKENS
+
+
+CS_FLOAT_DECL = re.compile(r"\b(?:double|float|Double|Single)\??\s+(?P<name>[A-Za-z_]\w*)\s*(?=[=;,){]|=>)")
+PHP_FLOAT_DECL = re.compile(r"\bfloat\s+(?P<name>\$\w+)|(?P<name2>\$\w+)\s*=\s*\(float\)")
+PHP_FLOAT_FN = re.compile(r"function\s+(?P<name>\w+)\s*\([^()]*\)\s*:\s*\??float\b")
+JS_ASSIGN = re.compile(r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*number\s*)?=(?![=>])(?P<rhs>[^;\n]+)")
+ROUNDED_RE = re.compile(r"(?i)Math\.(?:round|floor|ceil|trunc)|toFixed|Number\.parseFloat\(\s*\w+\.toFixed|"
+                        r"\bBig\(|Decimal|dinero|currency\(|Money|bankers|roundHalf|round\w*\(")
+# not `amount / 100` alone: on a real JS codebase that was always cents -> display units for formatting
+FRACTION_RE = re.compile(r"\*\s*\(\s*1\s*[+-]|\*\s*\w*(?:[Rr]ate|[Pp]ct|[Pp]ercent\w*|[Rr]atio|[Ff]raction|"
+                         r"[Ff]actor)\b|\*\s*0?\.\d+")
+
+
+def money_float(code: str, m: str, lang: str) -> list[dict]:
+    out, seen = [], set()
+
+    def add(pos, name, how):
+        line = line_at(code, pos)
+        if line in seen:
+            return
+        seen.add(line)
+        out.append(_f("MONEY_FLOAT", line, lang, source=f"money value {name} {how}",
+                      guard="binary floating point: 0.1 + 0.2 != 0.3, sums drift by cents",
+                      sink="amounts charged / invoiced",
+                      reason="Keep money in decimal (C# decimal, PHP bcmath / brick/money) or integer cents, and round "
+                             "once with an explicit rule. Floats make totals, tax and refunds disagree by a cent."))
+
+    if lang == "csharp":
+        for mm in CS_FLOAT_DECL.finditer(m):
+            if is_money_name(mm.group("name")):
+                add(mm.start(), mm.group("name"), "declared double / float")
+    elif lang == "php":
+        for mm in PHP_FLOAT_DECL.finditer(m):
+            name = mm.group("name") or mm.group("name2")
+            if is_money_name(name):
+                add(mm.start(), name, "typed / cast float")
+        for mm in PHP_FLOAT_FN.finditer(m):
+            if is_money_name(mm.group("name")):
+                add(mm.start(), mm.group("name") + "()", "returns float")
+    else:
+        for mm in JS_ASSIGN.finditer(m):
+            name, rhs = mm.group("name"), mm.group("rhs")
+            if not is_money_name(name) or ROUNDED_RE.search(rhs):
+                continue
+            if FRACTION_RE.search(rhs) or ("dollars" in _tokens(name) and re.search(r"[*/+-]", rhs)):
+                add(mm.start(), name, "computed in floating point with a fractional factor and not rounded")
+    return out
+
+
+# ------------------------------------------------------------------ CHARGE_NO_IDEMPOTENCY
+
+CHARGE_METH_RE = re.compile(r"(?i)^(?:charge|capture|authori[sz]e|pay|debit|createCharge|chargeCard|"
+                            r"charge\w*|capture\w*|create\w*Charge\w*|create\w*Payment\w*|process\w*Payment\w*)"
+                            r"(?:Async)?$")
+CHARGE_RECV_RE = re.compile(r"(?i)gateway|payment|billing|stripe|charge|paymentIntents|processor|psp|acquirer|"
+                            r"braintree|adyen|square|checkout|card")
+CHARGE_URL_RE = re.compile(r"""(?i)['"`][^'"`]*/(?:v\d+/)?(?:charges|payments|captures|payment_intents|"""
+                           r"""checkout/orders)\b""")
+# SDK create on a charge-like resource: `stripe.charges.create`, `_paymentIntents.CreateAsync` (a PaymentIntent
+# charges only when confirmed in the same call: Confirm = true / confirm: true / off_session)
+SDK_CHARGE_RECV_RE = re.compile(r"(?i)(?:charges|paymentIntents?(?:Service)?)\W*$")
+SDK_CONFIRM_RE = re.compile(r"(?i)\bconfirm\w*['\"]?\s*(?:[:=]|=>)\s*true|off_?session")
+IDEMP_RE = re.compile(r"(?i)idempot|PayPal-Request-Id")
+IDEMP_NULL_RE = re.compile(r"(?i)idempot\w*['\"]?\s*(?:[:=]|=>)\s*(?:null|undefined|None|\"\"|''|string\.Empty)\b")
+BARE_CHARGE_RE = re.compile(r"(?<![\w$.>:])(?<!function )(?<!function\* )\b(createCharge|chargeCard|chargeCustomer|capturePayment|"
+                            r"createPayment(?:Intent)?|chargePaymentMethod)\s*\(")
+HTTP_POST_RE = re.compile(r"(?i)(?:\.|->)\s*(?:post|send|request|fetch)\s*\(|\bfetch\s*\(|PostAsync|PostAsJsonAsync")
+
+
+def charge_no_idempotency(code: str, m: str, lang: str, fns) -> list[dict]:
+    code = mask(code, lang, strings=False)  # comments out, strings kept (an `Idempotency-Key` header is a string)
+    out, seen = [], set()
+    for a, b in fns:
+        body_m, body_c = m[a:b], code[a:b]
+        hits = []
+        for mm in _calls(m, a, b):
+            recv, meth = mm.group("recv"), mm.group("meth")
+            s, paren = mm.start() - a, mm.end() - 1 - a
+            if re.search(r"(?i)refund|void|cancel", meth):
+                continue
+            if CHARGE_METH_RE.match(meth) and CHARGE_RECV_RE.search(recv + meth):
+                end = _call_args(body_m, paren)
+                hits.append((s, body_c[s:end], f"{recv.strip()}{meth}"))
+            elif re.match(r"(?i)(?:create|confirm)(?:Async)?$", meth) and SDK_CHARGE_RECV_RE.search(recv):
+                if "intent" not in recv.lower() or meth.lower().startswith("confirm") or SDK_CONFIRM_RE.search(body_m):
+                    end = _call_args(body_m, paren)
+                    hits.append((s, body_c[s:end], f"{recv.strip()}{meth}"))
+        # an app's own helper called without a receiver: `await createCharge({ amountCents, ... })`
+        for mm in BARE_CHARGE_RE.finditer(body_m):
+            end = _call_args(body_m, mm.end() - 1)
+            hits.append((mm.start(), body_c[mm.start():end], mm.group(1)))
+        for mm in HTTP_POST_RE.finditer(body_m):
+            end = _call_args(body_m, body_m.find("(", mm.start()))
+            seg = body_c[mm.start():end]
+            if CHARGE_URL_RE.search(seg):
+                hits.append((mm.start(), seg, "POST " + CHARGE_URL_RE.search(seg).group(0).strip("'\"`")[:40]))
+        if not hits:
+            continue
+        null_m = IDEMP_NULL_RE.search(body_c)
+        has_key = bool(IDEMP_RE.search(body_c)) and not null_m
+        for pos, seg, what in hits:
+            if has_key:
+                continue
+            pos_abs = a + (null_m.start() if null_m and abs(line_at(body_c, null_m.start()) - line_at(body_c, pos)) <= 6
+                           else pos)
+            line = line_at(code, pos_abs)
+            if line in seen:
+                continue
+            seen.add(line)
+            out.append(_f("CHARGE_NO_IDEMPOTENCY", line, lang, source=f"charge call {short(what, 60)}",
+                          guard="no idempotency key" + (" (explicitly null)" if null_m else ""),
+                          sink="customer card / account",
+                          reason="A timeout, retry or double submit charges twice. Send a stable idempotency key "
+                                 "(order id + attempt purpose) so the gateway returns the first result.", conf=0.55))
+    return out
+
+
+# ------------------------------------------------------------------ PAID_CALL_UNCAPPED / PAID_CALL_NO_CACHE
+
+# Plain transactional e-mail (one message per user from a mail service) is not counted: on a real .NET codebase
+# every `_mailService.SendXEmailAsync` in a loop over members was flagged and none was a cost problem. E-mail counts
+# only with a paid render step (PDF / receipt) or an SMS / LLM / maps provider.
+PAID_RECV_RE = re.compile(r"(?i)sms|twilio|vonage|nexmo|plivo|messagebird|llm|openai|anthropic|claude|gpt|gemini|"
+                          r"mistral|cohere|completion|\bai\b|aiclient|maps|geocod|places|pdf|translat|speech|transcri|"
+                          r"vision|whatsapp")
+PAID_METH_RE = re.compile(r"(?i)sms|text(?:message)?$|send|mail|complet|chat|create|generate|render|geocod|"
+                          r"lookup|search|translat|transcri|embed|dispatch|notify|deliver|messages|distance|directions|"
+                          r"elevation|route|places")
+STRONG_METH_RE = re.compile(r"(?i)sms|geocod|completion|^complete(?:chat)?(?:async)?$|chat\w*completion|"
+                            r"generatePdf|renderAndEmail|send\w*receipt\w*")
+CACHE_USE = r"\w*[Cc]ache\w*\s*(?:\?\.|\.|->|::|\[)|\bIMemoryCache\b|\bIDistributedCache\b|remember\(|GetOrCreate|" \
+            r"\bmemo\w*\(|\blru\b|\bLRU"
+CAP_RE = re.compile(r"(?i:\btake\s*\(|slice\s*\(\s*0|array_slice|array_chunk|\.chunk\s*\(|\bchunk\s*\(|\blimit\b|"
+                    # a concurrency limit (p-limit, a semaphore) bounds parallel calls, not how many are billed
+                    r"quota|throttl|rate.?limit|ratelimiter|cooldown|cool_down|debounce|bottleneck|"
+                    r"\bbreak\b|budget|alreadySent|already_sent|dedup|lastSent|last_sent|sent\w*\s*(?:\.|->)\s*"
+                    r"(?:has|contains|includes)|in_array\(|isset\(\s*\$sent)|\bMAX_\w+|"
+                    r"\b[mM]ax(?:Per|Items|Batch|Count|Calls|Requests|Run|Recipients|Messages|Sends|Alerts|Daily)\w*|"
+                    + CACHE_USE)
+GEO_RE = re.compile(r"(?i)geocod|reverseGeocode|placeDetails|place_details|findPlace|autocomplete|distanceMatrix|"
+                    r"distance_matrix|computeRoutes")
+LOOP_HEAD_RE = re.compile(r"\b(?:for|foreach|while)\s*\(|\bdo\s*\{|(?:\.|->)\s*(?:map|forEach|flatMap|ForEach|Select|"
+                          r"SelectMany|each|transform)\s*\(|\barray_(?:map|walk)\s*\(|Parallel\.ForEach\w*\s*\(|"
+                          r"Promise\.all\s*\(")
+
+
+def _loop_spans(m: str, a: int, b: int) -> list[tuple[int, int, int]]:
+    """(loop start, body start, body end) of loops / iteration callbacks inside m[a:b]."""
+    spans = []
+    for mm in LOOP_HEAD_RE.finditer(m, a, b):
+        if m[mm.end() - 1] == "(":
+            close = _call_args(m, mm.end() - 1)
+            if mm.group(0).lstrip().startswith(("for", "foreach", "while")):
+                k = close
+                while k < b and m[k] in " \t\r\n":
+                    k += 1
+                if k < b and m[k] == "{":
+                    spans.append((mm.start(), k, _match_brace(m, k) + 1))
+                else:  # single statement body
+                    e = m.find(";", k)
+                    spans.append((mm.start(), k, e + 1 if e > 0 else b))
+            else:
+                spans.append((mm.start(), mm.end(), close))
+        else:  # do {
+            k = m.find("{", mm.start())
+            spans.append((mm.start(), k, _match_brace(m, k) + 1))
+    return spans
+
+
+# tree path: provider words match at the start of a name token, so `enrollmentService` is not an LLM (`llm`),
+# `provisioner` not a vision API, `heatmaps` not maps; brand names still match anywhere in a name
+PAID_BRAND_RE = re.compile(r"(?i)twilio|vonage|nexmo|plivo|messagebird|openai|anthropic|whatsapp|geocod|gmaps|googlemaps|chatgpt")
+PAID_TOKEN_RE = re.compile(r"sms|llm|claude|gpt|gemini|mistral|cohere|completion|aiclient|maps|places|pdf|translat|"
+                           r"speech|transcri|vision")
+
+
+def _paid_recv(recv: str) -> bool:
+    if _ast() is None:
+        return bool(PAID_RECV_RE.search(recv))
+    if PAID_BRAND_RE.search(recv):
+        return True
+    toks = _tokens(recv)
+    return "ai" in toks or any(PAID_TOKEN_RE.match(t) for t in toks)
+
+
+def _paid_call(recv: str, meth: str) -> bool:
+    if STRONG_METH_RE.search(meth):
+        return True
+    return _paid_recv(recv) and bool(PAID_METH_RE.search(meth)) and \
+        not re.search(r"(?i)^(?:get|set|has|is|add|remove|log\w*|map|filter|push|format|build\w*|to\w+|parse)$", meth)
+
+
+def paid_calls(code: str, m: str, lang: str, fns) -> list[dict]:
+    out, seen = [], set()
+    file_cached = bool(re.search(CACHE_USE, m))
+    # the client itself is a capped / cached wrapper: `private readonly CappedDispatchClient $dispatchClient`
+    # (a type, not a function named alertCapped): `CappedDispatchClient $x`, `x: ThrottledSms`, `new CachedGeocoder(`
+    wrap = r"(?:[A-Z]\w*)?(?:Capped|Throttled|RateLimited|Quota|Cached|Limited|Deduplicat)\w*"
+    wrapped_cap = bool(re.search(rf"\b{wrap}(?=\s+\$?[a-z_]\w*\s*[,;)=])|:\s*{wrap}|\bnew\s+{wrap}", m))
+    for a, b in fns:
+        fn_m = m[a:b]
+        # `const limit = pLimit(5)` is a concurrency limit: its name must not read as a cap
+        conc = re.findall(r"(\w+)\s*=\s*(?:pLimit|plimit|new\s+Semaphore\w*)\s*\(", fn_m)
+        if conc:
+            fn_m = re.sub(r"\b(?:%s)\b" % "|".join(map(re.escape, conc)), "_", fn_m)
+        capped = bool(CAP_RE.search(fn_m)) or wrapped_cap
+        loops = _loop_spans(m, a, b)
+        for mm in _calls(m, a, b):
+            recv, meth = mm.group("recv"), mm.group("meth")
+            if not _paid_call(recv, meth):
+                continue
+            pos = mm.start("meth")
+            line = line_at(code, pos)
+            in_loop = [s for s in loops if s[1] <= pos < s[2]]
+            what = f"{' '.join(recv.split())}{meth}"
+            if in_loop and not capped:
+                if line in seen:
+                    continue
+                seen.add(line)
+                out.append(_f("PAID_CALL_UNCAPPED", line, lang, source=f"paid call {short(what, 60)} inside a loop",
+                              guard="no cap on the items, no cache, quota, cooldown or rate limit in the function",
+                              sink="per-call billing (SMS / LLM tokens / geocoding / e-mail provider)",
+                              reason="Each iteration is billed, and the list size is not bounded: a large batch or a "
+                                     "replay runs up the invoice. Cap the batch, dedupe / cache, or add a per-recipient "
+                                     "cooldown or a rate limiter."))
+            elif not in_loop and GEO_RE.search(meth) and not file_cached:
+                if line in seen:
+                    continue
+                seen.add(line)
+                out.append(_f("PAID_CALL_NO_CACHE", line, lang, source=f"paid lookup {short(what, 60)}",
+                              guard="no cache for repeated inputs (same address / place) in the file",
+                              sink="per-call billing (geocoding / places API)",
+                              reason="Addresses repeat: cache the result by normalized input (memory / Redis / DB) "
+                                     "so each one is billed once.", conf=0.45))
+    return out
+
+
+# ------------------------------------------------------------------ BALANCE_LOST_UPDATE
+
+BAL_COL = r"\w*(?:balance|credit|credits|remaining|stock|inventory|points|available|wallet|qty|quantity)\w*"
+UPDATE_SET_RE = re.compile(r"(?is)\bUPDATE\s+[\[\"`]?(?P<table>\w+)[\]\"`]?\s+SET\s+(?P<sets>.+?)\s+WHERE\s+(?P<where>.*)")
+# A plain transaction is not a guard: at the default isolation (read committed) two requests still read the same
+# balance and both write their own result. A row lock, a stricter isolation level or a version check is.
+RACE_GUARD_RE = re.compile(
+    r"(?i)isolation|RepeatableRead|REPEATABLE\s+READ|FOR\s+UPDATE|UPDLOCK|HOLDLOCK|lockForUpdate|sharedLock|"
+    r"LOCK\.UPDATE|lock\s*:\s*true|Serializable|RowVersion|ConcurrencyCheck|ConcurrencyToken|\bxmin\b|optimistic|"
+    r"advisory_?x?_?lock|sp_getapplock|GET_LOCK\(|\bversion\s*=|Redlock|acquire_?lock|AcquireLock")
+STRING_RE = re.compile(r"""@?"(?:[^"\\]|\\.|"")*"|'(?:[^'\\]|\\.)*'|`[^`]*`""", re.S)
+
+
+def balance_lost_update(code: str, lang: str) -> list[dict]:
+    if RACE_GUARD_RE.search(code):
+        return []
+    out = []
+    for sm in STRING_RE.finditer(code):
+        s = sm.group(0)
+        um = UPDATE_SET_RE.search(s)
+        if not um:
+            continue
+        where = um.group("where")
+        for part in re.split(r",(?![^()]*\))", um.group("sets")):
+            pm = re.match(r"\s*[\[\"`]?(?P<col>" + BAL_COL + r")[\]\"`]?\s*=\s*(?P<val>.+?)\s*$", part, re.I | re.S)
+            if not pm:
+                continue
+            col, val = pm.group("col"), pm.group("val")
+            if not re.fullmatch(r"(?:@|:|\$|\?)\w*|\{\d+\}|\{\$?\w+\}|\$\{\w+\}", val.strip()):
+                continue  # `balance = balance - @x` / a literal: computed in SQL, not a lost update
+            if re.search(r"(?i)\b" + re.escape(col) + r"\b", where):
+                continue  # `WHERE id = @id AND balance = @expected`: optimistic check
+            lines = [line_at(code, sm.start() + um.start())]
+            sel = re.search(r"(?is)\bSELECT\b[^;]{0,200}?\b" + re.escape(col) + r"\b[^;]{0,200}?\bFROM\s+[\[\"`]?" +
+                            re.escape(um.group("table")), code)
+            if sel:
+                lines.insert(0, line_at(code, sel.start()))
+            for ln in dict.fromkeys(lines):
+                out.append(_f("BALANCE_LOST_UPDATE", ln, lang,
+                              source=f"{col} read, changed in code, written back as a value",
+                              guard="no transaction / row lock and no condition on the old value in the UPDATE",
+                              sink=f"UPDATE {um.group('table')} SET {col} = {short(val.strip(), 20)}",
+                              reason="Two concurrent requests read the same balance and both write their own result: "
+                                     "one deduction is lost (double spend). Update atomically (SET col = col - @x "
+                                     "WHERE col >= @x) and check the affected rows, or lock the row (FOR UPDATE).",
+                              conf=0.55))
+            break
+    return out
+
+
+# ------------------------------------------------------------------ CLIENT_DISCOUNT_UNBOUNDED
+
+DISC_USE_RE = re.compile(r"(?i)\(\s*1(?:\.0)?m?\s*-\s*(?P<a>[\w$.\->\[\]'\"]*discount[\w.\->\[\]'\"]*)|"
+                         r"(?P<b>[\w$.\->\[\]'\"]*discount[\w.\->\[\]'\"]*)\s*/\s*100(?:\.0+)?[mMdDfF]?\b")
+BOUND_RE = re.compile(r"(?i)\b(?:Math\.(?:Min|Max|Clamp|min|max)|min|max|clamp|Clamp|between|Range)\s*\(|"
+                      r"\b(?:validate|assert|ensure|guard)\w*\s*\(|\[Range\(|@Max|@Min|'max:|'min:|\|max:|between:")
+
+
+DISC_OPERAND_RE = re.compile(r"(?i)^[\w$.\->\[\]'\"?]*discount[\w$.\->\[\]'\"?]*$")
+
+
+def _discount_uses(code: str, a: int, b: int) -> list[tuple[int, str]]:
+    """(offset in the function, discount expression) of `(1 - discount)` / `discount / 100`, in text order."""
+    if _ast() is None:
+        return [(dm.start(), (dm.group("a") or dm.group("b")).strip()) for dm in DISC_USE_RE.finditer(code[a:b])]
+    uses = []
+    for n in _ast().binaries("-", a, b):  # `(1 - discount)`, `(1m - discount)`, `(1.0 - $discount)`
+        right = _ast().leftmost(n.child_by_field_name("right"))
+        s = _ast().c(n.start_byte)
+        k = s - 1
+        while k >= 0 and code[k] in " \t\r\n":
+            k -= 1
+        if _ast().num(n.child_by_field_name("left")) != 1 or k < 0 or code[k] != "(" or right is None \
+                or right.type not in OPERAND_TYPES:
+            continue
+        expr = "".join(_ast().text(right).split())
+        if DISC_OPERAND_RE.match(expr):
+            uses.append((k - a, expr))
+    for n in _ast().binaries("/", a, b):  # `discount / 100`, `discount / 100M`
+        left = _ast().rightmost(n.child_by_field_name("left"))
+        if _ast().num(n.child_by_field_name("right")) != 100 or left is None or left.type not in OPERAND_TYPES:
+            continue
+        expr = "".join(_ast().text(left).split())
+        if DISC_OPERAND_RE.match(expr):
+            uses.append((_ast().c(left.start_byte) - a, expr))
+    return sorted(uses)
+
+
+def client_discount_unbounded(code: str, m: str, lang: str, fns) -> list[dict]:
+    out = []
+    for a, b in fns:
+        fn_c = code[a:b]
+        for pos, expr in _discount_uses(code, a, b):
+            leaf = re.split(r"\.|->|\[|'|\"", expr.strip("$"))[-1] or expr
+            leaf = leaf.strip("'\"]") or expr
+            names = {expr, leaf, expr.split(".")[-1], expr.split("->")[-1]}
+            bounded = False
+            for ln in fn_c.splitlines():
+                if not any(nm and nm in ln for nm in names):
+                    continue
+                if BOUND_RE.search(ln) or re.search(r"[<>]=?\s*(?:0|1|100)(?:\.0)?m?\b|(?:0|1|100)(?:\.0)?m?\s*[<>]=?",
+                                                    ln):
+                    bounded = True
+                    break
+            if bounded:
+                continue
+            out.append(_f("CLIENT_DISCOUNT_UNBOUNDED", line_at(code, a + pos), lang,
+                          source=f"discount {short(expr, 40)} applied to the amount",
+                          guard="no bound check (0..100 / min / max / clamp) on the discount in the function",
+                          sink="invoice / order total",
+                          reason="A discount above 100% or below 0 makes the total negative or inflated. Validate the "
+                                 "range (or take the discount from the server's promotion table).", conf=0.45))
+            break
+    return out
+
+
+# ------------------------------------------------------------------ entry point
+
+# ------------------------------------------------------------------ BALANCE_LOST_UPDATE (ORM / object form)
+
+ORM_BAL = r"\w*(?:[Bb]alance|[Cc]redits?|[Pp]oints|[Ww]allet|[Ss]tock|[Rr]emaining)\w*"
+ORM_WRITE_RES = [
+    # prisma / sequelize data object: `balanceCents: card.balanceCents - amountCents`
+    re.compile(r"(?P<f>" + ORM_BAL + r")\s*:\s*(?P<o>[A-Za-z_$][\w$]*(?:\.[\w$]+)*)\.(?P=f)\s*[-+]"),
+    # assignment: `card.Balance -= x`, `$card->balance = $card->balance - $x`
+    re.compile(r"(?P<o>\$?[A-Za-z_][\w$]*(?:(?:\.|->)\w+)*?)(?:\.|->)(?P<f>" + ORM_BAL + r")\s*(?:-=|\+=|="
+               r"(?![=>])\s*\$?[\w$]+(?:(?:\.|->)\w+)*?(?:\.|->)(?P=f)\s*[-+])"),
+    # setter: `$card->setBalance($card->getBalance() - $x)`
+    re.compile(r"(?P<o>\$?[A-Za-z_]\w*)\s*->\s*set(?P<f>" + ORM_BAL + r")\s*\(\s*\$?\w+\s*->\s*get(?P=f)\s*\(\s*\)"
+               r"\s*[-+]"),
+]
+
+
+def balance_object_update(code: str, m: str, lang: str, fns) -> list[dict]:
+    """Read, check, write back on an object field: `if (card.balance < x) throw; card.balance = card.balance - x`."""
+    if RACE_GUARD_RE.search(code):
+        return []
+    out = []
+    for a, b in fns:
+        fn = m[a:b]
+        for rx in ORM_WRITE_RES:
+            for mm in rx.finditer(fn):
+                obj, field = mm.group("o").split("->")[-1].split(".")[-1], mm.group("f")
+                getter = rf"(?:\.|->)\s*(?:get)?{re.escape(field)}\b(?:\s*\(\s*\))?"
+                check = re.search(rf"\$?{re.escape(obj)}{getter}\s*(?:<|>|<=|>=)(?!=)|(?:<|>|<=|>=)\s*\$?"
+                                  rf"{re.escape(obj)}{getter}", fn[:mm.start()])
+                atomic = rf"(?i){re.escape(field)}['\"]?\s*:\s*\{{\s*(?:de|in)crement|(?:de|in)crement\w*\s*\(\s*['\"]" \
+                         rf"{re.escape(field)}"
+                if not check or re.search(atomic, code[a:b]):
+                    continue
+                line = line_at(code, a + mm.start())
+                out.append(_f("BALANCE_LOST_UPDATE", line, lang,
+                              source=f"{obj}.{field} read and checked, then written back as a value",
+                              guard="no transaction / row lock, no atomic decrement, no condition on the old value",
+                              sink=f"{obj}.{field} overwritten",
+                              reason="Two concurrent requests pass the same check and both write their own result: "
+                                     "the balance is spent twice. Decrement atomically with the check in the WHERE "
+                                     "(updateMany where balance >= x, decrement) or lock the row in a transaction.",
+                              conf=0.5))
+                return out
+    return out
+
+
+# ------------------------------------------------------------------ PAID_CALL_UNCAPPED (per request)
+
+PAID_SDK_FILE_RE = re.compile(r"(?i)openai|anthropic|@google/(?:genai|generative-ai)|mistral|cohere|groq|twilio|"
+                              r"vonage|nexmo|plivo|messagebird|sinch")
+PAID_SDK_CALL_RE = re.compile(r"(?:\.|->)\s*(?:chat\s*(?:\.|->)\s*)?(?:completions|messages|responses)\s*(?:\.|->)\s*"
+                              r"create\w*\s*\(|(?:\.|->)\s*generateContent\w*\s*\(|(?:\.|->)\s*CompleteChat\w*\s*\(|"
+                              r"(?:\.|->)\s*CreateChatCompletion\w*\s*\(|(?:\.|->)\s*sendSms\w*\s*\(|\bMessageResource\s*\.\s*Create\w*\s*\(|"
+                              r"(?:\.|->)\s*SendMessage\w*\s*\(")
+REQUEST_RE = re.compile(r"(?i)\$_(?:POST|GET|REQUEST)\b|php://input|\breq\s*\.\s*(?:body|query|params)|"
+                        r"@(?:Post|Get|Put|Body)\s*\(|\[Http(?:Post|Get|Put)|\bMap(?:Post|Get)\s*\(|"
+                        r"\bRequest\s+\$request|\bexport\s+(?:async\s+)?function\s+(?:POST|GET|PUT)\b|"
+                        r"\b(?:router|app)\s*\.\s*(?:post|get|put)\s*\(")
+FILE_LIMIT_RE = re.compile(r"(?i)rate.?limit|throttl|quota|captcha|turnstile|recaptcha|hcaptcha|cooldown|budget|"
+                           r"usage\w*\s*(?:\.|->)\s*(?:check|assert|consume|record|increment|track|charge)|"
+                           r"RateLimiter|EnableRateLimiting|limiter")
+
+
+# an app's own wrapper of a paid LLM / SMS provider: `_llm.CompleteAsync(`, `llm.complete(`, `$this->sms->send(`
+# case-sensitive inside words: `enrollment` contains "llm" (a real-repo `EnrollmentCodes` false positive)
+WRAP_RECV_RE = re.compile(r"(?:^|[.>$\s_])(?:(?i:openai|anthropic|gpt|twilio|textMessages?)|"
+                          r"\w*(?:(?<![a-z])(?i:llm|sms)|Llm|Sms|LLM|SMS)(?![a-z])\w*)\s*(?:\?\.|\.|->)\s*$")
+WRAP_METH_RE = re.compile(r"(?i)^(?:complete\w*|chat\w*|generate\w*|send\w*|summari[sz]e\w*|ask\w*)$")
+
+
+def _wrapper_call(m: str):
+    for mm in _calls(m):
+        if WRAP_RECV_RE.search(mm.group("recv")) and WRAP_METH_RE.match(mm.group("meth")):
+            return mm
+    return None
+
+
+def _stored_result_reused(m: str, call_start: int) -> bool:
+    """The paid result is saved on a record and an earlier branch returns the saved one:
+    `if (ticket.Summary is not null && ...) return ...; var c = await _llm.CompleteAsync(...); ticket.Summary = c.Text`."""
+    vm = re.search(r"(?:var|const|let|\$)\s*(\w+)\s*=\s*(?:await\s+)?[^;=]*$", m[m.rfind("\n", 0, call_start) + 1:call_start])
+    if not vm:
+        return False
+    var = vm.group(1)
+    for am in re.finditer(rf"(\$?\w+(?:\.|->)\w+)\s*=(?![=>])[^;\n]*\$?\b{re.escape(var)}\b", m[call_start:]):
+        target = am.group(1)
+        before = m[:call_start]
+        if re.search(rf"\bif\b[^\n]*{re.escape(target)}[^\n]*(?:\n[^\n]*){{0,2}}\breturn\b", before):
+            return True
+    return False
+
+
+def paid_per_request(code: str, m: str, lang: str) -> list[dict]:
+    if not REQUEST_RE.search(code) or FILE_LIMIT_RE.search(m):
+        return []
+    mm = PAID_SDK_CALL_RE.search(m) if PAID_SDK_FILE_RE.search(code) else None
+    if not mm:
+        mm = _wrapper_call(m)
+        if not mm or re.search(CACHE_USE, m) or _stored_result_reused(m, mm.start()):
+            return []
+    return [_f("PAID_CALL_UNCAPPED", line_at(code, mm.start()), lang,
+               source=f"paid SDK call {short(' '.join(mm.group(0).split()), 50)} on every request",
+               guard="no rate limit, quota, budget or captcha in the file",
+               sink="per-call billing (LLM tokens / SMS)",
+               reason="Every request is billed and nothing bounds how many a caller can make: a script runs up the "
+                      "invoice. Add a per-user / per-IP rate limit or a usage quota before the call.", conf=0.45)]
+
+
+# ------------------------------------------------------------------ MONEY_FLOAT (parse / truncate)
+
+PARSE_FLOAT_RE = re.compile(r"\b(?:parseFloat|Number\.parseFloat|floatval|double\.Parse|Convert\.ToDouble|"
+                            r"double\.TryParse)\s*\(\s*(?P<arg>[^(),]+)")
+FLOOR_CENTS_RE = re.compile(r"\b(?:Math\.(?:floor|trunc)|floor|intdiv|\(int\))\s*\(\s*(?P<arg>[^()]+?)\s*\*\s*100\b|"
+                            r"\(int\)\s*\(?\s*(?P<arg2>\$[\w>\-\[\]']+)\s*\*\s*100\b")
+
+
+def money_parse_float(code: str, m: str, lang: str) -> list[dict]:
+    out, seen = [], set()
+    for rx, how in ((PARSE_FLOAT_RE, "parsed as a float"), (FLOOR_CENTS_RE, "truncated to cents (x100 then floor)")):
+        for mm in rx.finditer(m):
+            arg = mm.group("arg") or mm.groupdict().get("arg2") or ""
+            last = re.findall(r"[A-Za-z_]\w*", arg)
+            if not last or not is_money_name(last[-1]):
+                continue
+            line = line_at(code, mm.start())
+            if line in seen:
+                continue
+            seen.add(line)
+            out.append(_f("MONEY_FLOAT", line, lang, source=f"money value {short(arg.strip(), 40)} {how}",
+                          guard="binary floating point: 19.99 * 100 = 1998.9999..., floor drops a cent",
+                          sink="amounts charged / invoiced",
+                          reason="Keep money in integer cents or a decimal type end to end; convert a decimal "
+                                 "string with a decimal library or Math.round, never parseFloat + floor."))
+    return out
+
+
+# ------------------------------------------------------------------ REFUND_UNBOUNDED
+
+REFUND_CALL_RE = re.compile(r"(?i)(?:\.|->|::)\s*(?:refund\w*|createRefund\w*|refunds\s*(?:\.|->)\s*create\w*)\s*\(")
+FROM_REQ_RE = re.compile(r"(?i)\$request\b|\$_(?:POST|GET|REQUEST)|\breq\s*\.\s*(?:body|query)|\bbody\s*[.\[]|"
+                         r"\$data\s*\[|\$payload\s*\[|->(?:input|get|request->get|toArray)\s*\(|\bjson\s*\(|"
+                         r"\[FromBody\]|\bdto\b|\binput\s*\.|\bparsed\w*\s*\.\s*data")
+
+
+def refund_unbounded(code: str, m: str, lang: str, fns) -> list[dict]:
+    out = []
+    for a, b in fns:
+        fn = m[a:b]
+        for mm in REFUND_CALL_RE.finditer(fn):
+            args = fn[mm.end() - 1:_call_args(fn, mm.end() - 1)]
+            # a local (`$amountCents = (int) $request->...`) or a request member passed straight in (`request.Amount`)
+            for v in dict.fromkeys(re.findall(r"(?:\b(?:request|req\.body|body|dto|input|cmd|command)\s*\.\s*)?"
+                                              r"\$?[A-Za-z_]\w*", args)):
+                leaf = re.split(r"\.\s*", v)[-1]
+                if not re.search(r"(?i)amount|cents|sum|value", leaf) or not is_money_name(leaf):
+                    continue
+                vr = re.escape(v)
+                if "." not in v:
+                    src = re.search(rf"(?m)^.*{vr}\s*=(?![=>]).*$", fn[:mm.start()])
+                    if not src or not FROM_REQ_RE.search(src.group(0)):
+                        continue
+                bounded = re.search(rf"{vr}\s*(?:>|>=|<|<=)(?!=)|(?:>|>=|<|<=)\s*{vr}\b|\b(?:min|max|Math\.min|"
+                                    rf"Math\.Min|clamp)\s*\([^;]*{vr}|\bmax\s*:|'max:|\.max\s*\(|"
+                                    rf"refundable\w*\s*(?:<|>)|LessThanOrEqual", fn)
+                if bounded:
+                    continue
+                out.append(_f("REFUND_UNBOUNDED", line_at(code, a + mm.start()), lang,
+                              source=f"refund amount {v} from the request",
+                              guard="not compared with the captured amount minus earlier refunds",
+                              sink="refund call to the gateway / ledger",
+                              reason="A refund larger than what was captured (or repeated partial refunds) pays out "
+                                     "money that never came in. Check amount <= captured - already refunded, inside "
+                                     "the same lock / transaction as the refund record.", conf=0.5))
+                break
+    return out
+
+
+# ------------------------------------------------------------------ CLIENT_BILLING_TERM
+
+BILLING_TERM_RE = re.compile(r"(?i)['\"]?(?P<name>\$?\w*(?:trial_?(?:days|period\w*|months|length|end\w*)|"
+                             r"tax_?rate\w*|vat_?rate\w*|tax_?bps|tax_?percent\w*|free_?(?:days|months))\w*)['\"]?")
+
+
+def client_billing_term(code: str, m: str, lang: str, fns) -> list[dict]:
+    out, seen = [], set()
+    for a, b in fns:
+        fn_c = code[a:b]
+        off = 0
+        for stmt in re.split(r"(?<=;)", fn_c):  # a statement may span lines (`$x = cond\n ? 0\n : $data['t']`)
+            st_off, off = off, off + len(stmt)
+            if not FROM_REQ_RE.search(stmt) or not re.search(r"=(?![=>])|(?:const|let|var)\s*\{", stmt):
+                continue
+            for mm in BILLING_TERM_RE.finditer(stmt):
+                ln_s = stmt.rfind("\n", 0, mm.start()) + 1
+                ln_e = stmt.find("\n", mm.end())
+                if not FROM_REQ_RE.search(stmt[ln_s:ln_e if ln_e >= 0 else len(stmt)]):
+                    continue
+                name = mm.group("name")
+                if re.fullmatch(r"(?i)\$?(?:request|data|body|payload)", name):
+                    continue
+                # read straight from the request (`$data['trial_days']`, `req.body.taxRate`, `{ taxRateBps } =
+                # parsed.data`), not a server table indexed by a request key (`$plans[$data['plan']]['trial_days']`,
+                # `TAX_BPS[input.region]`)
+                bare = re.escape(name.strip("$'\""))
+                direct = re.search(rf"(?i)(?:\$(?:data|payload|validated|input)|\$request(?:->(?:input|get|query|post|"
+                                   rf"json))?|\breq\s*\.\s*(?:body|query)|\bbody|\bdto|\binput|\bparsed\w*\s*\.\s*data)"
+                                   rf"\s*(?:\[\s*['\"]|\.|\(\s*['\"]|->)\s*{bare}\b", stmt) or \
+                    re.search(rf"\{{[^{{}}]*\b{bare}\b[^{{}}]*\}}\s*=\s*[^;]*?(?:parsed\w*\s*\.\s*data|req\s*\.\s*body|"
+                              rf"\bbody\b|json\s*\(|\$request)", stmt)
+                if not direct:
+                    continue
+                trial = "trial" in name.lower() or "free" in name.lower()
+                if trial and re.search(rf"(?is){re.escape(name.strip('$'))}['\"]?\s*=>\s*\[[^\]]*max:|"
+                                       rf"{re.escape(name.strip('$'))}\w*\s*:\s*z\.[^,\n]*\.max\(|"
+                                       rf"min\s*\([^;]*{re.escape(name)}|{re.escape(name)}\s*<=?\s*\d|"
+                                       rf"\d\s*>=?\s*{re.escape(name)}|"
+                                       # rejected above a limit: `TrialDays is < 1 or > 365`, `$t > 90`
+                                       rf"{re.escape(name.strip('$'))}\s*(?:is\s+[^;{{]*?)?>=?\s*[1-9]\d*", code):
+                    continue
+                line = line_at(code, a + st_off + mm.start())
+                if line in seen:
+                    continue
+                seen.add(line)
+                what = "trial length" if trial else "tax rate"
+                out.append(_f("CLIENT_BILLING_TERM", line, lang, source=f"{what} {name.strip(chr(39) + chr(34))} "
+                              f"taken from the request", guard="no server-side value" + (" or upper bound" if trial
+                                                                                          else ""),
+                              sink="subscription / charge terms",
+                              reason=("A client can ask for a 3650-day trial: take the trial length from the plan, "
+                                      "or cap it." if trial else
+                                      "The client chooses its own tax: compute the rate on the server from the "
+                                      "billing address (tax service / table), never from the request."), conf=0.5))
+                break
+    return out
+
+
+# ------------------------------------------------------------------ CURRENCY_MINOR_UNITS
+
+TIMES_100_RE = re.compile(r"\*\s*100(?:\.0*)?m?\b(?!\s*\))|\*\s*100\s*\)|bcmul\s*\([^;]*['\"]100['\"]")
+# a supported-currency list that includes JPY is not handling (it is the bug's setting); handling is a
+# zero-decimal table, the currency's exponent or a money library
+ZERO_DEC_RE = re.compile(r"(?i)zero.?decimal|minor.?unit|exponent|fraction_?digits|subunit|"
+                         r"decimal_?places|currency\w*\s*(?:\.|->)\s*(?:decimals|digits|precision)|"
+                         r"getDefaultFractionDigits|Money::of|brick\\\\money|moneyphp|dinero|currency\.js")
+DYN_CURRENCY_RE = re.compile(r"(?i)['\"]?currency['\"]?\s*(?:=>|:|=)(?!=)\s*(?!['\"])\$?[A-Za-z_][\w>\-.()\[\]'\"]*")
+
+
+def currency_minor_units(code: str, m: str, lang: str, fns) -> list[dict]:
+    if ZERO_DEC_RE.search(mask(code, lang, strings=False)) or not DYN_CURRENCY_RE.search(code):
+        return []
+    # the operand itself is a money value (`fixedAmount * 100`, `bcmul($amount, '100')`), not a ratio
+    # (`(a - b) / b * 100` is a percentage)
+    mm = None
+    if _ast() is not None:
+        hit = _times_100_ast(code, lang)
+        if hit is None:
+            return []
+        return [_minor_units_finding(line_at(code, hit), lang)]
+    for x in TIMES_100_RE.finditer(code):
+        if x.group(0).startswith("bcmul"):
+            opnd = re.match(r"bcmul\s*\(\s*([^,]+)", x.group(0)).group(1)
+        else:
+            opnd = re.search(r"([\w$\]\)>.\-]*)\s*$", code[max(0, x.start() - 60):x.start()]).group(1)
+        toks = re.findall(r"[A-Za-z_]\w*", opnd)
+        if opnd and not opnd.endswith(")") and toks and is_money_name(toks[-1]):
+            mm = x
+            break
+    if not mm:
+        return []
+    return [_minor_units_finding(line_at(code, mm.start()), lang)]
+
+
+def _times_100_ast(code: str, lang: str):
+    """Position of the first `money * 100` in code (not in a comment or a string; `100M` / `100.0` count), or of a
+    `bcmul($amount, '100')`."""
+    hits = []
+    for n in _ast().binaries("*"):
+        if _ast().num(n.child_by_field_name("right")) != 100:
+            continue
+        left = _ast().rightmost(n.child_by_field_name("left"))
+        while left is not None and left.type in ("cast_expression", "unary_op_expression") and left.named_children:
+            left = left.named_children[-1]  # `(float) $amount * 100`
+        if left is None or left.type not in OPERAND_TYPES:
+            continue  # `(a - b) / b * 100` is a percentage, `Number(x) * 100` a conversion
+        names = _ast().code_names(left)
+        if names and is_money_name(names[-1]):
+            hits.append(_ast().c(n.child_by_field_name("operator").start_byte))
+    kept = mask(code, lang, strings=False)
+    for x in re.finditer(r"bcmul\s*\([^;]*['\"]100['\"]", kept):
+        toks = re.findall(r"[A-Za-z_]\w*", re.match(r"bcmul\s*\(\s*([^,]+)", x.group(0)).group(1))
+        if toks and is_money_name(toks[-1]):
+            hits.append(x.start())
+    return min(hits) if hits else None
+
+
+def _minor_units_finding(line: int, lang: str) -> dict:
+    return _f("CURRENCY_MINOR_UNITS", line, lang,
+               source="amount times 100 with a currency that changes per record",
+               guard="no zero-decimal currency handling (JPY, KRW: 1 unit = 1, not 100)",
+               sink="gateway amount in minor units",
+               reason="For zero-decimal currencies this charges 100x. Convert with the currency's minor-unit "
+                      "exponent (a table or a money library), not a fixed 100.", conf=0.45)
+
+
+# ------------------------------------------------------------------ PAYMENT_STATUS_UNCHECKED
+
+FETCH_VAR_RE = re.compile(r"(?:const|let|var|\$)\s*(?P<v>[A-Za-z_]\w*)\s*=\s*(?:await\s+)?[\w$.>\-]*?"
+                          r"(?:sessions|paymentIntents|payment_intents|charges|orders|PaymentIntent|Session|Order)"
+                          r"\s*(?:\.|->|::)\s*(?:retrieve|get|find|capture)\w*\s*\(")
+PROVIDER_RECV_RE = re.compile(r"(?i)stripe|paypal|mercadopago|mollie|razorpay|square|adyen|braintree|checkout\s*\.|"
+                              r"gateway|provider|psp|PaymentIntent::|Session::|\\Stripe\\")
+PAID_WRITE_RE = re.compile(r"(?i)status['\"]?\s*(?:=>|:|=)(?![=>])\s*['\"](?:paid|completed|succeeded|confirmed)['\"]|"
+                           r"\bmark\w*paid\w*\s*\(|\bpaid_?at['\"]?\s*(?:=>|:|=)(?![=>])")
+
+
+def payment_status_unchecked(code: str, m: str, lang: str, fns) -> list[dict]:
+    out = []
+    for a, b in fns:
+        fn = code[a:b]
+        # the provider's object, not the app's own order row (`prisma.printOrder.findUnique`)
+        fv = next((x for x in FETCH_VAR_RE.finditer(fn) if PROVIDER_RECV_RE.search(x.group(0))), None)
+        if not fv:
+            continue
+        v = re.escape(fv.group("v"))
+        w = PAID_WRITE_RE.search(fn, fv.end())
+        if not w:
+            continue
+        checked = re.search(rf"\$?{v}\s*(?:\.|->|\[)\s*['\"]?(?:payment_?status|status|paid|amount_?received|"
+                            rf"PaymentStatus|Status)\b", fn)
+        if checked:
+            continue
+        out.append(_f("PAYMENT_STATUS_UNCHECKED", line_at(code, a + w.start()), lang,
+                      source=f"provider object {fv.group('v')} fetched", guard="its payment status is never read",
+                      sink="order marked paid",
+                      reason="Retrieving the session / payment proves it exists, not that it was paid: an abandoned "
+                             "or failed checkout marks the order paid. Check payment_status == 'paid' (and the "
+                             "amount) before fulfilling.", conf=0.55))
+    return out
+
+
+# ------------------------------------------------------------------ WEBHOOK_REPLAY_CREDIT
+
+WEBHOOK_FILE_RE = re.compile(r"(?i)webhook|notification|callback|ipn")
+CREDIT_RE = re.compile(r"(?P<f>" + ORM_BAL + r")\s*\+=|(?P<f2>" + ORM_BAL + r")\s*\+\s*[\w$.>\-]+|"
+                       r"(?:increment|Increment)\w*\s*\(\s*['\"]" + ORM_BAL + r"|" + ORM_BAL +
+                       r"['\"]?\s*:\s*\{\s*increment")
+# checks only, on code with strings blanked (a log line "already credited" is not a check)
+DEDUPE_RE = re.compile(r"(?i)\balready\w*\s*(?:\(|[!=]=|is\b)|\bidempot|duplicate|dedup|\bunique|"
+                       r"\.status\s*(?:[!=]==?|is\b)|\bstatus\b\s*[!=]==?|\bstate\s*[!=]==?|"
+                       r"(?:completed|processed|credited|paid|applied|handled|consumed)\w*\s*(?:[!=]==?|is)\s*(?:not\s+)?"
+                       r"null|\bis_?(?:processed|credited|applied)\b|[!=]==?\s*0\b|\bevent_?id\b|EventId|"
+                       r"PspReference\s*(?:[!=]=|is\s+not|is\s+null)|exists\s*\(|\bAny(?:Async)?\s*\(|firstOrCreate|"
+                       r"insertOrIgnore|ON\s+CONFLICT|INSERT\s+IGNORE|upsert")
+
+
+def webhook_replay_credit(code: str, m: str, lang: str, fns) -> list[dict]:
+    if not WEBHOOK_FILE_RE.search(code):
+        return []
+    out = []
+    for a, b in fns:
+        fn = code[a:b]
+        cm = CREDIT_RE.search(fn)
+        if not cm or DEDUPE_RE.search(m[a:b]):
+            continue
+        out.append(_f("WEBHOOK_REPLAY_CREDIT", line_at(code, a + cm.start()), lang,
+                      source="payment notification credits a balance",
+                      guard="no check that this event / payment was already applied",
+                      sink="stored balance incremented",
+                      reason="Providers redeliver notifications (retries, at-least-once): each delivery credits "
+                             "again. Record the event / PSP reference with a unique constraint, or flip the top-up "
+                             "state conditionally (WHERE status = 'pending'), before crediting.", conf=0.5))
+    return out
+
+
+# ------------------------------------------------------------------ CLIENT_QUANTITY_UNBOUNDED
+
+QTY_PARSE_RE = re.compile(r"(?:const|let|var|\$)\s*(?P<v>\w*(?:qty|quantity|Qty|Quantity|count|units)\w*)\s*=\s*"
+                          r"(?:Number|parseInt|parseFloat|\(int\)|\(float\)|intval|floatval|int\.Parse|"
+                          r"Convert\.ToInt32|\+)\s*\(?\s*(?P<src>[\w$.\[\]'\">\-]+)")
+
+
+def client_quantity_unbounded(code: str, m: str, lang: str, fns) -> list[dict]:
+    if not REQUEST_RE.search(code) or not re.search(r"(?i)price|cents|amount|total", code):
+        return []
+    out = []
+    for a, b in fns:
+        fn = m[a:b]
+        for qm in QTY_PARSE_RE.finditer(fn):
+            v = re.escape(qm.group("v"))
+            lower = re.search(rf"{v}\s*(?:<|<=|>|>=)\s*[01]\b|\b[01]\s*(?:<|<=|>|>=)\s*{v}|isInteger|isSafeInteger|"
+                              rf"positive|\bmin\s*:\s*1|Math\.max\s*\(\s*1|max\s*\(\s*1|Range\s*\(\s*1|"
+                              rf"{v}\s*(?:<|<=)\s*0|{v}\s*>\s*0", fn)
+            if lower:
+                continue
+            out.append(_f("CLIENT_QUANTITY_UNBOUNDED", line_at(code, a + qm.start()), lang,
+                          source=f"quantity {qm.group('v')} parsed from client input",
+                          guard="no check that it is a positive integer",
+                          sink="order total (price x quantity)",
+                          reason="A negative or fractional quantity lowers the total (or pays the customer). "
+                                 "Require an integer >= 1 (and a sane maximum) before pricing.", conf=0.5))
+            break
+    return out
+
+
+# ------------------------------------------------------------------ REFUND_UNBOUNDED (refunded total incremented)
+
+REFUNDED_INC_RES = [
+    re.compile(r"(?i)\b(?P<c>refunded\w*)\s*=\s*(?P=c)\s*\+"),                                    # SQL
+    re.compile(r"SetProperty\s*\(\s*\w+\s*=>\s*\w+\.(?P<c>Refunded\w*)\s*,\s*\w+\s*=>\s*\w+\.(?P=c)\s*\+"),  # EF
+    re.compile(r"(?i)increment\s*\(\s*['\"](?P<c>refunded\w*)['\"]"),                              # Laravel
+    re.compile(r"(?i)\b(?P<c>refunded\w*)['\"]?\s*:\s*\{\s*increment"),                           # Prisma
+    re.compile(r"(?i)(?:\.|->)(?P<c>refunded\w*)\s*\+="),                                           # object
+]
+REFUND_CMP_WORD = r"(?:refund\w*|captured\w*|amount\w*|paid\w*|charged\w*|total\w*|remaining\w*)"
+REFUND_CMP_RE = re.compile(rf"(?i){REFUND_CMP_WORD}[^;\n{{}}]*?(?:<=|>=|<|>)[^;\n{{}}]*?{REFUND_CMP_WORD}")
+
+
+def refunded_increment_unbounded(code: str, m: str, lang: str, fns) -> list[dict]:
+    """`UPDATE payments SET refunded_cents = refunded_cents + $1 WHERE id = $2` / `->increment('refunded_cents', $x)`
+    with no comparison against the captured amount anywhere in the function."""
+    kept = mask(code, lang, strings=False)
+    out = []
+    for a, b in fns:
+        fn = kept[a:b]
+        for rx in REFUNDED_INC_RES:
+            mm = rx.search(fn)
+            if not mm:
+                continue
+            plain = fn.replace("=>", "  ").replace("->", "  ")
+            plain = re.sub(r"<[\w\s,?\[\]]*>", lambda x: " " * len(x.group(0)), plain)  # generics
+            if any(not re.search(r"(?:<|>)=?\s*0\b", c.group(0)) for c in REFUND_CMP_RE.finditer(plain)):
+                break
+            out.append(_f("REFUND_UNBOUNDED", line_at(code, a + mm.start()), lang,
+                          source=f"refunded total {mm.group('c')} increased",
+                          guard="no check that refunded + amount stays within the captured amount",
+                          sink="refund ledger / gateway refund",
+                          reason="Nothing stops the refunds from adding up past what was paid. Add the condition to "
+                                 "the same atomic UPDATE (WHERE refunded + @amount <= captured) and check the affected "
+                                 "rows, or compare inside the locked transaction.", conf=0.5))
+            break
+    return out
+
+
+# ------------------------------------------------------------------ CURRENCY_MINOR_UNITS (major units as minor)
+
+MINOR_KEY_RE = re.compile(r"(?i)(?<![\w$])['\"]?(?P<k>amount_?minor\w*|minor_?amount\w*|amount_?in_?cents|amount_?cents|"
+                          r"unit_?amount)['\"]?\s*(?::|=>|=)(?![=>])\s*(?P<v>[^,;\n]+)")
+MAJOR_TOKENS = {"eur", "euro", "euros", "usd", "dollars", "dollar", "gbp", "pounds", "major"}
+
+
+def major_as_minor(code: str, m: str, lang: str) -> list[dict]:
+    out = []
+    for mm in MINOR_KEY_RE.finditer(m):
+        v = mm.group("v")
+        if re.search(r"100|\bmul\w*\s*\(|\*|toMinor|minor|cents|ToCents|to_cents", v, re.I):
+            continue
+        toks = set()
+        for ident in re.findall(r"[A-Za-z_]\w*", v):
+            toks |= _tokens(ident)
+        if not toks & MAJOR_TOKENS:
+            continue
+        out.append(_f("CURRENCY_MINOR_UNITS", line_at(code, mm.start()), lang,
+                      source=f"{mm.group('k')} set from {short(v.strip(), 40)}",
+                      guard="a major-unit amount (euros / dollars) passed where minor units (cents) are expected",
+                      sink="gateway amount in minor units",
+                      reason="The gateway reads this field in cents: 12.50 EUR becomes 0.12 EUR (or 12 EUR in "
+                             "another field). Convert with the currency's minor-unit exponent before sending.",
+                      conf=0.5))
+    return out
+
+
+# ------------------------------------------------------------------ CLIENT_QUANTITY_UNBOUNDED (validation rules)
+
+QTY_RULE_PHP_RE = re.compile(r"['\"](?:[\w.*]*\.)?(?:quantity|qty|quantities)['\"]\s*=>\s*(?P<r>\[[^\]\n]*\]|'[^'\n]*'|"
+                             r"\"[^\"\n]*\")")
+QTY_RULE_ZOD_RE = re.compile(r"\b(?:quantity|qty)\s*:\s*(?P<r>z\s*\.[^,\n]*)")
+QTY_LOWER_RE = re.compile(r"(?i)\bmin:|\bgt:|\bgte:|between:|digits_between|\.min\s*\(|\.positive\s*\(|\.gte?\s*\(|"
+                          r"\.nonnegative\s*\(|Rule::in|\bin:|\.int\(\)\.min")
+QTY_CONTEXT_RE = re.compile(r"(?i)order|cart|checkout|ticket|booking|purchase|basket|invoice|price")
+
+
+def quantity_rule_unbounded(code: str, m: str, lang: str) -> list[dict]:
+    if not QTY_CONTEXT_RE.search(code):
+        return []
+    kept = mask(code, lang, strings=False)
+    out = []
+    for rx in (QTY_RULE_PHP_RE, QTY_RULE_ZOD_RE):
+        for mm in rx.finditer(kept):
+            r = mm.group("r")
+            if not re.search(r"(?i)integer|numeric|int\(|number\(|\bint\b", r) or QTY_LOWER_RE.search(r):
+                continue
+            out.append(_f("CLIENT_QUANTITY_UNBOUNDED", line_at(code, mm.start()), lang,
+                          source="quantity accepted from the request",
+                          guard="validated as a number with no lower bound (min:1 / .positive())",
+                          sink="order total (price x quantity)",
+                          reason="A negative quantity subtracts from the total: the buyer pays less for the other "
+                                 "lines. Require an integer >= 1 and a sane maximum.", conf=0.5))
+    return out
+
+
+HINT_RE = re.compile(r"(?i)price|amount|total|cents|dollar|charge|capture|payment|billing|invoice|balance|credit|"
+                     r"discount|sms|llm|openai|anthropic|completion|geocod|maps|mail|pdf|fare|fee|tax|wallet|voucher|"
+                     r"refund|trial|currency|twilio|gift|quantity|qty")
+
+
+LAST_MODE = None  # "ast" / "regex": which path the last analyze() took (tests and tooling)
+
+
+def analyze(code: str, lang: str, focuses, root=None, source: bytes | None = None) -> list[dict]:
+    """root / source: the tree-sitter root node and the bytes the pack parsed. Without them (or with parse errors)
+    every rule runs on the regex path."""
+    global LAST_MODE
+    if "practices" not in focuses or not HINT_RE.search(code):
+        return []
+    from .money_ast import build
+    _STATE.ast = build(root, source, code, lang)
+    LAST_MODE = "regex" if _STATE.ast is None else "ast"
+    try:
+        return _analyze(code, lang)
+    finally:
+        _STATE.ast = None
+
+
+def _analyze(code: str, lang: str) -> list[dict]:
+    m = mask(code, lang)
+    fns = functions(m)
+    out = money_float(code, m, lang)
+    out += charge_no_idempotency(code, m, lang, fns)
+    out += paid_calls(code, m, lang, fns)
+    out += balance_lost_update(code, lang)
+    out += client_discount_unbounded(code, m, lang, fns)
+    out += balance_object_update(code, m, lang, fns)
+    out += paid_per_request(code, m, lang)
+    out += money_parse_float(code, m, lang)
+    out += refund_unbounded(code, m, lang, fns)
+    out += client_billing_term(code, m, lang, fns)
+    out += currency_minor_units(code, m, lang, fns)
+    out += payment_status_unchecked(code, m, lang, fns)
+    out += webhook_replay_credit(code, m, lang, fns)
+    out += client_quantity_unbounded(code, m, lang, fns)
+    out += refunded_increment_unbounded(code, m, lang, fns)
+    out += major_as_minor(code, m, lang)
+    out += quantity_rule_unbounded(code, m, lang)
+    seen, uniq = set(), []
+    for x in out:
+        k = (x["rule"], x["line"])
+        if k not in seen:
+            seen.add(k)
+            uniq.append(x)
+    return uniq

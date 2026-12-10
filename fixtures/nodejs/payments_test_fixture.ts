@@ -57,7 +57,7 @@ export async function createOrder(req, res) {
 }
 
 router.post("/webhooks/stripe", express.json(), async (req, res) => {
-  const event = req.body;
+  const event = req.body; // EXPECT: PAYMENT_WEBHOOK_UNVERIFIED
   if (event.type === "checkout.session.completed") {
     await prisma.order.update({ where: { id: event.data.object.metadata.orderId }, data: { status: "paid" } }); // EXPECT: PAYMENT_WEBHOOK_UNVERIFIED
   }

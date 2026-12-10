@@ -14,7 +14,9 @@ TASKISH_RE = re.compile(r"Async\(|\bTask\b|task\w*$|Task$", re.IGNORECASE)
 
 
 def _is_async(method, src: bytes) -> bool:
-    header = node_text(method, src).split("{", 1)[0].split("=>", 1)[0]
+    body = method.child_by_field_name("body")  # header up to the body: a route template `"{id}"` has a "{"
+    header = src[method.start_byte:body.start_byte].decode("utf-8", errors="ignore") if body is not None         else node_text(method, src).split("{", 1)[0]
+    header = header.split("=>", 1)[0]
     return bool(re.search(r"\basync\b", header))
 
 

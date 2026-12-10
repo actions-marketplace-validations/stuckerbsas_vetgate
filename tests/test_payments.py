@@ -141,7 +141,9 @@ export async function redeem(code: string, userId: string) {
     await tx.coupon.update({ where: { id: coupon.id }, data: { used: true } });
   });
 }""")
-        self.assertEqual(f, [])
+        # 6.8 refinement 2: a plain transaction (default READ COMMITTED) does not stop the check-then-update race;
+        # reported for review at low only, never blocking (medium+).
+        self.assertEqual([(x["rule"], x["severity"]) for x in f], [("COUPON_REUSE_RACE", "low")])
 
     def test_multi_use_coupon_without_user_check_is_low(self):
         f = code("CouponService.cs", """

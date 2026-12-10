@@ -10,7 +10,8 @@ from ...core import make_finding
 from ..nodejs.cost import PAID_URL_RE
 from .common import CALL_TYPES, FUNCTION_LIKE, call_args, call_name, iter_nodes, line_of, node_text
 
-SDK_CHAIN_RE = re.compile(r"->(?:chat|completions|messages|responses|embeddings|images)\(\)\s*->\s*create\(|"
+# `$client->chat()->create(...)` and the Laravel facade `OpenAI::chat()->create(...)`
+SDK_CHAIN_RE = re.compile(r"(?:->|::)(?:chat|completions|messages|responses|embeddings|images)\(\)\s*->\s*create\(|"
                           r"->generateContent\(|->embedContent\(")
 SDK_HINT_RE = re.compile(r"(?i)openai|anthropic|gemini|googlemaps|mistral|cohere|groq|replicate")
 LIMIT_RE = re.compile(r"(?i)rate.?limit|throttle|RateLimiter|quota|\bcache\b|Cache::|remember\(|memoiz|maxCalls|"
