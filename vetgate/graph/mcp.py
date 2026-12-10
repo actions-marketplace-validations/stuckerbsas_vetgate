@@ -21,11 +21,13 @@ TOOLS = {
     "show": "Source code of a symbol.",
     "tests": "Tests covering a symbol, plus the command to run them.",
     "suspects": "Failing test (Class.Method or file) -> production files it exercises, best first.",
+    "context": "Before editing a symbol/file: outline, DTO fields, tables+columns, tests in one call.",
+    "contract": "Route or table: SQL columns | backend entity/DTO | TS interface, side by side.",
 }
 _PROPS = {"target": {"type": "string"}, "queries": {"type": "array", "items": {"type": "string"}}, "to": {"type": "string"}, "all": {"type": "boolean"}, "depth": {"type": "integer"}, "sig": {"type": "boolean"}, "root": {"type": "string"}}
 SCHEMA = {"type": "object", "required": ["target"], "properties": _PROPS}
-ONE_DESC = ("Code graph: where=definition, callers/callees=who calls X/what X calls, file=outline, route/table/path (UI->API->DB, to=table), show=source, tests, suspects=failing test->files to fix. "
-            "queries=[\"where X\",\"callers Y\"] = several in ONE call. Exact line ranges; ~/? = unsure, verify. all=list unsure edges, sig=code, root=repo dir.")
+ONE_DESC = ("Code graph: where=definition, callers/callees=in/out calls, file=outline, route/table/path (to=table), show=source, tests, suspects=failing test->files, context=DTO+cols+tests, contract=SQL|DTO|TS. "
+            "queries=[\"where X\",\"callers Y\"] = several in ONE call. ~/? = unsure, verify. all=unsure edges, sig=code, root=repo.")
 
 
 SEARCH_TOOL = {"name": "search", "description": (
