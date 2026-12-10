@@ -18,6 +18,7 @@ Query capture contract (the only thing a language file has to know):
     @test            a test; @name (marks the same-range method, else creates a 'test' symbol)
     @reexport        `export * from` / `export {a as b} from`: @spec, optional @imported/@local (barrel files)
     @exportdefault   `export default <name>`: @name
+    @di              a dependency-injection registration call (whitelisted method name); Adapter.di reads its shape -> Facts.di
   cross-layer captures (xlayer.py / xbuild.py; the core never names a framework):
     @http            HTTP client primitive (fetch, axios.get, HttpClient.GetAsync...): @name callee, @url first-argument expression
     @httpcand        call whose first argument is a path-like string: a client call only if the callee is a derived wrapper (else heuristic)
@@ -61,6 +62,7 @@ class Adapter:
     text: Callable | None = None           # (file text) -> Facts, for files without a grammar (SQL scripts, ORM schema files)
     type_unwrap: str = ""                  # regex: a wrapper type whose group 1 is the type that counts (C#: Mock<T> -> T)
     ret_unwrap: str = ""                   # regex: a return-type wrapper whose group 1 is what the caller gets (C#: Task<T> -> T)
+    di: Callable | None = None             # (call node, src) -> [(service, impl|None, lifetime)]: a dependency-injection registration
     _lang: object = field(default=None, repr=False)
     _parser: object = field(default=None, repr=False)
     _query: object = field(default=None, repr=False)
@@ -103,6 +105,11 @@ class Adapter:
 def _cs():
     from ..languages.csharp.common import CS_LANGUAGE
     return CS_LANGUAGE
+
+
+def _cs_di(node, src):
+    from .di import cs_registrations
+    return cs_registrations(node, src)
 
 
 def _cs_parser():
@@ -305,7 +312,7 @@ _CSWRITE = (r"\.(Add|AddAsync|AddRange|AddRangeAsync|Remove|RemoveRange|Update|U
 REGISTRY: dict[str, Adapter] = {a.name: a for a in [
     Adapter("csharp", (".cs",), _cs, ("csharp",), None, _cs_parser, r"^(Http|Map)|Attribute$",
             'dotnet test --filter "{names}"', "FullyQualifiedName~{n}", "|", True, write_re=_CSWRITE, col_lang="cs",
-            type_unwrap=r"^\s*(?:Moq\.)?Mock\s*<\s*([\w.]+)\s*>\s*$", ret_unwrap=r"^\s*(?:[\w.]*\.)?(?:Task|ValueTask)\s*<(.+)>\s*$"),
+            type_unwrap=r"^\s*(?:Moq\.)?Mock\s*<\s*([\w.]+)\s*>\s*$", ret_unwrap=r"^\s*(?:[\w.]*\.)?(?:Task|ValueTask)\s*<(.+)>\s*$", di=_cs_di),
     Adapter("javascript", (".js", ".mjs", ".cjs", ".jsx"), _js(".js")[0], ("ecma", "javascript"), _js_resolver, _js(".js")[1], "", **_JSRUN),
     Adapter("typescript", (".ts", ".mts", ".cts"), _js(".ts")[0], ("ecma", "typescript"), _js_resolver, _js(".ts")[1], "", **_JSRUN),
     Adapter("tsx", (".tsx",), _js(".tsx")[0], ("ecma", "typescript"), _js_resolver, _js(".tsx")[1], "", **_JSRUN),

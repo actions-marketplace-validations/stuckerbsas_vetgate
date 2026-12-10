@@ -122,7 +122,7 @@ class Init:
             return
         from .graph.store import Graph
         from . import dupes as D
-        g = Graph(self.root)
+        g = Graph(self.root, rebuild=True)
         g.update()
         n = g.stats()
         g.close()
