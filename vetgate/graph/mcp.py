@@ -40,8 +40,21 @@ SEARCH_TOOL = {"name": "search", "description": (
         "root": {"type": "string", "description": "repo folder to search (default: the server's repo)"}}}}
 
 
+# `--tools simple` (init --profile small): four plain tools, one string argument each, for small models.
+SIMPLE = {
+    "find_definition": ("where", "name", "Where a function/class/method is defined: file and exact line range."),
+    "who_calls": ("callers", "name", "Which code calls this function/method: file and exact lines."),
+    "table_schema": ("table", "table", "A database table: columns, migrations, and the code that reads or writes it."),
+    "affected_tests": ("tests", "name", "Tests that cover this function/class, and the command to run them."),
+}
+
+
 def tool_list(split=False):
-    """One `graph` tool (cmd enum, smallest tools/list) or one tool per command (`--tools split`); `grep` adds `search`."""
+    """One `graph` tool (cmd enum, smallest tools/list) or one tool per command (`--tools split`); `grep` adds `search`;
+    `simple` = the four plain tools of the small profile."""
+    if split == "simple":
+        return [{"name": n, "description": d, "inputSchema": {"type": "object", "required": [arg], "properties": {arg: {"type": "string"}}}}
+                for n, (_, arg, d) in SIMPLE.items()]
     if split == "grep":
         return tool_list(False) + [SEARCH_TOOL]
     if split:
@@ -91,14 +104,20 @@ class Server:
             except (RuntimeError, FileNotFoundError) as e:
                 self._drop(args.get("root"))
                 return f"Error: {e}", True
-        if args.get("queries"):
+        if self.split == "simple":
+            if name not in SIMPLE:
+                return f"unknown tool {name}", True
+            cmd, arg, _ = SIMPLE[name]
+            args = {"target": str(args.get(arg) or args.get("target") or "")}
+            name = cmd
+        elif args.get("queries"):
             from .cli import run_batch
             try:
                 return run_batch(self.graph(args.get("root")), [str(q) for q in args["queries"]][:12]), False
             except (RuntimeError, FileNotFoundError) as e:
                 self._drop(args.get("root"))
                 return f"Error: {e}", True
-        if name == "graph" and self.split is not True:
+        if name == "graph" and self.split not in (True, "simple"):
             name = args.get("cmd")
         if name not in TOOLS:
             return f"unknown tool {name}", True

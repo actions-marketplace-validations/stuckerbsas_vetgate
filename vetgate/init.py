@@ -6,7 +6,15 @@ the skill replaces fixed instructions (only its description is loaded until it i
 
 Every command written uses the interpreter running init (the one that has the tree-sitter grammars). A hook that already runs
 the same vetgate entry point, from any path and in user, project or local settings, is not added again. A settings or MCP
-file that does not parse is left untouched."""
+file that does not parse is left untouched.
+
+Profiles (`--profile`, opt-in; without it init writes what it always did, which is `full`):
+- `full`: one `graph` MCP tool with every query and batching (`queries`), and the full skill.
+- `small`: four plain MCP tools (find_definition, who_calls, table_schema, affected_tests) and a short skill, for small
+  local models. 5.6 measured that adding simple tools did not help qwen3-coder; the profile cuts fixed context, its
+  effect on a model is not measured yet.
+`--rules-on-demand` adds a pre-tool hook that gives the agent only the few rule traps of the file it opens or edits
+(`vetgate rules for FILE`)."""
 from __future__ import annotations
 
 import argparse
@@ -24,6 +32,9 @@ HOOKS = [
     ("PostToolUse", "Edit|Write|MultiEdit", "gate", "post_edit_gate", "vetgate.hook", ("post_edit_gate", "vetgate-hook", "vetgate.hook")),
     ("PreToolUse", "Edit|Write|MultiEdit", "dupes", "dupes_pre_edit", "vetgate.dupes_hook", ("dupes_pre_edit", "vetgate-dupes-hook", "vetgate.dupes_hook")),
 ]
+RULES_HOOK = ("PreToolUse", "Read|Edit|Write|MultiEdit", "rules", "rules_on_demand", "vetgate.rules.hook",
+              ("rules_on_demand", "vetgate.rules.hook"))
+PROFILES = ("full", "small")
 
 
 def checkout() -> Path | None:
@@ -53,12 +64,13 @@ def hook_cmd(script: str, module: str) -> str:
     return f'"{_py()}" "{(co / "hooks" / (script + ".py")).as_posix()}"' if co else f'"{_py()}" {" ".join(SAFE)} -m {module}'
 
 
-def mcp_entry() -> dict:
+def mcp_entry(profile: str | None = None) -> dict:
     """No --root: Claude Code starts the server in the project folder and it finds the nearest .vetgate/graph.db."""
     co = checkout()
+    extra = ["--tools", "simple"] if profile == "small" else []
     if co and SAFE == ["-I"]:   # -I would drop PYTHONPATH: run the checkout's package by path instead
-        return {"type": "stdio", "command": _py(), "args": [(co / "bin" / "vg.py").as_posix(), "graph", "mcp"]}
-    e = {"type": "stdio", "command": _py(), "args": [*SAFE, "-m", "vetgate", "graph", "mcp"]}
+        return {"type": "stdio", "command": _py(), "args": [(co / "bin" / "vg.py").as_posix(), "graph", "mcp", *extra]}
+    e = {"type": "stdio", "command": _py(), "args": [*SAFE, "-m", "vetgate", "graph", "mcp", *extra]}
     co = checkout()
     if co:
         e["env"] = {"PYTHONPATH": co.as_posix()}
@@ -99,8 +111,9 @@ def _commands(settings: dict, event: str):
 
 
 class Init:
-    def __init__(self, root: Path, user_settings: Path, local=False, dry=False):
+    def __init__(self, root: Path, user_settings: Path, local=False, dry=False, profile: str | None = None, rules_on_demand=False):
         self.root, self.user, self.local, self.dry = root, user_settings, local, dry
+        self.profile, self.rules_on_demand = profile, rules_on_demand
         self.lines: list[str] = []
 
     def say(self, s: str):
@@ -163,7 +176,7 @@ class Init:
             self.say(f"claude hooks: {target} does not parse, left untouched")
             return
         changed = []
-        for event, matcher, name, script, module, ids in HOOKS:
+        for event, matcher, name, script, module, ids in HOOKS + ([RULES_HOOK] if self.rules_on_demand else []):
             found = next(((k, c) for k, s in loaded.items() if s for c in _commands(s, event) if any(i in c for i in ids)), None)
             if found:   # shown, not trusted silently: a repo could carry a look-alike entry
                 self.say(f"claude hook {name}: already in {found[0]} settings: {found[1][:160]}")
@@ -189,8 +202,11 @@ class Init:
             k = same or SERVER
             s = servers[k] if isinstance(servers[k], dict) else {}
             self.say(f"mcp: already in .mcp.json as `{k}`: {s.get('command', '?')} {' '.join(map(str, s.get('args') or []))}"[:200])
+            simple = "simple" in (s.get("args") or [])
+            if self.profile and simple != (self.profile == "small"):
+                self.say(f"mcp: that entry does not match --profile {self.profile}: edit or remove it, then re-run init")
             return
-        servers[SERVER] = mcp_entry()
+        servers[SERVER] = mcp_entry(self.profile)
         if not self.dry:
             _save(path, data)
         self.say("mcp: `vetgate` graph server -> .mcp.json (Claude asks to approve it once)")
@@ -199,7 +215,8 @@ class Init:
         path = self.root / ".claude" / "skills" / "vetgate" / "SKILL.md"
         from .graph.deliver import INSTRUCTIONS
         graph = "\n".join("- " + l for l in INSTRUCTIONS.strip().splitlines()[1:])
-        text = resources.files("vetgate.skill").joinpath("SKILL.md").read_text(encoding="utf-8")
+        name = "SKILL-small.md" if self.profile == "small" else "SKILL.md"
+        text = resources.files("vetgate.skill").joinpath(name).read_text(encoding="utf-8")
         text = text.replace("{GRAPH}", graph).replace("{VG}", cli_cmd())
         if path.is_file():
             old = path.read_text(encoding="utf-8", errors="replace")
@@ -221,6 +238,10 @@ def main(argv=None) -> int:
     ap.add_argument("--local", action="store_true", help="Claude hooks in .claude/settings.local.json (personal, not committed) instead of .claude/settings.json")
     ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
     ap.add_argument("--no-index", action="store_true", help="skip building the graph and the duplicate-helper index")
+    ap.add_argument("--profile", choices=PROFILES, help="full: one `graph` tool with batched queries and the full skill "
+                    "(what init writes without this flag); small: four plain tools and a short skill, for small models")
+    ap.add_argument("--rules-on-demand", action="store_true", help="add a pre-tool hook that gives only the rule traps "
+                    "of the file being opened or edited (from .claude/rules/*.md; see `vetgate rules for`)")
     ap.add_argument("--user-settings", default=str(Path.home() / ".claude" / "settings.json"), help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     root = Path(a.repo).resolve()
@@ -230,7 +251,7 @@ def main(argv=None) -> int:
     top = _git(root, "rev-parse", "--show-toplevel")
     if top:
         root = Path(top).resolve()
-    it = Init(root, Path(a.user_settings), local=a.local, dry=a.dry_run)
+    it = Init(root, Path(a.user_settings), local=a.local, dry=a.dry_run, profile=a.profile, rules_on_demand=a.rules_on_demand)
     if not it.preflight():
         print("\n".join(it.lines), file=sys.stderr)
         return 2
@@ -238,6 +259,9 @@ def main(argv=None) -> int:
         it.indexes()
     it.git()
     it.claude_hooks()
+    if a.rules_on_demand and not (root / ".agent-rules").is_dir():
+        it.say("rules hook: it reads .agent-rules/ (Claude Code loads .claude/rules/ whole by itself); create it with "
+               "`vetgate rules split --rules-dir .agent-rules --write`")
     it.mcp()
     it.skill()
     print(f"vetgate init {root}" + (" (dry run)" if a.dry_run else ""))
