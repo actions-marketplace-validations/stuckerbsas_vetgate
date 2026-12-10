@@ -9,6 +9,12 @@ MODULE = "csharp-quality"
 SEVERITY = "low"
 
 
+# Kinds an ASP.NET Core exception handler / filter covers (event handlers, hosted services and Functions it does not).
+HTTP_KINDS = {"endpoint", "controller action", "minimal-API handler"}
+# A file-local handler (minimal-API Program.cs) proves it even in hook / --diff scope, where the project walk is off.
+EXC_HANDLER_RE = re.compile(r"\bUseExceptionHandler\b|\bAddExceptionHandler\b|\bIExceptionHandler\b|\bAddProblemDetails\b|"
+                            r"\bUseProblemDetails\b|\bIAsyncExceptionFilter\b|\bIExceptionFilter\b|"
+                            r"\bExceptionFilterAttribute\b|\bUseMiddleware\s*<\s*\w*Exception\w*\s*>")
 EVENT_ARGS_RE = re.compile(r"object\??\s+\w+\s*,\s*[\w.]*EventArgs\b")
 CONTROLLER_ATTRS = {"ApiController", "ApiControllerAttribute", "Controller", "ControllerAttribute"}
 
@@ -44,7 +50,9 @@ def _entry_point(n, src: bytes, mname: str, groups: set[str]) -> str | None:
     mods = {node_text(c, src) for c in n.children if c.type == "modifier"}
     params = n.child_by_field_name("parameters")
     ptxt = node_text(params, src) if params is not None else ""
-    if attrs & HTTP_ATTR_NAMES:  # [Http*] actions and Azure Functions ([Function])
+    if attrs & {"Function", "FunctionAttribute"}:  # Azure Functions: ASP.NET Core middleware does not run here
+        return "function"
+    if attrs & HTTP_ATTR_NAMES:  # [Http*] actions
         return "endpoint"
     if mname in groups:
         return "minimal-API handler"
@@ -87,9 +95,25 @@ def _async_finding(n, what: str, kind: str) -> dict:
     )
 
 
-def analyze(root, src: bytes, code: str, thresholds: dict | None = None, **_) -> list[dict]:
+def _framework_handles(code: str, path) -> bool:
+    if EXC_HANDLER_RE.search(code):
+        return True
+    # Decision 6.1 (2026-12-10): no project context (hook / --diff, lone file, no git, overrun walk) counts as handled,
+    # since an ASP.NET Core app almost always has a global handler; only a walked project without one is reported.
+    from ...projectfacts import has_fact
+    return has_fact(path, "cs_exception_handler")
+
+
+def analyze(root, src: bytes, code: str, thresholds: dict | None = None, path=None, **_) -> list[dict]:
     max_lines = threshold(thresholds, "overlong_method_lines")
     out: list[dict] = []
+    handled: list[bool] = []  # lazy: the project walk runs only when an HTTP handler would be reported
+
+    def http_handled() -> bool:
+        if not handled:
+            handled.append(_framework_handles(code, path))
+        return handled[0]
+
     groups = _map_groups(root, src) if "Map" in code else set()
     for n in iter_nodes(root):
         t = n.type
@@ -98,19 +122,18 @@ def analyze(root, src: bytes, code: str, thresholds: dict | None = None, **_) ->
             head = src[n.start_byte:body.start_byte].decode("utf-8", errors="ignore") if body is not None else ""
             if body is not None and body.type == "block" and re.search(r"\basync\b", head) and _unguarded(body):
                 kind = _handler_lambda(n, src)
-                if kind:
+                if kind and not (kind in HTTP_KINDS and http_handled()):
                     out.append(_async_finding(n, "lambda", kind))
         if t in {"method_declaration", "local_function_statement"}:
             name_node = n.child_by_field_name("name")
             mname = node_text(name_node, src) if name_node is not None else "?"
             body = n.child_by_field_name("body")
-            # up to the body, not the first "{": a route template `[HttpPost("{id:guid}/x")]` has one before `async`
-            header = src[n.start_byte:body.start_byte].decode("utf-8", errors="ignore") if body is not None \
-                else node_text(n, src).split("{", 1)[0]
+            # modifiers, not the text before the first "{": a route template ([HttpPost("{id}")]) holds one (6.8 + 6.1)
+            mods = {node_text(c, src) for c in n.children if c.type == "modifier"}
             # entry points only: an ordinary async method's caller can still handle the exception
-            if re.search(r"\basync\b", header) and body is not None and body.type == "block" and _unguarded(body):
+            if "async" in mods and body is not None and body.type == "block" and _unguarded(body):
                 kind = _entry_point(n, src, mname, groups)
-                if kind:
+                if kind and not (kind in HTTP_KINDS and http_handled()):
                     out.append(_async_finding(n, mname, kind))
             if body is not None:
                 n_lines = body.end_point[0] - body.start_point[0] + 1

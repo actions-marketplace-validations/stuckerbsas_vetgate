@@ -59,7 +59,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if set(focuses) & {"debug", "quality", "practices"}:
         from . import practices, extra
         findings += practices.analyze(root, source, focuses)
-        findings += extra.analyze_practices(root, source, focuses, options.get("thresholds"))
+        findings += extra.analyze_practices(root, source, focuses, options.get("thresholds"), path)
         from ...money import analyze as money_analyze
         findings += money_analyze(source.decode("utf-8", errors="ignore"), NAME, focuses, root, source)
         if "quality" in focuses:

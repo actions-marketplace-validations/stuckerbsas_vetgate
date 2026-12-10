@@ -261,7 +261,7 @@ def test_hook_fail_then_session_dedup_of_lows(home, project, monkeypatch, capsys
     first = run_hook(monkeypatch, capsys, src, project)
     assert first.startswith("vetgate OrdersController.cs: FAIL 1H 0M. Resolve blocking issues now.")
     assert "  H SQL_INJ x1 @ L11" in first and "    fix: " in first
-    assert "low (new, non-blocking): " in first and "ASYNC_NO_TRY_CATCH x2 @ L8, L15" in first
+    assert "low (new, non-blocking): " in first and "ENDPOINT_NO_AUTH x2 @ L8, L15" in first
     assert "details: vetgate src/OrdersController.cs --focus all --format text" in first
     assert str(project) not in first  # relative path only
 
@@ -273,10 +273,10 @@ def test_hook_fail_then_session_dedup_of_lows(home, project, monkeypatch, capsys
     src.write_text("// header\n" + CONTROLLER.rstrip().rstrip("}") + EXTRA_METHOD, encoding="utf-8")
     third = run_hook(monkeypatch, capsys, src, project)
     assert "H SQL_INJ x1 @ L12" in third
-    assert "ASYNC_NO_TRY_CATCH x1 @ L23" in third and "L9" not in third.split("low (new")[1]
+    assert "ENDPOINT_NO_AUTH x1 @ L23" in third and "L9" not in third.split("low (new")[1]
 
     other = run_hook(monkeypatch, capsys, src, project, session="s-2")
-    assert "ASYNC_NO_TRY_CATCH x3" in other  # a new session starts fresh
+    assert "ENDPOINT_NO_AUTH x3" in other  # a new session starts fresh
 
 
 def test_hook_payments_fixture_merges_h_m_and_dedups_lows(home, project, monkeypatch, capsys):
@@ -383,7 +383,7 @@ def test_hook_git_scopes_lows_to_changed_lines(home, project, monkeypatch, capsy
         "column/table names\n  details: vetgate src/OrdersController.cs --focus all --format text"
     src.write_text(CONTROLLER.rstrip().rstrip("}") + EXTRA_METHOD, encoding="utf-8", newline="\n")
     out = run_hook(monkeypatch, capsys, src, project)
-    assert "SQL_INJ x1 @ L11" in out and "ASYNC_NO_TRY_CATCH x1 @ L22" in out and "L8" not in out.split("low (new")[1]
+    assert "SQL_INJ x1 @ L11" in out and "ENDPOINT_NO_AUTH x1 @ L22" in out and "L8" not in out.split("low (new")[1]
 
 
 DUP_CATCH = """public class Jobs

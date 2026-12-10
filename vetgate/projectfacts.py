@@ -49,6 +49,16 @@ FACTS: dict[str, tuple[set[str], re.Pattern]] = {
                       ".yaml", ".php"},
                      re.compile(r"(?i)strict-transport-security|\bhsts\b|\bUseHsts\b|\bAddHsts\b|helmet|nwebsec|lusca|"
                                 r"HttpStrictTransportSecurity")),
+    # Framework-level error handling for HTTP handlers (ASYNC_NO_TRY_CATCH, read with proves_fact): a global ASP.NET
+    # Core exception handler / filter / ProblemDetails, and Express setups where a rejected async handler reaches the
+    # error middleware (express-async-errors patch, promise-aware routers, Express 5 in package.json).
+    "cs_exception_handler": ({".cs"}, re.compile(
+        r"\bUseExceptionHandler\b|\bAddExceptionHandler\b|\bIExceptionHandler\b|\bAddProblemDetails\b|"
+        r"\bUseProblemDetails\b|\bIAsyncExceptionFilter\b|\bIExceptionFilter\b|\bExceptionFilterAttribute\b|"
+        r"\bUseMiddleware\s*<\s*\w*Exception\w*\s*>|\bclass\s+\w*Exception\w*Middleware\b")),
+    "js_async_errors": ({".js", ".mjs", ".cjs", ".ts", ".json"}, re.compile(
+        r"express-async-errors|express-promise-router|@awaitjs/express|"
+        r"\"express\"\s*:\s*\"(?:\^|~|>=?\s*)?5[.\"]")),
 }
 # Lower-case substrings every match of the fact's regex must contain (a superset test: never hides a real match).
 PREFILTER: dict[str, tuple[str, ...]] = {
@@ -58,6 +68,8 @@ PREFILTER: dict[str, tuple[str, ...]] = {
     "headers_xfo": ("x-frame", "frame-ancestors", "frameguard", "helmet", "usexfo", "nwebsec", "lusca", "xframeoptions",
                     "xfo"),
     "headers_hsts": ("strict-transport", "hsts", "helmet", "nwebsec", "lusca", "httpstricttransportsecurity"),
+    "cs_exception_handler": ("exception", "problemdetails"),
+    "js_async_errors": ("express",),
 }
 _cache: dict[str, dict[str, bool] | None] = {}
 _walk_allowed = True
@@ -163,3 +175,21 @@ def has_fact(path, fact: str, local_config: bool = False) -> bool:
         _cache[key] = _walk(root)
     facts = _cache[key]
     return True if facts is None else facts[fact]
+
+
+def proves_fact(path, fact: str) -> bool:
+    """The opposite bias of has_fact, for facts that silence a rule when PRESENT (a global error handler): True only
+    when a completed walk of a git project found the fact. Hook / `--diff` scope, no path, no git checkout or an
+    overrun walk: False (the rule keeps reporting)."""
+    if not _walk_allowed or path is None:
+        return False
+    root = project_root(Path(path))
+    if not (root / ".git").exists():
+        return False
+    key = str(root)
+    if key not in _cache:
+        if len(_cache) > 64:
+            _cache.clear()
+        _cache[key] = _walk(root)
+    facts = _cache[key]
+    return bool(facts and facts[fact])
