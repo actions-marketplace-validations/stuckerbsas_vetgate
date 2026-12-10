@@ -364,6 +364,13 @@ def _scope_hint(u: Unit, n: int = 3) -> str:
     return ", ".join(f"`{g}`" for g in gs) + (", ..." if len(u.globs) > n else "")
 
 
+def _how(rules_dir: str) -> str:
+    """Claude Code loads .claude/rules by itself; any other folder is served trap by trap by `vetgate rules for`."""
+    if rules_dir.strip("./").replace("\\", "/") == "claude/rules":
+        return "It loads by itself when you open"
+    return "The parts that apply come from `vetgate rules for FILE` (automatic with the rules hook) when you open"
+
+
 def render_claude_md(p: Plan, rules_dir: str = ".claude/rules") -> str:
     out, i = [], 0
     split = sorted((u for u in p.units if u.decision == "split"), key=lambda u: u.start)
@@ -372,7 +379,7 @@ def render_claude_md(p: Plan, rules_dir: str = ".claude/rules") -> str:
         ind = " " * u.marker_indent
         nl = "\n" if not out or out[-1].endswith("\n") else ""
         out.append(f"{nl}{ind}{POINTER_MARK}{u.slug} -->Detail moved to `{rules_dir}/{u.slug}.md` "
-                   f"({u.detail_size // 1024 or 1} KB). It loads by itself when you open {_scope_hint(u)}. "
+                   f"({u.detail_size // 1024 or 1} KB). {_how(rules_dir)} {_scope_hint(u)}. "
                    f"Read it before planning a change in that area.\n")
         trail = p.lines[u.end - 1] if u.end > u.start else ""
         i = u.end

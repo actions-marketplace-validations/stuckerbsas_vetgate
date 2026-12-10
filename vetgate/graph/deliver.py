@@ -34,7 +34,7 @@ def register(sub):
     m = sub.add_parser("mcp", help=HELP["mcp"], description=HELP["mcp"])
     m.add_argument("--root", help="project root (default: nearest .vetgate/graph.db above cwd)")
     m.add_argument("--db")
-    m.add_argument("--tools", choices=["one", "split", "grep"], default="one", help="one `graph` tool (smallest tools/list, default), one tool per command, or `graph` + a Grep-compatible `search` that prepends graph facts")
+    m.add_argument("--tools", choices=["one", "split", "grep", "simple"], default="one", help="one `graph` tool (smallest tools/list, default), one tool per command, `graph` + a Grep-compatible `search` that prepends graph facts, or four plain tools for small models (find_definition, who_calls, table_schema, affected_tests)")
     sub.add_parser("instructions", help=HELP["instructions"], description=HELP["instructions"])
     b = sub.add_parser("bg", description=HELP["bg"])
     b.add_argument("root"); b.add_argument("--full", action="store_true")
@@ -62,7 +62,7 @@ def run(a) -> int:
         return bg.main([a.root] + (["--full"] if a.full else []))
     if a.cmd == "mcp":
         from . import mcp
-        return mcp.serve(a.root, db=a.db, split={"split": True, "grep": "grep"}.get(a.tools, False))
+        return mcp.serve(a.root, db=a.db, split={"split": True, "grep": "grep", "simple": "simple"}.get(a.tools, False))
     from . import githooks
     try:
         res = getattr(githooks, a.action)(Path(a.repo))
