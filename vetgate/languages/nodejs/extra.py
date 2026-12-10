@@ -255,11 +255,12 @@ def _redos(root, src: bytes, taint: TaintAnalyzer) -> list[dict]:
     return out
 
 
-def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | None = None) -> list[dict]:
+def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | None = None, path=None) -> list[dict]:
     max_lines = threshold(thresholds, "overlong_method_lines")
     code = src.decode("utf-8", errors="ignore")
     out = []
     async_safe = bool(ASYNC_SAFE_RE.search(code))
+    project_safe: list[bool] = []  # lazy: Express 5 / express-async-errors set up in another file (package.json, app.js)
     for n in iter_nodes(root):
         t = n.type
         if "debug" in focuses and t in {"variable_declarator", "pair", "assignment_expression"}:
@@ -303,6 +304,11 @@ def analyze_practices(root, src: bytes, focuses: list[str], thresholds: dict | N
             inner = [c for c in iter_nodes(body) if c.type in {"await_expression", "try_statement"}]
             if name in MUTATING | {"get", "all", "use"} and ROUTER_RE.match(recv) and \
                     any(c.type == "await_expression" for c in inner) and not any(c.type == "try_statement" for c in inner):
+                if not project_safe:
+                    from ...projectfacts import proves_fact
+                    project_safe.append(proves_fact(path, "js_async_errors"))
+                if project_safe[0]:
+                    continue
                 out.append(_f("ASYNC_NO_TRY_CATCH", n, "low", "nodejs-quality", source=f"async {recv}.{name} handler",
                               guard="await with no try/catch and no async error wrapper",
                               sink="Express error handling",

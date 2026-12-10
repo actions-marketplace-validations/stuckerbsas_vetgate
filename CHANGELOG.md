@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- ASYNC_NO_TRY_CATCH: HTTP handlers stay quiet when the project handles their errors at framework level: C# controller actions / `[Http*]` / minimal-API handlers when some file mentions `UseExceptionHandler`, `AddExceptionHandler` / `IExceptionHandler`, `AddProblemDetails` / `UseProblemDetails`, an exception filter or an `*Exception*` middleware; Express routes when `package.json` pins Express 5 or any file uses `express-async-errors` / `express-promise-router` / `@awaitjs/express`. Event handlers, hosted services and Azure Functions are still reported. The fact needs a completed project walk: hook / `--diff` scope keeps reporting. Fixed: C# actions whose route template holds a `{` (`[HttpPost("{id}/x")]`) were never checked.
 - Post-edit hook: no bare `PASS` line when the file only has lows already shown; PASS now only confirms that a blocking finding was fixed (measured: 10 of 57 hook messages in a local-model run were bare PASS lines).
 - Graph: `q` batches share one ceiling (1600 tokens) so several queries do not dump ~10K chars at once; the `none` rescan waits 2 s between clean scans (MCP p95); `table` says `ui0(? N UI calls unconfirmed...)` so a zero is not read as proof of no UI; CLI validation errors (empty TARGET, --depth 0) exit 2.
 - Graph (C#): extension method calls (`x.F()` -> `static F(this T x)`) resolve by the receiver's type, its bases and interfaces, also for library types (`DateTime`) and `new Foo(...).F()`; overloads by `this` type pick the right one. Before, a typed receiver dropped the call as external.

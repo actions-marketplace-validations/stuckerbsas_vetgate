@@ -59,7 +59,7 @@ def analyze(path: Path, source: bytes, focuses: list[str], options: dict) -> tup
     if set(focuses) & {"debug", "quality", "practices"}:
         from . import practices, extra
         findings += practices.analyze(root, source, focuses)
-        findings += extra.analyze_practices(root, source, focuses, options.get("thresholds"))
+        findings += extra.analyze_practices(root, source, focuses, options.get("thresholds"), path)
         if "quality" in focuses:
             from ...core import overlong_file
             findings += overlong_file(source, NAME, (options.get("thresholds") or {}).get("overlong_file_lines"))

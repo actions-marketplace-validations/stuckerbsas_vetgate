@@ -85,6 +85,13 @@ public class OrdersController : AppControllerBase
         return await _http.GetStringAsync("https://example.org/orders");
     }
 
+    // 7b. LOW: [Http*] action whose route template has a "{" before the method (no global handler in this project)
+    [HttpPost("{id:guid}/cancel")] // EXPECT: ASYNC_NO_TRY_CATCH
+    public async Task<string> Cancel(Guid id)
+    {
+        return await _http.GetStringAsync($"https://example.org/orders/{id}");
+    }
+
     // 8. SAFE: [NonAction], private helper and an override (filter hook) are not actions
     [NonAction]
     public async Task<string> LoadAsync() => await Helper();
