@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Money and paid resources (C#, JS/TS, PHP; low, focus practices): MONEY_FLOAT, CHARGE_NO_IDEMPOTENCY, PAID_CALL_UNCAPPED, PAID_CALL_NO_CACHE, BALANCE_LOST_UPDATE, CLIENT_DISCOUNT_UNBOUNDED (`vetgate/money.py`, docs/rules/payments.md).
+- Money rules on the syntax tree (6.20 v1, `vetgate/money_ast.py`): function bodies, member calls, `* 100` and `(1 - discount)` come from the tree-sitter tree the pack already built. Comments and strings no longer fire, C# `100M` and generic calls are read, a declaration is not a call, `enrollmentService` is not an LLM client. Same fixture findings; regex fallback without a clean tree.
+- CLIENT_TRUSTED_PRICE: a payment-gateway charge / capture call is a sink in any endpoint (medium); `fare` is a money word; a `typeof x !== 'number'` check no longer counts as a price comparison; TS object types on a declaration (`items: Array<{ price: number }> = req.body.items`) no longer hide the request.
+- PAYMENT_WEBHOOK_UNVERIFIED: a webhook secret that is only declared / exported no longer silences the rule; it must reach a call.
+- COUPON_REUSE_RACE: a bare `catch (DbUpdateException)` is no longer taken as a race guard.
+- PAID_API_UNBOUNDED: JS honours a cap only where it bounds the loop (`.slice(0, MAX)` on the list, `i < MAX`, a break on a max) and a `xCache.has/get` lookup guarding the call; `max_tokens` / `MAX_RETRIES` elsewhere no longer silence it. PHP recognises the Laravel facade `OpenAI::chat()->create()`.
+- BROAD_CATCH_SILENT_RETURN: log lines before the `return true` in the catch no longer hide it.
+- C#: a route template with braces (`[HttpPost("{id:guid}/x")]`) no longer hides `async` from ASYNC_NO_TRY_CATCH, SYNC_IO_IN_HANDLER and the async checks of practices.
 - Post-edit hook: no bare `PASS` line when the file only has lows already shown; PASS now only confirms that a blocking finding was fixed (measured: 10 of 57 hook messages in a local-model run were bare PASS lines).
 - Graph: `q` batches share one ceiling (1600 tokens) so several queries do not dump ~10K chars at once; the `none` rescan waits 2 s between clean scans (MCP p95); `table` says `ui0(? N UI calls unconfirmed...)` so a zero is not read as proof of no UI; CLI validation errors (empty TARGET, --depth 0) exit 2.
 - Graph (C#): extension method calls (`x.F()` -> `static F(this T x)`) resolve by the receiver's type, its bases and interfaces, also for library types (`DateTime`) and `new Foo(...).F()`; overloads by `this` type pick the right one. Before, a typed receiver dropped the call as external.

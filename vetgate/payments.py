@@ -40,7 +40,8 @@ def tokens(s: str) -> list[str]:
 
 
 MONEY_WORDS = {"price", "prices", "amount", "amounts", "total", "totals", "subtotal", "subtotals", "discount",
-               "discounts", "cost", "costs", "fee", "fees", "tax", "taxes", "grandtotal", "unitprice", "unitamount"}
+               "discounts", "cost", "costs", "fee", "fees", "tax", "taxes", "grandtotal", "unitprice", "unitamount", "fare",
+               "fares", "cents"}
 NOT_MONEY = {"code", "codes", "id", "ids", "count", "qty", "quantity", "currency", "type", "name", "label",
              "description", "desc", "page", "pages", "items", "status", "format", "formatted", "date", "at", "method",
              "mode", "exempt", "included", "enabled", "visible", "show", "display", "key", "url", "text", "str",
@@ -57,7 +58,8 @@ def is_money(name: str) -> bool:
 
 CHECKOUT_WORDS = {"checkout", "checkouts", "order", "orders", "payment", "payments", "pay", "cart", "carts",
                   "purchase", "purchases", "invoice", "invoices", "subscribe", "preference", "preferences",
-                  "charge", "charges"}
+                  "charge", "charges", "booking", "bookings", "reservation", "reservations", "enrollment",
+                  "enrollments", "enroll", "rental", "rentals", "subscription", "subscriptions"}
 ORDER_NOISE = {"by", "sort", "sorting", "display", "sequence", "column", "columns", "ordering", "reorder", "asc",
                "desc", "index", "rank"}
 LOW_CONTEXT_RE = re.compile(r"(?i)admin|donat|\btips?\b|top_?up|deposit|refund|manual|adjust|wallet|\bstaff\b|"
@@ -313,7 +315,9 @@ class Tracker:
 
 
 KEYWORDS = {"if", "for", "while", "return", "await", "new", "var", "let", "const", "this", "true", "false", "null"}
-ASSIGN_RE = re.compile(r"(?<![\w$.>\\])(?P<lhs>\$?[A-Za-z_]\w*)\s*(?::\s*[\w<>\[\]|?.]+\s*)?(?P<op>[+\-*]?=)(?![=>])")
+# TS annotations may hold object types: `const items: Array<{ id: string; price: number }> = req.body.items`
+ASSIGN_RE = re.compile(r"(?<![\w$.>\\])(?P<lhs>\$?[A-Za-z_]\w*)\s*(?::\s*(?:[\w<>\[\]|?.,\t ]|\{[^{}\n]*\})+?\s*)?"
+                       r"(?P<op>[+\-*]?=)(?![=>])")
 DESTRUCT_RE = re.compile(r"\b(?:const|let|var)\s*\{([^{}]*)\}\s*(?::\s*[^=;]+)?=(?![=>])")
 LOOP_RE = re.compile(
     r"\bforeach\s*\(\s*(?:var|[\w<>?,]+)\s+(?P<v1>\w+)\s+in\s+(?P<e1>[^)\n]+(?:\([^)\n]*\)[^)\n]*)*)\)|"
@@ -381,11 +385,13 @@ LOOKUP_RE = re.compile(
     r"total|amount|cart|quote)\w*\s*\(|"
     r"\bSELECT\b[^;]{0,200}\bFROM\s+[\[\"`]?\w*(?:product|catalog|plan|price|sku|item|variant)|"
     r"\bprices\s*\.\s*retrieve|\bPriceService\b|\bProductService\b")
-VALIDATE_RE = re.compile(r"(?i)\b(?:validate|verify|check|ensure|assert)\w*(?:price|total|amount|cart|order)\w*\s*\(")
+VALIDATE_RE = re.compile(r"(?i)\b(?:validate|verify|check|ensure|assert)\w*(?:price|total|amount|cart|order|fee|fare|"
+                         r"charge|cost|discount)\w*\s*\(")
 CMP_OP_RE = re.compile(r"(?<![=<>!+\-*/])(?:[!=]==?|[<>]=?)(?![=>])")
 OPERAND_LEFT_RE = re.compile(r"[\w$.\[\]'\"()>\-?!]+\s*$")
 OPERAND_RIGHT_RE = re.compile(r"^\s*[\w$.\[\]'\"()>\-?!]+")
-LITERAL_RE = re.compile(r"(?i)^\s*\(*\s*(?:-?\d[\d._]*[mdfl]?|null|undefined|nil|none|true|false|''|\"\"|"
+# a type check `typeof body.fareCents !== 'number'` compares with a string literal: validation, not a price check
+LITERAL_RE = re.compile(r"(?i)^\s*\(*\s*(?:-?\d[\d._]*[mdfl]?|null|undefined|nil|none|true|false|'[^']*'|\"[^\"]*\"|"
                         r"decimal\.zero|0m)\s*\)*\s*$")
 
 
@@ -428,23 +434,41 @@ def _catalog_lookup(text: str, tr: Tracker) -> bool:
     return False
 
 
+def _charge_calls(text: str) -> list[tuple[int, int, str]]:
+    """Calls to a payment gateway's charge / capture method (`_paymentClient.CaptureChargeAsync(...)`,
+    `paymentService.captureFee({...})`, `$this->billingGateway->capture(...)`): (args start, args end, name)."""
+    from .money import CALL_RE, CHARGE_METH_RE, CHARGE_RECV_RE, _call_args
+    out = []
+    for mm in CALL_RE.finditer(text):
+        recv, meth = mm.group("recv"), mm.group("meth")
+        if CHARGE_METH_RE.match(meth) and CHARGE_RECV_RE.search(recv + meth) and                 not re.search(r"(?i)refund|void|cancel|tip|donat", meth):
+            out.append((mm.end(), _call_args(text, mm.end() - 1) - 1, meth))
+    return out
+
+
 def client_trusted_price(unit: Unit, module: str) -> list[dict]:
-    if not unit.endpoint or not _checkout_context(unit):
+    if not unit.endpoint:
+        return []
+    charges = _charge_calls(unit.text)
+    if not charges and not _checkout_context(unit):
         return []
     tr = Tracker(unit)
     if not tr.money and not tr.roots:
         return []
     text = unit.text
-    if _catalog_lookup(text, tr) or VALIDATE_RE.search(text) or _compared(unit, tr):
+    if VALIDATE_RE.search(text) or _compared(unit, tr):
         return []
+    # The catalog is loaded but the client's price can still be the one used (`unitPriceCents: item.unitPriceCents`
+    # next to `product.name`): report it, at low, instead of trusting the lookup.
+    catalog = _catalog_lookup(text, tr)
     provider = bool(PROVIDER_RE.search(text))
     persist = bool(PERSIST_RE.search(text))
-    if not provider and not persist:
+    if not provider and not persist and not charges:
         return []
     locals_ = {m.group(1) for m in re.finditer(r"\b(?:var|let|const|decimal|double|float|long|int|number)\s+(\w+)",
                                                text)}
     low_ctx = bool(LOW_CONTEXT_RE.search(unit.name + " " + unit.context + " " + unit.guard_text))
-    rank = {"provider": 0, "passthrough": 1, "persist": 2}
+    rank = {"provider": 0, "passthrough": 1, "charge": 2, "persist": 3}
     best: dict = {}
 
     def emit(pos, key, expr, kind):
@@ -458,10 +482,12 @@ def client_trusted_price(unit: Unit, module: str) -> list[dict]:
             sev, sink = "high", f"payment provider field {key}"
         elif kind == "passthrough":
             sev, sink = "high", f"payment provider field {key} (client line items, prices included)"
+        elif kind == "charge":
+            sev, sink = "medium", f"payment gateway call {key}(...)"
         else:
             sev = "medium" if tr.product_ref else "low"
             sink = f"persisted order field {key}"
-        if low_ctx:
+        if low_ctx or catalog:
             sev = "low"
         f = make_finding(
             "CLIENT_TRUSTED_PRICE", line, severity=sev, confidence=0.75 if kind != "persist" else 0.6,
@@ -471,7 +497,9 @@ def client_trusted_price(unit: Unit, module: str) -> list[dict]:
             reason="The client controls the amount: a tampered request (DevTools, proxy) buys at any price. "
                    "Send only product ids and quantities, and load the unit price from the DB / catalog (or a "
                    "provider Price id) on the server." + (" Admin / donation-style flow: lowered to low."
-                                                          if low_ctx else ""))
+                                                          if low_ctx else "") +
+                   (" The catalog is loaded in this handler, but this value still comes from the request."
+                    if catalog else ""))
         f["module"] = module
         return f
 
@@ -484,6 +512,8 @@ def client_trusted_price(unit: Unit, module: str) -> list[dict]:
             continue  # ternary / type annotation
         rhs = _rhs(text, m.end())
         kl = key.lower()
+        if set(tokens(key)) & {"refund", "refunded", "refunds"}:
+            continue  # a refund amount is chosen by staff on purpose (bounded by REFUND_UNBOUNDED), not a price
         if provider and kl in PROVIDER_KEYS:
             expr = tr.money_use(rhs)
             if expr:
@@ -506,10 +536,34 @@ def client_trusted_price(unit: Unit, module: str) -> list[dict]:
                 expr = tr.money_use(_rhs(text, m.end()))
                 if expr:
                     emit(m.start(), m.group(1), expr, "persist")
+    for a, b, meth in charges:
+        args = text[a:b]
+        expr = tr.money_use(args)
+        if not expr:
+            continue
+        k = args.find(expr)
+        emit(a + max(k, 0), meth, expr, "charge")
+        if expr in tr.money:  # also where the client value was taken: `var total = request.FareAmount + ...`
+            for am in ASSIGN_RE.finditer(text):
+                if am.group("lhs") == expr and tr.money_use(_rhs(text, am.end())):
+                    emit(am.start(), meth, expr, "charge")
+                    break
     for m in SHORTHAND_RE.finditer(text):
         v = m.group(1)
         if v in tr.money and v not in tr.roots and (provider and v.lower() in PROVIDER_KEYS or persist and is_money(v)):
             emit(m.start(1), v, v, "provider" if provider and v.lower() in PROVIDER_KEYS else "persist")
+    # a client money local stored / sent: also where it was taken from the request (`$fee = (int) $data['fee']`),
+    # the line the fix goes on
+    # (only for a low finding: the medium / high ones keep their single line)
+    for line, (kind, key, expr) in list(best.items()):
+        low = catalog or low_ctx or (kind == "persist" and not tr.product_ref)
+        if low and kind in ("provider", "persist") and expr in tr.money and expr not in tr.roots:
+            for am in ASSIGN_RE.finditer(text):
+                if am.group("lhs") == expr and am.group("op") == "=":
+                    rhs = _rhs(text, am.end())
+                    if any(True for _ in tr.chains(rhs)) and tr.money_use(rhs) and tr.money_use(rhs) != expr:
+                        emit(am.start(), key, expr, kind)
+                    break
     return [build(line, *best[line]) for line in sorted(best)]
 
 
@@ -519,10 +573,11 @@ PAID_VALUES = r"(?:paid|approved|completed|complete|succeeded|success|successful
 MARK_PAID_RE = re.compile(
     r"(?i)(?<![\w$])['\"]?(?:\w*_)?(?:status|state)\w*['\"]?\s*\]?\s*(?:=>|:(?!:)|=(?![=>]))\s*(?:['\"]" + PAID_VALUES +
     r"['\"]|[A-Za-z_][\w.]*(?:\.|::)" + PAID_VALUES + r"\b)|"
-    r"(?<![\w$])['\"]?(?:is_?paid|paid|is_?approved|paid_?at|paid_?on|paid_?date|PaidUtc)['\"]?\s*\]?\s*"
+    r"(?<![\w$])['\"]?(?:is_?paid|paid|is_?approved|paid_?at|paid_?on|paid_?date|PaidUtc|paid_?until|paid_?through)"
+    r"['\"]?\s*\]?\s*"
     r"(?:=>|:(?!:)|=(?![=>]))\s*(?:true\b|1\b|now\b|now\(|DateTime|new\s+Date|Date\.now|time\(|Carbon|DateTimeOffset|"
     r"date\()|"
-    r"\b(?:mark\w*(?:paid|approved|complete\w*)|fulfill\w*order\w*|complete\w*order\w*|approve\w*order\w*|"
+    r"\b(?:mark\w*(?:paid|approved|complete\w*)(?:Async)?|fulfill\w*order\w*|complete\w*order\w*|approve\w*order\w*|"
     r"confirm\w*order\w*)\s*\(|"
     r"\bSET\s+\[?\w*status\w*\]?\s*=\s*'" + PAID_VALUES + "'")
 STATUS_KEY_RE = re.compile(r"(?i)(?<![\w$])['\"]?(?:\w*_)?(?:status|state)\w*['\"]?\s*\]?\s*(?:=>|:(?!:)|=(?![=>]))\s*")
@@ -536,7 +591,7 @@ SIGNATURE_RE = re.compile(
     r"(?i)construct_?event|verify\w*signature|validate\w*signature|check\w*signature|signature\w*(?:valid|verif)|"
     r"is_?valid_?signature|createHmac|hash_hmac|HMACSHA(?:1|256|512)|new\s+HMAC|HmacSha256|timingSafeEqual|"
     r"hash_equals|FixedTimeEquals|x-signature|verify-webhook-signature|WebhookSignature|stripe-signature|"
-    r"webhook_?secret|signing_?secret|endpoint_?secret|validateRequest|verifyNotification|verify_?webhook|"
+    r"validateRequest|verifyNotification|verify_?webhook|"
     r"VerifyWebhook|IsValidNotification|validateWebhook")
 FETCH_RE = re.compile(
     r"(?i)/v1/payments|api\.mercadopago\.com|api\.stripe\.com|api(?:-m)?\.(?:sandbox\.)?paypal\.com|"
@@ -547,6 +602,27 @@ FETCH_RE = re.compile(
     r"\bpayment\s*\.\s*(?:get|findById|find_by_id)\s*\(|Payment::find_by_id|->payment->get|"
     r"mercadopago\.payment|\bPayment\s*\([^()]*\)\s*\.\s*(?:get|search)\s*\(|OrdersGetRequest|transaction\s*\.\s*find\s*\(|Transaction::find|"
     r"\b(?:get|fetch|retrieve|load)\w*Payment\w*(?:FromProvider|FromApi|Async)?\s*\(|\bverifyPayment\w*\s*\(")
+
+
+PARSE_EVENT_RE = re.compile(r"(?i)\bEventUtility\s*\.\s*ParseEvent\s*\(|\bEvent::constructFrom\s*\(|"
+                            r"\bstripe\.Event\.construct_from\s*\(|\bJSON\.parse\s*\(\s*(?:req|request)\b[^)]*\)|"
+                            r"\bjson_decode\s*\(\s*(?:file_get_contents\s*\(\s*['\"]php://input|\$request->getContent|"
+                            r"\$\w*(?:raw|body|payload|input|content)\w*\b)|"
+                            r"JsonSerializer\.Deserialize\w*\s*<\s*\w*Event\w*\s*>\s*\(|"
+                            r"\b(?:const|let|var)\s+\w*(?:event|payload|notification)\w*\s*=\s*req\s*\.\s*body\s*"
+                            r"(?:as\s+[\w<>\[\]]+\s*)?;")
+SECRET_NAME_RE = re.compile(r"(?i)\b\w*(?:webhook|signing|endpoint)_?secret\w*\b")
+
+
+def _secret_used(text: str) -> bool:
+    """A webhook / signing secret passed to a call. Declaring or exporting it verifies nothing:
+    `const endpointSecret = process.env.X` with no `constructEvent(body, sig, endpointSecret)` is not a check."""
+    for m in SECRET_NAME_RE.finditer(text):
+        ls = text.rfind("\n", 0, m.start()) + 1
+        head = text[ls:m.start()]
+        if re.search(r"[\w\]>)]\s*\((?:[^()]|\([^()]*\))*$", head):
+            return True  # inside a call's argument list on the same line
+    return False
 
 
 def payment_webhook_unverified(unit: Unit, file_text: str, module: str) -> list[dict]:
@@ -583,7 +659,8 @@ def payment_webhook_unverified(unit: Unit, file_text: str, module: str) -> list[
             body_status.append((m.start(), m.group(0) + rhs.strip()[:40]))
     if not sinks and not body_status:
         return []
-    if SIGNATURE_RE.search(text) or SIGNATURE_RE.search(unit.guard_text) or SIGNATURE_RE.search(file_text):
+    if SIGNATURE_RE.search(text) or SIGNATURE_RE.search(unit.guard_text) or SIGNATURE_RE.search(file_text) or \
+            _secret_used(text + "\n" + unit.guard_text + "\n" + file_text):
         return []
     fetch = FETCH_RE.search(text)
     if fetch:
@@ -594,6 +671,10 @@ def payment_webhook_unverified(unit: Unit, file_text: str, module: str) -> list[
     else:
         hits = [(p, w, "no signature check and no provider fetch") for p, w in sinks + body_status]
         sev = "high"
+    # also report where the unverified payload becomes an event: that is the line the fix goes on
+    parse = PARSE_EVENT_RE.search(text)
+    if parse and hits and parse.start() < min(p for p, _, _ in hits):
+        hits.append((parse.start(), parse.group(0), hits[0][2]))
     out, seen = [], set()
     for pos, what, why in sorted(hits):
         line = _line_at(unit, pos)
@@ -628,10 +709,16 @@ LOOKUP_CALL_RE = re.compile(r"(?i)find|first|single|where|get|query|select|fetch
 RACE_GUARD_RE = re.compile(
     r"(?i)transaction\s*\(|TransactionScope|BeginTransaction|\$transaction\b|startTransaction|withTransaction|"
     r"transaction\s*:\s*\w|FOR\s+UPDATE|UPDLOCK|HOLDLOCK|ROWLOCK|lockForUpdate|sharedLock|LOCK\.UPDATE|lock\s*:\s*true|"
-    r"Serializable|RowVersion|ConcurrencyCheck|IsConcurrencyToken|ConcurrencyToken|DbUpdateConcurrencyException|DbUpdateException|"
+    r"Serializable|RowVersion|ConcurrencyCheck|IsConcurrencyToken|ConcurrencyToken|DbUpdateConcurrencyException|"
     r"advisory_?x?_?lock|sp_getapplock|GET_LOCK\(|FOR\s+SHARE|P2002|23505|ER_DUP_ENTRY|UniqueConstraint|"
     r"DuplicateKey|unique_?violation|E11000|IntegrityError|Redlock|\bsetnx\b|acquire_?lock|AcquireLock|"
     r"distributed_?lock|\bxmin\b|optimistic")
+LOCK_GUARD_RE = re.compile(
+    r"(?i)FOR\s+UPDATE|UPDLOCK|HOLDLOCK|ROWLOCK|lockForUpdate|sharedLock|LOCK\.UPDATE|lock\s*:\s*true|"
+    r"Serializable|RepeatableRead|REPEATABLE\s+READ|RowVersion|ConcurrencyCheck|IsConcurrencyToken|ConcurrencyToken|"
+    r"DbUpdateConcurrencyException|advisory_?x?_?lock|sp_getapplock|GET_LOCK\(|FOR\s+SHARE|P2002|23505|ER_DUP_ENTRY|"
+    r"UniqueConstraint|DuplicateKey|unique_?violation|E11000|IntegrityError|Redlock|\bsetnx\b|acquire_?lock|"
+    r"AcquireLock|distributed_?lock|\bxmin\b|optimistic|isolation")
 USER_RE = re.compile(r"(?i)user_?id|customer_?id|account_?id|member_?id|\buser\b|\$user\b|auth\(\)|current_?user|"
                      r"per_?(?:customer|user|account)|"
                      r"User\.(?:Identity|FindFirst|Claims)|GetUserId|claims|session\s*(?:\.|\[|->)\s*['\"]?user")
@@ -711,6 +798,9 @@ def coupon_reuse_race(unit: Unit, file_text: str, module: str) -> list[dict]:
                 cvars.add(lhs)
     out = []
     guarded = bool(RACE_GUARD_RE.search(text) or RACE_GUARD_RE.search(file_text))
+    # a plain transaction (default isolation, no row lock / token / unique key) does not stop two requests from
+    # both reading "not used yet": still reported, at low
+    tx_only = guarded and not (LOCK_GUARD_RE.search(text) or LOCK_GUARD_RE.search(file_text))
     per_user = bool(USER_RE.search(text))
     for cv in sorted(cvars):
         check_line = write = None
@@ -726,7 +816,10 @@ def coupon_reuse_race(unit: Unit, file_text: str, module: str) -> list[dict]:
             for m, f in acc:
                 after = ln[m.end():m.end() + 6]
                 before = ln[max(0, m.start() - 3):m.start()]
-                if re.match(r"\s*(?:\+\+|--|[+\-]?=(?![=>]))", after) or re.search(r"(?:\+\+|--)\s*$", before):
+                # `$voucher->setRedeemedAt(now)` / `coupon.SetUsed(true)` is the same write through a setter
+                setter = f[:3].lower() == "set" and f[3:4].isupper() and re.match(r"\s*\(", after)
+                if setter or re.match(r"\s*(?:\+\+|--|[+\-]?=(?![=>]))", after) or \
+                        re.search(r"(?:\+\+|--)\s*$", before):
                     wrote = True
                     counter = counter or bool(set(tokens(f)) & COUNTER_TOKENS) or "++" in after or "+=" in after
             if not wrote and UPDATE_CALL_RE.search(ln) and (cv.lstrip("$") in ln or COUPON_RE.search(ln)):
@@ -746,12 +839,14 @@ def coupon_reuse_race(unit: Unit, file_text: str, module: str) -> list[dict]:
             continue
         line = unit.line + write
         what = lines[write].strip()
-        if not guarded:
+        if not guarded or tx_only:
             f = make_finding(
-                "COUPON_REUSE_RACE", line, severity="medium", confidence=0.6,
+                "COUPON_REUSE_RACE", line, severity="low" if tx_only else "medium", confidence=0.5 if tx_only else 0.6,
                 source=f"{cv} read and checked on line {unit.line + check_line}",
-                guard="no transaction, row lock (FOR UPDATE / UPDLOCK / lockForUpdate), conditional UPDATE ... WHERE "
-                      "used = false or unique constraint",
+                guard=("only a plain transaction: no row lock, isolation level, conditional UPDATE or unique key"
+                       if tx_only else
+                       "no transaction, row lock (FOR UPDATE / UPDLOCK / lockForUpdate), conditional UPDATE ... "
+                       "WHERE used = false or unique constraint"),
                 sink=f"coupon usage update: {short(what, 60)}",
                 reason="Check-then-update race: parallel requests all pass the 'not used yet' check before any of "
                        "them writes, so a single-use coupon is redeemed many times. Use one atomic UPDATE ... WHERE "

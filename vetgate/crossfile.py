@@ -150,6 +150,11 @@ def reset() -> None:
     """Drop every cached summary (tests, long-lived processes)."""
     global _state
     _state = _State()
+    # The work budget is process-wide: a long test run would otherwise carry the time of earlier cases into later ones
+    # and cut their lazy stages short (as csharp.xfile.reset already does for its own budget).
+    _spent.clear()
+    _started.clear()
+    _last.clear()
 
 
 def _sig(path: Path):

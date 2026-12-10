@@ -77,6 +77,10 @@ vetgate/web.py          MASS_ASSIGNMENT_ROLE, UNSAFE_FILE_UPLOAD, WEBSHELL_PATTE
                         (IDOR, admin, rate limit, export) on the same units; docs/rules/web.md
 vetgate/payments.py     CLIENT_TRUSTED_PRICE, PAYMENT_WEBHOOK_UNVERIFIED, COUPON_REUSE_RACE engine on per-function units;
                         each pack's payments.py builds the units (endpoints, request roots); docs/rules/payments.md
+vetgate/money.py        money / paid-resource heuristics (low, focus practices): MONEY_FLOAT, CHARGE_NO_IDEMPOTENCY,
+                        PAID_CALL_UNCAPPED, PAID_CALL_NO_CACHE, BALANCE_LOST_UPDATE, CLIENT_DISCOUNT_UNBOUNDED
+vetgate/money_ast.py    money.py on the pack's tree-sitter tree (6.20 v1): function bodies, member calls, numeric
+                        literals; regex path kept as fallback (no tree / parse errors / bad UTF-8)
 vetgate/markup.py       IMG_NO_ALT, CLICK_NO_KEYBOARD, SCRIPT_NO_SRI (html pack, .jsx/.tsx and Razor)
 vetgate/agentic.py      agent shortcuts: AUTH_BYPASS_PATTERN, BROAD_CATCH_SILENT_RETURN, NOT_IMPLEMENTED_STUB,
                         GATE_BYPASS, TEST_WEAKENED (escalate: shown once by the hook when just added); docs/rules/agentic.md
