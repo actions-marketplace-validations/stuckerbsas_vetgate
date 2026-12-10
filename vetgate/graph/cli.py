@@ -63,6 +63,11 @@ def items_where(q, a):
             ins = [fmt.ref(i["sym"], conf=i["conf"]) for i in c["items"] if i["conf"] in SHOWN and s["id"] in {t["id"] for t in c["targets"]}][:20]
             outs = [fmt.ref(i["sym"], i["name"], i["conf"]) for i in q.callees(s["qname"])["items"] if i["depth"] == 1 and i["conf"] in SHOWN and i["sym"]][:20] if s["kind"] in ("fn", "method") else []
         out.append(fmt.item(s, ins=ins, outs=outs))
+    for d in q.registrations(a.target):    # where the container gets it: `di Scoped IOrders -> F2:Orders`
+        outs = [fmt.ref(d["impl_sym"]) if d["impl_sym"] else fmt.raw(d["impl"])] if d["impl"] and d["impl"] != d["svc"] else []
+        tail = (" (instance)" if d["impl"] is None else "") + (f" in {d['via']}" if d["via"] else "")
+        out.append({"path": d["path"], "s": d["line"], "e": d["line"], "head": f"di {d['life']} {d['svc']}", "tail": tail,
+                    "in": [], "out": outs})
     return out
 
 
@@ -523,7 +528,7 @@ def _file_text(o, items, a):
 HELP = {
     "build": "build the graph DB for a project root (<root>/.vetgate/graph.db); prints JSON stats",
     "update": "re-index changed files (or only the listed files); prints JSON stats",
-    "where": "symbols named/containing TARGET -> '@F1' file group, then 's-e kind Class.name(params)' per line (F1=path in the legend); Class.name or path::name narrows",
+    "where": "symbols named/containing TARGET -> '@F1' file group, then 's-e kind Class.name(params)' per line (F1=path in the legend); Class.name or path::name narrows; a type also lists its DI registrations as 'line di Scoped IFoo -> F2:Foo' (Program.cs / Startup.cs / AddX() modules)",
     "callers": "who calls TARGET -> one line per calling symbol 's-e kind Qual.name(params) @call-lines'; '^' via interface; default shows resolved only, then '+N unresolved (~h ?a): --all to list'",
     "callees": "what TARGET calls -> one line per callee 's-e kind Qual.name(params) @call-lines'; '^' interface resolved to its one implementation; default resolved only, then '+N unresolved'; --all lists ~ heuristic and ? ambiguous",
     "file": "outline of one file -> header 'path lang NL imp <imported files>', then 's-e kind name(params)' per symbol",
@@ -596,7 +601,7 @@ def main(argv=None) -> int:
         pass
     try:
         if a.cmd in ("build", "update"):
-            g = Graph(a.root, db=a.db)
+            g = Graph(a.root, db=a.db, rebuild=True)   # an old-format db is rebuilt, not refused
             st = g.update(a.files if a.cmd == "update" and a.files else None)
             print(json.dumps({**st, **g.stats()}))
             g.close()

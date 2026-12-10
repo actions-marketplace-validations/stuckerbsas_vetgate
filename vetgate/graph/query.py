@@ -65,6 +65,21 @@ class Q:
 
     find = where   # old name
 
+    def registrations(self, text, limit=20):
+        """DI container registrations naming the type as service or implementation:
+        [{path, line, svc, impl, life, via (enclosing method name or None), impl_sym}]."""
+        name = text.split("::")[-1].split(".")[-1].strip()
+        if not name:
+            return []
+        rows = self.db.execute("SELECT f.path,d.line,d.svc,d.impl,d.life,s.name,s.kind FROM x_di d JOIN files f ON f.id=d.file_id LEFT JOIN symbols s ON s.id=d.src "
+                               "WHERE d.svc=? OR d.impl=? ORDER BY d.svc<>?, f.path, d.line LIMIT ?", (name, name, name, limit)).fetchall()
+        out = []
+        for path, line, svc, impl, life, via, vk in rows:
+            cand = [x for x in self.match(impl, exact_only=True, kinds=("class", "struct", "record")) if x["name"] == impl] if impl and impl != svc else []
+            out.append({"path": path, "line": line, "svc": svc, "impl": impl, "life": life, "via": via if vk in ("method", "fn") else None,
+                        "impl_sym": cand[0] if len(cand) == 1 else None})
+        return out
+
     def callable_targets(self, text):
         t = self.match(text, kinds=("fn", "method", "class", "iface", "struct", "record"))
         ex = [s for s in t if s["name"].lower() == text.split("::")[-1].split(".")[-1].lower()]

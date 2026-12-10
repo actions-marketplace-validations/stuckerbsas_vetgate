@@ -11,7 +11,7 @@ from pathlib import Path
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 TOOLS = {
-    "where": "Find where a symbol is defined: file, line range, signature.",
+    "where": "Find where a symbol is defined: file, line range, signature; for a type also where the DI container registers it and with which implementation.",
     "callers": "Who calls a symbol (file, lines). ~/? marks: unsure, verify.",
     "callees": "What a symbol calls. ~/? marks: unsure, verify.",
     "file": "Outline of one file: line ranges and signatures.",

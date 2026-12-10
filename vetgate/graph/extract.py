@@ -88,9 +88,10 @@ class Facts:
         self.rpc: list[dict] = []       # src, side d|m|c|k|u, a, b, c, line: URL-less APIs (RPC routers, GraphQL), see xlayer.rpc_*
         self.rtns: list[dict] = []      # name, kind f|p|g|v, line, uses [(table, r|w)], calls [name], on (trigger table): SQL routines and views
         self.tcols: list[dict] = []     # table, col: columns a table is known to have (CREATE/ALTER TABLE, migrations, Prisma models)
+        self.di: list[dict] = []        # src, svc, impl(None: an instance the graph cannot type), life, line: DI container registrations
 
 
-MAINS = frozenset(("call", "callpref", "recvalias", "rettype", "typedcall", "import", "reexport", "exportdefault", "extends", "inject", "field", "typed", "route", "route.before", "prefix", "prefix.before", "test", "group", "http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc"))
+MAINS = frozenset(("call", "callpref", "recvalias", "rettype", "typedcall", "import", "reexport", "exportdefault", "extends", "inject", "field", "typed", "route", "route.before", "prefix", "prefix.before", "test", "group", "http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc", "di"))
 XMAIN = ("http", "httpcand", "dbuse", "sql", "model", "modelctx", "totable", "tabledef", "urlconst", "httpfwd", "modelalias", "rpcmount", "rpccall", "gqlconst", "gqlop", "gqluse", "sproc")
 
 
@@ -259,7 +260,13 @@ def extract(adapter, src: bytes, path: str = "") -> Facts:
                         F.typed.append({"scope": scope, "name": _t(src, ch), "type": f"(){fn}#{i}"})
         elif main == "group":
             if txt("name") and txt("path") is not None:
-                groups[txt("name")] = txt("path")
+                groups[txt("name")] = join_path(_group_of(groups, txt("recv")), txt("path"))   # var v1 = api.MapGroup("/v1"): nested under api's prefix
+        elif main == "di":
+            if adapter.di is not None:
+                so = enclosing(node.start_byte)
+                for svc, impl, life in adapter.di(node, src):
+                    if svc:
+                        F.di.append({"src": so, "svc": svc, "impl": impl, "life": life, "line": line})
         elif main in ("prefix", "prefix.before"):
             tgt = enclosing(node.start_byte) if main == "prefix" else following(node, enclosing(node.start_byte))
             if tgt is not None and txt("path") is not None:
@@ -275,15 +282,19 @@ def extract(adapter, src: bytes, path: str = "") -> Facts:
         cont = enclosing(node.start_byte)
         attached = main == "route.before" or (cont is not None and syms[cont]["kind"] in ("method", "fn") and node.end_byte <= syms[cont]["_bs"])
         tgt = None if not attached else (cont if main == "route" else following(node, cont))
-        verb = norm_verb(txt("method") or "", adapter.verb_strip)
+        meth = txt("method") or ""
+        if '"' in meth:                       # MapMethods(path, ["PUT", "PATCH"], ..): the verbs are strings
+            vs = re.findall(r'"(\w+)"', meth)
+            meth = vs[0] if len(vs) == 1 else "ANY"
+        verb = norm_verb(meth, adapter.verb_strip)
         chain, p = [], tgt if tgt is not None else cont
         while p is not None:
             if p in prefixes:
                 chain.append(prefixes[p])
             p = syms[p]["parent"]
         rpc = verb in RPC_VERBS
-        key_ = txt("path") or (syms[tgt]["name"] if rpc and tgt is not None else "")
-        full = join_path("/".join([groups.get((txt("recv") or "").strip(), "").strip("/")] + ([] if rpc else list(reversed([c.strip("/") for c in chain])))), key_)
+        key_ = _unquote(txt("path")) or (syms[tgt]["name"] if rpc and tgt is not None else "")
+        full = join_path("/".join([_group_of(groups, txt("recv")).strip("/")] + ([] if rpc else list(reversed([c.strip("/") for c in chain])))), key_)
         o = len(syms)
         syms.append({"ord": o, "kind": "route", "name": f"{verb} {full}", "parent": cont, "start": node.start_point[0] + 1,
                      "end": node.end_point[0] + 1, "sig": f"{verb} {full}", "is_test": 0, "_sb": node.start_byte, "_eb": node.end_byte,
@@ -308,6 +319,23 @@ def extract(adapter, src: bytes, path: str = "") -> Facts:
 
 
 RPC_VERBS = ("QUERY", "MUTATION", "SUBSCRIPTION")
+_GROUP_CALL = re.compile(r'^(.*?)\.\s*MapGroup\s*\(\s*@?"([^"]*)"\s*\)$', re.S)
+
+
+def _group_of(groups, recv):
+    """Route prefix of a receiver: a group variable (`api`), or an inline group (`app.MapGroup("/api")`, nested ones too)."""
+    r = (recv or "").strip()
+    if r in groups:
+        return groups[r]
+    m = _GROUP_CALL.match(r)
+    return join_path(_group_of(groups, m.group(1)), m.group(2)) if m else ""
+
+
+def _unquote(p):
+    """A path captured as a whole string node (C# verbatim `@"/a/{x}"`) -> its text; anything else as is."""
+    if p and p.startswith('@"') and p.endswith('"') and len(p) >= 3:
+        return p[2:-1].replace('""', '"')
+    return p
 _SKIP_UP = ("object", "arguments", "call_expression", "await_expression", "parenthesized_expression", "as_expression", "satisfies_expression")
 
 

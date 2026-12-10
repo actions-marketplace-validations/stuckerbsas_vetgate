@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from .resolve import Resolver
 SKIP_DIRS = {"node_modules", ".git", "bin", "obj", "dist", "build", ".next", ".vetgate", "out", "target", "vendor", "__pycache__",
              "coverage", ".nuxt", ".turbo", ".cache", "bower_components", "packages-lock", ".idea", ".vs", "wwwroot"}
 MAX_BYTES = 1_500_000
-SCHEMA_VERSION = "7"
+SCHEMA_VERSION = "8"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, lang TEXT, mtime_ns INTEGER, size INTEGER, hash TEXT, nlines INTEGER);
 CREATE TABLE IF NOT EXISTS names(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
@@ -32,6 +33,10 @@ CREATE TABLE IF NOT EXISTS x_sql(file_id INTEGER, src INTEGER, tbl TEXT, kind TE
 CREATE TABLE IF NOT EXISTS x_col(file_id INTEGER, tbl TEXT, col TEXT);
 CREATE TABLE IF NOT EXISTS x_rtn(file_id INTEGER, name TEXT, rkind TEXT, line INTEGER, uses TEXT, calls TEXT, onx TEXT);
 CREATE INDEX IF NOT EXISTS i_xn_file ON x_rtn(file_id);
+CREATE TABLE IF NOT EXISTS x_di(file_id INTEGER, src INTEGER, svc TEXT, impl TEXT, life TEXT, line INTEGER);
+CREATE INDEX IF NOT EXISTS i_xdi_file ON x_di(file_id);
+CREATE INDEX IF NOT EXISTS i_xdi_svc ON x_di(svc);
+CREATE INDEX IF NOT EXISTS i_xdi_impl ON x_di(impl);
 CREATE TABLE IF NOT EXISTS x_rpc(file_id INTEGER, src INTEGER, side TEXT, a TEXT, b TEXT, c TEXT, line INTEGER);
 CREATE INDEX IF NOT EXISTS i_xr_file ON x_rpc(file_id);
 CREATE INDEX IF NOT EXISTS i_xc_file ON x_col(file_id);
@@ -77,28 +82,43 @@ def find_db(start) -> Path | None:
 
 
 class Graph:
-    def __init__(self, root, create=True, db=None):
+    def __init__(self, root, create=True, db=None, rebuild=False):
         self.root = Path(root).resolve()
         d = self.root / ".vetgate"
         self.path = Path(db) if db else d / "graph.db"
         if create:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.path))
-        self.db.execute("PRAGMA synchronous=OFF")
-        self.db.execute("PRAGMA journal_mode=MEMORY")
-        cols = {r[1] for r in self.db.execute("PRAGMA table_info(refs)")}
-        if cols and "name_id" not in cols:
+        self.db = self._open()
+        old = self._old_format()
+        if old:
             self.db.close()
-            raise RuntimeError("graph database from an older format: delete it and run `vetgate graph build <root>` again")
-        have = self.db.execute("SELECT v FROM meta WHERE k='schema'").fetchone() if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone() else None
-        if have and have[0] != SCHEMA_VERSION:
-            self.db.close()
-            raise RuntimeError(f"graph database format {have[0]} (this vetgate writes {SCHEMA_VERSION}): delete it and run `vetgate graph build <root>` again")
+            if not (create and rebuild):
+                raise RuntimeError(f"graph database {old} (this vetgate writes {SCHEMA_VERSION}): run `vetgate graph build <root>` to rebuild it")
+            # build/update on an old-format db: the stored rows can't be reused, start over from an empty db (full scan)
+            print(f"vetgate graph: database {old}, rebuilding it (format {SCHEMA_VERSION})", file=sys.stderr)
+            self.path.unlink()
+            self.db = self._open()
         self.db.executescript(SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO meta VALUES('schema',?)", (SCHEMA_VERSION,))
         self._names_cache = None
         from . import tests as _t   # own table, own module
         _t.ensure_schema(self.db)
+
+    def _open(self):
+        db = sqlite3.connect(str(self.path))
+        db.execute("PRAGMA synchronous=OFF")
+        db.execute("PRAGMA journal_mode=MEMORY")
+        return db
+
+    def _old_format(self) -> str | None:
+        """'from an older format' / 'format N' when the stored db was written by another schema version, else None."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(refs)")}
+        if cols and "name_id" not in cols:
+            return "from an older format"
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+            return None
+        have = self.db.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
+        return f"format {have[0]}" if have and have[0] != SCHEMA_VERSION else None
 
     @property
     def _names(self) -> dict:
@@ -227,7 +247,7 @@ class Graph:
         paths = {p for p in changed} | set(gone)
         T.on_files_changed(db, paths)
         for fid in drop:
-            for t in ("symbols", "refs", "imports", "typed", "reexp", "xnames", "x_http", "x_use", "x_sql", "x_model", "x_def", "x_col", "x_rpc", "x_rtn"):
+            for t in ("symbols", "refs", "imports", "typed", "reexp", "xnames", "x_http", "x_use", "x_sql", "x_model", "x_def", "x_col", "x_rpc", "x_rtn", "x_di"):
                 db.execute(f"DELETE FROM {t} WHERE file_id=?", (fid,))
         for p in gone:
             db.execute("DELETE FROM files WHERE path=?", (p,))
@@ -298,6 +318,7 @@ class Graph:
         db.executemany("INSERT INTO x_rtn VALUES(?,?,?,?,?,?,?)", [(fid, r["name"], r["kind"], r["line"], ",".join(f"{t}:{k}" for t, k in r["uses"]), ",".join(r["calls"]), r["on"]) for r in F.rtns])
         db.executemany("INSERT INTO x_rpc VALUES(?,?,?,?,?,?,?)", [(fid, ids.get(r["src"]), r["side"], r["a"], r["b"], r["c"], r["line"]) for r in F.rpc])
         db.executemany("INSERT INTO x_model VALUES(?,?,?,?,?,?,?)", [(fid, ids.get(m["owner"]), m["name"], m["ent"], m["table"], m.get("conv", "same"), m["line"]) for m in F.models])
+        db.executemany("INSERT INTO x_di VALUES(?,?,?,?,?,?)", [(fid, ids.get(d["src"]), d["svc"], d["impl"], d["life"], d["line"]) for d in F.di])
         db.executemany("INSERT INTO x_def VALUES(?,?,?,?)", [(fid, d["table"], d["kind"], d["line"]) for d in F.tdefs])
         db.executemany("INSERT INTO imports VALUES(?,?,?,?,?)", [(fid, nid(i["spec"]), nid(i["imported"]), nid(i["local"]), i["line"]) for i in F.imports])
         db.executemany("INSERT INTO reexp VALUES(?,?,?,?)", [(fid, nid(e["name"]), nid(e["spec"]), nid(e["imported"])) for e in F.reexports])
@@ -330,7 +351,7 @@ class Graph:
         top = self.db.execute("SELECT COALESCE(MAX(id),0) FROM refs").fetchone()[0]
         ids = {sy["ord"]: sids[k] for k, sy in enumerate(F.symbols)}
         F.imports, F.typed, F.reexports = [], [], []
-        F.http, F.uses, F.sqlu, F.models, F.tdefs, F.tcols, F.rpc, F.rtns = [], [], [], [], [], [], [], []   # unchanged file: its cross-layer rows are still stored
+        F.http, F.uses, F.sqlu, F.models, F.tdefs, F.tcols, F.rpc, F.rtns, F.di = [], [], [], [], [], [], [], [], []   # unchanged file: its cross-layer rows are still stored
         self._ingest(fid, F, 0, ids)
         return [r[0] for r in self.db.execute("SELECT id FROM refs WHERE file_id=? AND id>?", (fid, top))]
 
