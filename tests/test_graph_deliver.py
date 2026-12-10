@@ -177,7 +177,7 @@ def test_mcp_split_tools(repo):
     out = io.StringIO()
     mcp.serve(str(repo), io.StringIO("\n".join(json.dumps(r) for r in reqs) + "\n"), out, split=True)
     r = [json.loads(l) for l in out.getvalue().splitlines()]
-    assert len(r[0]["result"]["tools"]) == 10 and "save" in r[1]["result"]["content"][0]["text"]
+    assert len(r[0]["result"]["tools"]) == 12 and "save" in r[1]["result"]["content"][0]["text"]
 
 
 def test_mcp_without_graph(tmp_path):

@@ -449,6 +449,9 @@ def run_query(g: Graph, a) -> str:
     tgt = getattr(a, "target", None)
     if tgt is not None and not tgt.strip() and not (cmd == "tests" and (a.file or a.diff or a.agreement)):
         return "error: empty TARGET"
+    if cmd in ("context", "contract"):
+        from . import context as CX
+        return (CX.context if cmd == "context" else CX.contract)(g, a.target, a.max_tokens, a.all)
     q = Q(g)
     if cmd == "show":
         out = []
@@ -536,7 +539,7 @@ def run_query(g: Graph, a) -> str:
     return text
 
 
-QUERY_CMDS = ("where", "find", "callers", "callees", "file", "route", "table", "path", "show", "tests", "suspects")
+QUERY_CMDS = ("where", "find", "callers", "callees", "file", "route", "table", "path", "show", "tests", "suspects", "context", "contract")
 
 
 BATCH_TOKENS = 1600   # shared ceiling of one batch (a single query caps at 800): 5 queries do not dump ~10K chars at once
@@ -606,6 +609,8 @@ HELP = {
     "show": "source of TARGET (first 5 matches) -> 'path:s-e kind Qual.name' header, then the code lines (--numbers prefixes line numbers)",
     "tests": "tests that exercise TARGET (or --file/--diff) -> 's-e test Class.name s1|s2|cov|chg' (s1 direct call, s2 one hop, cov coverage, ! stale, ~ heuristic), then 'run: <ready test command>'",
     "suspects": "failing TEST (Class.Method, class or test file) -> production files it exercises, best first: 'path  evidence  s-e symbol' (evidence: call, name = FooTests->Foo, type = typeof/nameof, refl = reflection by name, text = path written in the test), then whether every call from the test resolved",
+    "context": "everything to read before editing TARGET (symbol or file) in ONE call (<=1500 tokens): signature, outline of its class/file, DTO / interface fields, tables it reaches with schema columns and mapped entity, tests",
+    "contract": "ROUTE ('VERB /path') or TABLE -> the data contract side by side: SQL columns | backend entity / DTO fields | TS client interface fields; '-' = missing in that layer, 'only in X' = fields with no column",
     "q": "several queries in ONE call (saves a round trip each): q \"where X\" \"callers Y\" \"table T\" -> each answer under a '## <query>' header",
     "coverage": "ingest a per-test coverage report (lcov/cobertura/json) into the test links; prints JSON",
     "stats": "JSON counts: files, symbols, refs by evidence, db_bytes",
@@ -617,7 +622,7 @@ LEGEND = ("output: '@F1' groups lines by file (F1=path legend); 's-e' = start-en
 
 def parser():
     p = argparse.ArgumentParser(prog="vetgate graph", description="Incremental code graph for AI agents (compact output). " + LEGEND)
-    sub = p.add_subparsers(dest="cmd", required=True, metavar="{build,update,q,where,callers,callees,file,route,table,path,show,tests,suspects,coverage,stats,hooks,mcp,instructions}")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="{build,update,q,where,callers,callees,file,route,table,path,show,tests,suspects,context,contract,coverage,stats,hooks,mcp,instructions}")
 
     def common(sp, target=True):
         if target:
@@ -639,8 +644,10 @@ def parser():
         return sp
     b = sub.add_parser("build", help=HELP["build"], description=HELP["build"]); b.add_argument("root"); b.add_argument("--db", help="database file (default <root>/.vetgate/graph.db)")
     u = sub.add_parser("update", help=HELP["update"], description=HELP["update"]); u.add_argument("root"); u.add_argument("files", nargs="*"); u.add_argument("--db")
-    for n in ("where", "callers", "callees", "file", "route", "table", "show", "suspects"):
+    for n in ("where", "callers", "callees", "file", "route", "table", "show", "suspects", "context", "contract"):
         common(sub.add_parser(n, help=HELP[n], description=HELP[n] + ". " + LEGEND))
+    for n in ("context", "contract"):
+        sub.choices[n].set_defaults(max_tokens=1500)   # one call replaces 4-5 queries: a larger default budget than 800
     pp = common(sub.add_parser("path", help=HELP["path"], description=HELP["path"] + ". " + LEGEND))
     pp.add_argument("to", nargs="?", help="the table (or put 'FROM TABLE' in one quoted argument)")
     t = common(sub.add_parser("tests", help=HELP["tests"], description=HELP["tests"] + ". " + LEGEND), target=False)
