@@ -201,3 +201,22 @@ def test_schema_7_database_is_refused_on_query_and_rebuilt_on_build(tmp_path, ca
         assert g.db.execute("SELECT COUNT(*) FROM x_di WHERE svc='IFoo'").fetchone()[0] == 1
     finally:
         g.close()
+
+
+def test_update_of_some_files_on_an_old_database_rebuilds_everything(tmp_path):
+    import sqlite3
+    from vetgate.graph import cli as C
+    (tmp_path / "A.cs").write_text("class A { int a() { return 1; } }\n", encoding="utf-8")
+    (tmp_path / "B.cs").write_text("class B { int b() { return 2; } }\n", encoding="utf-8")
+    db = tmp_path / ".vetgate" / "graph.db"
+    db.parent.mkdir()
+    c = sqlite3.connect(str(db))
+    c.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+    c.execute("INSERT INTO meta VALUES('schema','7')")
+    c.commit(); c.close()
+    assert C.main(["update", str(tmp_path), "A.cs"]) == 0
+    g = Graph(tmp_path, create=False)
+    try:
+        assert g.stats()["files"] == 2
+    finally:
+        g.close()

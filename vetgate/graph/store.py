@@ -88,6 +88,7 @@ class Graph:
         self.path = Path(db) if db else d / "graph.db"
         if create:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.rebuilt = False   # True: an old-format db was dropped, the next update() scans everything
         self.db = self._open()
         old = self._old_format()
         if old:
@@ -96,8 +97,12 @@ class Graph:
                 raise RuntimeError(f"graph database {old} (this vetgate writes {SCHEMA_VERSION}): run `vetgate graph build <root>` to rebuild it")
             # build/update on an old-format db: the stored rows can't be reused, start over from an empty db (full scan)
             print(f"vetgate graph: database {old}, rebuilding it (format {SCHEMA_VERSION})", file=sys.stderr)
-            self.path.unlink()
+            try:
+                self.path.unlink()
+            except OSError as e:
+                raise RuntimeError(f"graph database {old} must be rebuilt but {self.path} can't be deleted ({e.strerror}): close what has it open (MCP server, another agent) or delete it, then run `vetgate graph build <root>`") from None
             self.db = self._open()
+            self.rebuilt = True
         self.db.executescript(SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO meta VALUES('schema',?)", (SCHEMA_VERSION,))
         self._names_cache = None
@@ -191,7 +196,7 @@ class Graph:
         t0 = time.perf_counter()
         db = self.db
         known = {p: (i, m, s, h) for i, p, m, s, h in db.execute("SELECT id,path,mtime_ns,size,hash FROM files")}
-        if files:  # explicit file list: only these are looked at (deletions included when the file is gone)
+        if files and not self.rebuilt:  # explicit file list: only these are looked at (deletions included when the file is gone)
             rel = {os.path.relpath(os.path.abspath(os.path.join(self.root, f)), self.root).replace("\\", "/") for f in files}
             scanned = {}
             for p in rel:
