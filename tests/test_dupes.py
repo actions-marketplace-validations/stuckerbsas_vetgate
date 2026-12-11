@@ -121,3 +121,28 @@ def test_log_and_stats_outcomes(tmp_path, monkeypatch, capsys):
     dupes_cli.main(["stats", str(r), "-v"])
     out = capsys.readouterr().out
     assert "stops 2" in out and "insisted 1" in out and "reused 1" in out
+
+
+UNICODE_HELPER = """export function truncate(text, max = 80) {
+  const s = String(text);
+  if (s.length <= max) return s;
+  return s.slice(0, max - 1).trimEnd() + "…";
+}
+"""
+
+
+def test_main_reads_utf8_stdin_bytes_not_locale_codepage(tmp_path, monkeypatch, capsys):
+    """Windows: text-mode stdin is cp1252; a non-ASCII literal arrived mangled and an exact copy (80%) slipped through."""
+    import io, sys
+    monkeypatch.setenv("VETGATE_DUPES_HOOK_STATE", str(tmp_path / "state"))
+    r = _repo(tmp_path)
+    (r / "src/a/text.js").write_text(UNICODE_HELPER, encoding="utf-8")
+    s = D.Store(r)
+    s.refresh(["src/a/text.js"])
+    s.close()
+    raw = json.dumps(_payload(r, "src/b/inv.js", UNICODE_HELPER, sid="u1"), ensure_ascii=False).encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
+    H.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "truncate" in out["hookSpecificOutput"]["permissionDecisionReason"]

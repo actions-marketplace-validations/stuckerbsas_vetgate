@@ -149,15 +149,26 @@ def decide(payload: dict) -> str | None:
             "edit and it goes through.")
 
 
+def read_payload(stream=None) -> str:
+    """Claude Code sends the payload as UTF-8. Read raw bytes: text-mode stdin decodes with the locale codepage on
+    Windows (cp1252), which mangled non-ASCII literals (`…` -> `â€¦`) so an exact copy fell under the threshold."""
+    stream = stream or sys.stdin
+    buf = getattr(stream, "buffer", None)
+    if buf is None:
+        return stream.read()
+    return buf.read().decode("utf-8", errors="replace")
+
+
 def main() -> int:
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(read_payload() or "{}")
         reason = decide(payload)
     except BaseException:   # never fail an edit because of the hook
         return 0
     if reason:
+        # ASCII-escaped JSON: a cp1252 stdout cannot raise on a non-ASCII name and lose the deny
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}, ensure_ascii=False))
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
     return 0
 
 
