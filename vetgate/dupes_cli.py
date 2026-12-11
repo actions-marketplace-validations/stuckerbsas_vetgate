@@ -33,7 +33,11 @@ def main(argv=None) -> int:
         print(json.dumps({**st, "seconds": round(time.time() - t0, 1), "db": str(D.db_path(Path(a.root).resolve()))}))
         return 0
     if a.cmd == "stats":
-        return stats(Path(a.root).resolve(), a.verbose)
+        root = Path(a.root).resolve()
+        if not (root / ".vetgate").is_dir():                 # run from a worktree: the log is in the main checkout
+            loc = D.locate(root)
+            root = loc.main if loc is not None and loc.main is not None else root
+        return stats(root, a.verbose)
     if a.cmd == "update":
         s = D.Store(a.root)
         n = s.refresh(a.files or D.repo_files(s.root))
@@ -41,18 +45,20 @@ def main(argv=None) -> int:
         print(json.dumps({"reindexed": n}))
         return 0
     path = Path(a.file).resolve()
-    root = D.find_root(path.parent)
-    if root is None:
+    loc = D.locate(path.parent)
+    if loc is None or loc.mode == "none":
         print("vetgate dupes: no index (run `vetgate dupes build <root>`)", file=sys.stderr)
         return 2
-    rel = path.relative_to(root).as_posix()
-    s = D.Store(root, readonly=True)
+    rel = path.relative_to(loc.work).as_posix()
+    s = D.Finder(loc, write=False)
     found = 0
-    for f in D.functions(rel, path.read_bytes()):
-        for sim, g in s.query(f, a.min_sim, exclude=lambda g, f=f: g["path"] == rel and g["line"] == f.line):
-            print(f"{rel}:{f.line} {f.name} ~ {g['path']}:{g['line']} {g['name']} {int(sim * 100)}%")
-            found += 1
-    s.db.close()
+    try:
+        for f in D.functions(rel, path.read_bytes()):
+            for sim, g in s.query(f, a.min_sim, exclude=lambda g, f=f: g["path"] == rel and g["line"] == f.line):
+                print(f"{rel}:{f.line} {f.name} ~ {g['path']}:{g['line']} {g['name']} {int(sim * 100)}%")
+                found += 1
+    finally:
+        s.close()
     return 1 if found else 0
 
 
@@ -61,7 +67,7 @@ def outcome(root: Path, d: dict, repeated: set) -> str:
     gone: the copy is not there and nothing calls the match (rewritten some other way); kept: the copy is in the file."""
     if (d["session"], d["file"], d["name"]) in repeated:
         return "insisted"
-    p = root / d["file"]
+    p = Path(d.get("wt") or root) / d["file"]
     try:
         src = p.read_bytes()
     except OSError:
@@ -76,18 +82,34 @@ def stats(root: Path, verbose: bool) -> int:
     from collections import Counter
     log = root / ".vetgate" / "dupes-log.jsonl"
     if not log.is_file():
-        print("no stops logged yet")
+        print("no brake decisions logged yet: the hook has not run on this repo or its worktrees (or `.vetgate` is missing)")
         return 0
     ev = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
     denies = [e for e in ev if e.get("event") == "deny"]
     repeated = {(e["session"], e["file"], e["name"]) for e in ev if e.get("event") == "repeat"}
+    runs = Counter(e.get("event") for e in ev)
+    skips = Counter(e.get("reason", "?") for e in ev if e.get("event") == "skip")
+    wt = sum(1 for e in ev if e.get("wt"))
+    if any(k in runs for k in ("pass", "skip")):      # logs older than 2.3 only have deny / repeat
+        print(f"decisions {len(ev)} ({wt} in worktrees): denied {runs['deny']}, repeated {runs['repeat']}, "
+              f"passed {runs['pass']}, skipped {runs['skip']}" +
+              (" (" + ", ".join(f"{k} {v}" for k, v in skips.most_common()) + ")" if skips else ""))
+    n = len(denies)
+    if not n:
+        if runs["pass"]:
+            print("stops 0: the brake ran and found nothing to brake")
+        elif runs["skip"]:
+            print("stops 0: the brake checked no new function (see the skips above)")
+        else:
+            print("stops 0")
+        return 0
     out = [(d, outcome(root, d, repeated)) for d in denies]
     c = Counter(o for _, o in out)
-    n = len(denies)
     print(f"stops {n} in {len({d['session'] for d in denies})} sessions: " + ", ".join(f"{k} {v} ({v / n:.0%})" for k, v in c.most_common()))
     if verbose:
         for d, o in out:
-            print(f"{d['ts']} {o:8} {d['file']}::{d['name']} ~ {d['match_file']}:{d['match_line']} {d['match_name']} {int(d['sim'] * 100)}%")
+            print(f"{d['ts']} {o:8} {d['file']}::{d['name']} ~ {d['match_file']}:{d['match_line']} {d['match_name']} {int(d['sim'] * 100)}%"
+                  + (f"  [{d['wt']}]" if d.get("wt") else ""))
     return 0
 
 
