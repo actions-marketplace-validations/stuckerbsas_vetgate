@@ -578,3 +578,16 @@ def test_unreadable_file_is_skipped_and_reported(monkeypatch, capsys, tmp_path):
     (tmp_path / "good" / "a.php").write_text("<?php echo 1;\n", encoding="utf-8")
     capsys.readouterr()
     assert cli.main([str(tmp_path), "--no-config", "--no-baseline", "--format", "json", "--lang", "php"]) == 0
+
+
+@needs_git
+def test_ignored_runner_copy_folders_are_skipped_even_when_stale(monkeypatch, capsys, tmp_path):
+    """`.runner-wt/` with pruned / plain copies inside: skipped when git ignores it and tracks nothing in it."""
+    repo = _init(tmp_path / "r")
+    (repo / ".gitignore").write_text(".runner-wt/\n.runner-worktrees/\n.wt-swan/\n", encoding="utf-8")
+    for d in (".runner-wt/train/run1", ".runner-worktrees/x", ".wt-swan", "other-wt", "src"):
+        (repo / d).mkdir(parents=True)
+        (repo / d / "a.php").write_text(VULN_PHP, encoding="utf-8")
+    report, _ = _scan_json(monkeypatch, capsys, repo)
+    assert _files(report) == {"other-wt", "src"}  # `other-wt` is not ignored: a name alone hides nothing
+    assert _skipped_names(report) == {".runner-wt", ".runner-worktrees", ".wt-swan"}
