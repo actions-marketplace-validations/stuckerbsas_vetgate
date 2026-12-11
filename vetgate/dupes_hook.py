@@ -149,6 +149,61 @@ def decide(payload: dict) -> str | None:
             "edit and it goes through.")
 
 
+def warn_after(path: Path, before: bytes | None, session_id: str) -> str | None:
+    """Post-hoc version for files written by a Bash command (bash_hook.py): the write already happened, so it can only
+    warn. `before` is the file at HEAD (None when untracked). Shares this hook's per-session state: a copy is reported
+    once per session, whichever tool wrote it, and the file is re-indexed on the next call."""
+    if os.environ.get("VETGATE_DUPES_HOOK") == "0" or not session_id:
+        return None
+    from . import dupes as D
+    path = path.resolve()
+    if not D.lang_for(path.name):
+        return None
+    root = D.find_root(path.parent)
+    if root is None:
+        return None
+    try:
+        rel = path.relative_to(root).as_posix()
+        after = path.read_bytes()
+    except (ValueError, OSError):
+        return None
+    if D.is_test(rel):
+        return None
+    fresh = D.new_functions(rel, before, after)
+    if not fresh:
+        return None
+    sf = _state(session_id)
+    seen = _lines(sf)
+    sess = hashlib.sha1(session_id.encode()).hexdigest()[:12]
+    msgs = []
+    store = D.Store(root)
+    try:
+        touched = [l[2:] for l in seen if l.startswith("e ") and l[2:] != rel]
+        if touched:
+            store.refresh(sorted(set(touched)))
+        min_sim = float(os.environ.get("VETGATE_DUPES_MIN_SIM") or D.MIN_SIM_DEFAULT)
+        for f in fresh:
+            key = f"d {rel}::{f.name}"
+            if key in seen:
+                continue
+            hits = store.query(f, min_sim, exclude=lambda g, f=f: g["path"] == rel and g["name"] == f.name)
+            if hits:
+                s, g = hits[0]
+                log_event(root, {"event": "warn", "session": sess, "file": rel, "name": f.name, "match_file": g["path"],
+                                 "match_name": g["name"], "match_line": g["line"], "sim": round(s, 3)})
+                msgs.append((key, f"`{f.name}` repeats `{g['name']}` in {g['path']}:{g['line']}-{g['end']} "
+                                  f"({int(s * 100)}% the same logic)."))
+    finally:
+        store.close()
+    _append(sf, f"e {rel}")
+    for key, _ in msgs:
+        _append(sf, key)
+    if not msgs:
+        return None
+    return (f"vetgate {path.name}: WARN duplicate helper (written by a shell command, not blocked).\n" +
+            "\n".join(m for _, m in msgs) + "\nReuse it: call it, or move it to a shared helper both can call.")
+
+
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
