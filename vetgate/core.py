@@ -23,6 +23,9 @@ AGENT_COPY_DIRS = {".claude", ".worktrees", "worktrees"}
 #   reaches the server.
 WORKTREE_NAME_RE = re.compile(r"(?i)^(?:\.?[\w.-]*-wt|wt-[\w.-]+)$")
 BUILD_COPY_RE = re.compile(r"(?i)^bin_[\w.-]+$")
+# Runner / agent copy folders (`.runner-wt`, `.fix-wt`, `.runner-worktrees`, `.wt-swan`): skipped whole when git
+# ignores them and nothing in them is tracked, even when the worktrees inside are stale, pruned or plain copies.
+COPY_HOLDER_RE = re.compile(r"(?i)^\.?(?:[\w.-]*-(?:wt|worktrees?)|wt-[\w.-]+)$")
 PUBLISH_DIRS = {"publish"}
 # Directories skipped as copies during this run (CLI: `skipped_dirs` in the JSON report, one stderr line otherwise).
 SKIPPED_DIRS: set[str] = set()
@@ -83,7 +86,7 @@ def is_copy_dir(path: Path, config_file: bool = False) -> bool:
     skip = False
     if name in AGENT_COPY_DIRS:
         skip = True
-    elif BUILD_COPY_RE.match(name) or (not config_file and name in PUBLISH_DIRS):
+    elif BUILD_COPY_RE.match(name) or COPY_HOLDER_RE.match(name) or (not config_file and name in PUBLISH_DIRS):
         from .gitignore import dir_ignored
         skip = dir_ignored(path)
     if not skip and name not in IGNORED_DIRS:
