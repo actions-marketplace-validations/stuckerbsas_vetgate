@@ -85,7 +85,7 @@ def _raw(cwd: Path | None, args: list[str], timeout: float,
 
 
 @lru_cache(maxsize=64)
-def _diff_overrides(cwd: str) -> tuple[tuple[str, str], ...]:
+def _diff_overrides(cwd: str, system: bool = True) -> tuple[tuple[str, str], ...]:
     """Config for diff commands at `cwd`: empty clean / smudge / process (and required=false) for every filter
     driver the repository or the user configures, plus the system line-ending keys that neither the repository nor
     the user set (so the repository's own core.autocrlf still wins). Read with `git config -z --get-regexp`, which
@@ -98,7 +98,7 @@ def _diff_overrides(cwd: str) -> tuple[tuple[str, str], ...]:
         m = FILTER_KEY_RE.match(key)
         if m:
             names.add(m.group(1))
-    out: list[tuple[str, str]] = [(k, v) for k, v in _system_keep() if k not in keys]
+    out: list[tuple[str, str]] = [(k, v) for k, v in _system_keep() if k not in keys] if system else []
     for n in sorted(names):
         out += [(f"filter.{n}.clean", ""), (f"filter.{n}.smudge", ""), (f"filter.{n}.process", ""),
                 (f"filter.{n}.required", "false")]
@@ -112,6 +112,10 @@ def run(cwd: Path | None, *args: str, timeout: float = 15) -> subprocess.Complet
     if args and args[0] == "diff":
         overrides = _diff_overrides(os.path.abspath(cwd if cwd is not None else os.getcwd()))
         args = ["diff", *DIFF_FLAGS, *args[1:]]
+    elif args and args[0] == "status":
+        # status runs clean filters on racily-clean files: the same drivers are neutralised. The system line-ending
+        # keys are skipped (one git spawn less): a CRLF file listed as modified keeps its old mtime, which the Bash hook filters on.
+        overrides = _diff_overrides(os.path.abspath(cwd if cwd is not None else os.getcwd()), False)
     return _raw(cwd, args, timeout, overrides)
 
 

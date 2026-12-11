@@ -183,6 +183,68 @@ def read_payload(stream=None) -> str:
     return buf.read().decode("utf-8", errors="replace")
 
 
+def warn_after(path: Path, before: bytes | None, session_id: str) -> str | None:
+    """Post-hoc version for files written by a Bash command (bash_hook.py): the write already happened, so it can only
+    warn. `before` is the file at HEAD (None when untracked). Shares this hook's per-session state: a copy is reported
+    once per session, whichever tool wrote it, and the file is re-indexed on the next call."""
+    if os.environ.get("VETGATE_DUPES_HOOK") == "0" or not session_id:
+        return None
+    from . import dupes as D
+    path = path.resolve()
+    if not D.lang_for(path.name):
+        return None
+    loc = D.locate(path.parent)            # same lookup as the Edit hook: local index, or the main checkout's (worktree)
+    if loc is None or loc.mode == "none":
+        return None
+    try:
+        rel = path.relative_to(loc.work).as_posix()
+        after = path.read_bytes()
+    except (ValueError, OSError):
+        return None
+    if D.is_test(rel):
+        return None
+    fresh = D.new_functions(rel, before, after)
+    if not fresh:
+        return None
+    sf = _state(session_id)
+    seen = _lines(sf)
+    tag = rel if loc.mode != "worktree" else f"{loc.work.as_posix()}|{rel}"
+    touched = [l[2:] for l in seen if l.startswith("e ")]
+    if loc.mode == "worktree":
+        pre = loc.work.as_posix() + "|"
+        touched = [t[len(pre):] for t in touched if t.startswith(pre)]
+    else:
+        touched = [t for t in touched if "|" not in t]
+    touched = [t for t in touched if t != rel]
+    sess = hashlib.sha1(session_id.encode()).hexdigest()[:12]
+    msgs = []
+    finder = D.Finder(loc, extra=sorted(set(touched)))
+    try:
+        min_sim = float(os.environ.get("VETGATE_DUPES_MIN_SIM") or D.MIN_SIM_DEFAULT)
+        for f in fresh:
+            key = f"d {tag}::{f.name}"
+            if key in seen:
+                continue
+            hits = finder.query(f, min_sim, exclude=lambda g, f=f: g["path"] == rel and g["name"] == f.name)
+            if hits:
+                s, g = hits[0]
+                if loc.main is not None:
+                    log_event(loc.main, {"event": "warn", "session": sess, "file": rel, "name": f.name,
+                                         "match_file": g["path"], "match_name": g["name"], "match_line": g["line"],
+                                         "sim": round(s, 3)})
+                msgs.append((key, f"`{f.name}` repeats `{g['name']}` in {g['path']}:{g['line']}-{g['end']} "
+                                  f"({int(s * 100)}% the same logic)."))
+    finally:
+        finder.close()
+    _append(sf, f"e {tag}")
+    for key, _ in msgs:
+        _append(sf, key)
+    if not msgs:
+        return None
+    return (f"vetgate {path.name}: WARN duplicate helper (written by a shell command, not blocked).\n" +
+            "\n".join(m for _, m in msgs) + "\nReuse it: call it, or move it to a shared helper both can call.")
+
+
 def main() -> int:
     try:
         payload = json.loads(read_payload() or "{}")

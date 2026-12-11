@@ -38,6 +38,7 @@ vetgate = "vetgate.cli:main"
 vetgate-hook = "vetgate.hook:main"
 vetgate-graph-hook = "vetgate.graph_hook:main"
 vetgate-dupes-hook = "vetgate.dupes_hook:main"
+vetgate-bash-hook = "vetgate.bash_hook:main"
 vetgate-pre-commit = "vetgate.pre_commit:main"
 vetgate-rules-hook = "vetgate.rules.hook:main"
 

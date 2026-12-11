@@ -96,9 +96,24 @@ def run() -> int:
     raw = tool_input.get("file_path") or (payload.get("tool_response") or {}).get("filePath")
     if not raw or not isinstance(raw, str):
         return 0
-    path = Path(raw)
+    text, commit = analyze(Path(raw), payload)
+    if text:
+        # Report first: state and case log are best effort and must never suppress the gate's output.
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
+        sys.stdout.flush()
+    commit()
+    return 0
+
+
+def _noop():
+    return None
+
+
+def analyze(path: Path, payload: dict):
+    """(report text or "", commit) for one edited file. The caller prints the text FIRST, then calls commit() to save
+    the session state and the findings log (best effort). Shared by this hook and the Bash hook (bash_hook.py)."""
     if not path.is_file():
-        return 0
+        return "", _noop
     try:   # keep the code graph fresh (queue + detached worker; no output, no wait); only when this repo has a graph DB
         from .graph.posthook import touch
         touch(path)
@@ -110,16 +125,16 @@ def run() -> int:
     from .core import AGENT_COPY_DIRS
     # same directory rule as a scan: build output and fixtures are skipped, SQL migrations are not
     if languages.for_path(path) is None or any(part in _skip_dirs(path) - AGENT_COPY_DIRS for part in path.parts):
-        return 0  # unsupported language, build output, or intentionally-vulnerable fixtures
+        return "", _noop  # unsupported language, build output, or intentionally-vulnerable fixtures
 
     from .config import discover, is_excluded
     cfg = discover(path)
     if is_excluded(path, cfg):
-        return 0
+        return "", _noop
     try:
         findings = scan(path, cfg)
     except OSError:
-        return 0  # unreadable file (antivirus, lock, permissions): nothing to judge, never break the edit
+        return "", _noop  # unreadable file (antivirus, lock, permissions): nothing to judge, never break the edit
     # cross-file findings sit at a line of ANOTHER file (the callee of what this edit calls): shown apart, never mixed
     # with this file's own lines (fingerprints, changed-line filter, streaks all refer to this file)
     cross = [f for f in findings if f.get("xfile")]
@@ -165,19 +180,17 @@ def run() -> int:
             text = f"vetgate {path.name}: FAIL. Resolve blocking issues now."
         text = text.replace("PASS. No blocking fixes required.", "FAIL. Resolve blocking issues now.")
         text += "\n" + "\n".join(xlines)
-    if text:
-        # Report first: state and case log are best effort and must never suppress the gate's output.
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
-        sys.stdout.flush()
-    hookstate.save(scope, hookstate.update(state, key, [fp_of[id(f)] for f in shown], len(blocking),
-                                           streak=streak, counts=counts))
-    try:
-        from .feedback import log_findings
-        if blocking or low or prev_blocking or seen:  # a clean file never logged: skip reading the log
-            log_findings(blocking + low, scanned=path, current=findings)  # local only; VETGATE_NO_LOG=1 disables
-    except Exception:  # noqa: BLE001
-        pass
-    return 0
+
+    def commit():
+        hookstate.save(scope, hookstate.update(state, key, [fp_of[id(f)] for f in shown], len(blocking),
+                                               streak=streak, counts=counts))
+        try:
+            from .feedback import log_findings
+            if blocking or low or prev_blocking or seen:  # a clean file never logged: skip reading the log
+                log_findings(blocking + low, scanned=path, current=findings)  # local only; VETGATE_NO_LOG=1 disables
+        except Exception:  # noqa: BLE001
+            pass
+    return text or "", commit
 
 
 def main() -> int:

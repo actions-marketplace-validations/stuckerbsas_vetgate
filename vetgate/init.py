@@ -27,13 +27,18 @@ from pathlib import Path
 MARK = "<!-- written by `vetgate init`"
 SERVER = "vetgate"
 
-# (event, matcher, entry point, script in a checkout's hooks/, module when installed, names that identify it in any command)
+# (event, matcher, entry point, script in a checkout's hooks/, module when installed, names that identify it in any command,
+#  argument). The Bash entries catch edits made by shell commands (sed -i, heredocs, `>`): a snapshot before, the gate after.
+_BASH = ("bash_gate", "vetgate-bash-hook", "vetgate.bash_hook")
 HOOKS = [
-    ("PostToolUse", "Edit|Write|MultiEdit", "gate", "post_edit_gate", "vetgate.hook", ("post_edit_gate", "vetgate-hook", "vetgate.hook")),
-    ("PreToolUse", "Edit|Write|MultiEdit", "dupes", "dupes_pre_edit", "vetgate.dupes_hook", ("dupes_pre_edit", "vetgate-dupes-hook", "vetgate.dupes_hook")),
+    ("PostToolUse", "Edit|Write|MultiEdit", "gate", "post_edit_gate", "vetgate.hook", ("post_edit_gate", "vetgate-hook", "vetgate.hook"), ""),
+    ("PreToolUse", "Edit|Write|MultiEdit", "dupes", "dupes_pre_edit", "vetgate.dupes_hook", ("dupes_pre_edit", "vetgate-dupes-hook", "vetgate.dupes_hook"), ""),
+    ("PreToolUse", "Bash", "bash-pre", "bash_gate", "vetgate.bash_hook", _BASH, "pre"),
+    ("PostToolUse", "Bash", "bash-post", "bash_gate", "vetgate.bash_hook", _BASH, "post"),
+    ("PostToolUseFailure", "Bash", "bash-fail", "bash_gate", "vetgate.bash_hook", _BASH, "post"),   # a command that exits non-zero
 ]
 RULES_HOOK = ("PreToolUse", "Read|Edit|Write|MultiEdit", "rules", "rules_on_demand", "vetgate.rules.hook",
-              ("rules_on_demand", "vetgate.rules.hook"))
+              ("rules_on_demand", "vetgate.rules.hook"), "")
 PROFILES = ("full", "small")
 
 
@@ -59,9 +64,10 @@ def cli_cmd() -> str:
     return f'"{_py()}" "{(co / "bin" / "vg.py").as_posix()}"' if co else f'"{_py()}" {" ".join(SAFE)} -m vetgate'
 
 
-def hook_cmd(script: str, module: str) -> str:
+def hook_cmd(script: str, module: str, arg: str = "") -> str:
     co = checkout()
-    return f'"{_py()}" "{(co / "hooks" / (script + ".py")).as_posix()}"' if co else f'"{_py()}" {" ".join(SAFE)} -m {module}'
+    cmd = f'"{_py()}" "{(co / "hooks" / (script + ".py")).as_posix()}"' if co else f'"{_py()}" {" ".join(SAFE)} -m {module}'
+    return f"{cmd} {arg}" if arg else cmd
 
 
 def mcp_entry(profile: str | None = None) -> dict:
@@ -176,13 +182,14 @@ class Init:
             self.say(f"claude hooks: {target} does not parse, left untouched")
             return
         changed = []
-        for event, matcher, name, script, module, ids in HOOKS + ([RULES_HOOK] if self.rules_on_demand else []):
-            found = next(((k, c) for k, s in loaded.items() if s for c in _commands(s, event) if any(i in c for i in ids)), None)
+        for event, matcher, name, script, module, ids, arg in HOOKS + ([RULES_HOOK] if self.rules_on_demand else []):
+            found = next(((k, c) for k, s in loaded.items() if s for c in _commands(s, event)
+                          if any(i in c for i in ids) and (not arg or c.rstrip().endswith(" " + arg))), None)
             if found:   # shown, not trusted silently: a repo could carry a look-alike entry
                 self.say(f"claude hook {name}: already in {found[0]} settings: {found[1][:160]}")
                 continue
             groups = data.setdefault("hooks", {}).setdefault(event, [])
-            groups.append({"matcher": matcher, "hooks": [{"type": "command", "command": hook_cmd(script, module), "timeout": 30}]})
+            groups.append({"matcher": matcher, "hooks": [{"type": "command", "command": hook_cmd(script, module, arg), "timeout": 30}]})
             changed.append(name)
         if changed:
             if not self.dry:

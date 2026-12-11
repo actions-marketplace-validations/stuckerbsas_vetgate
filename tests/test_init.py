@@ -38,6 +38,11 @@ def test_installs_everything_and_rerun_changes_nothing(tmp_path, capsys):
     pre = [h["command"] for g in s["hooks"]["PreToolUse"] for h in g["hooks"]]
     assert any("post_edit_gate" in c or "vetgate.hook" in c for c in post)
     assert any("dupes_pre_edit" in c or "vetgate.dupes_hook" in c for c in pre)
+    bash = {ev: [(g["matcher"], h["command"]) for g in s["hooks"][ev] for h in g["hooks"] if "bash_gate" in h["command"] or "bash_hook" in h["command"]]
+            for ev in ("PreToolUse", "PostToolUse", "PostToolUseFailure")}
+    assert [m for m, _ in bash["PreToolUse"]] == ["Bash"] and bash["PreToolUse"][0][1].endswith(" pre")
+    assert [m for m, _ in bash["PostToolUse"]] == ["Bash"] and bash["PostToolUse"][0][1].endswith(" post")
+    assert [m for m, _ in bash["PostToolUseFailure"]] == ["Bash"] and bash["PostToolUseFailure"][0][1].endswith(" post")
     assert Path(sys.executable).as_posix() in post[0]                       # the interpreter that has the grammars, never bare python
     m = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["vetgate"]
     assert m["args"][-2:] == ["graph", "mcp"] and "--root" not in m["args"]
@@ -75,7 +80,8 @@ def test_foreign_entries_survive_and_existing_vetgate_hook_is_not_duplicated(tmp
     cmds = [h["command"] for ev in s["hooks"].values() for g in ev for h in g["hooks"]]
     assert "graphify hook-guard read" in cmds
     assert sum("dupes" in c for c in cmds) == 1                                  # the existing one, other path: not added again
-    assert "PostToolUse" not in s["hooks"]                                       # the gate already runs from user settings
+    assert not any("post_edit_gate" in h["command"] or "vetgate.hook" in h["command"]   # the gate already runs from user settings
+               for g in s["hooks"].get("PostToolUse", []) for h in g["hooks"])
     servers = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     assert set(servers) == {"other", "vetgate"}
 
@@ -132,3 +138,16 @@ def test_written_commands_actually_run(tmp_path):
     vg = I.cli_cmd()
     q = subprocess.run(f'{vg} graph where Slug --root "{root}"', shell=True, capture_output=True, text=True, timeout=60)
     assert "Slug" in q.stdout, q.stderr
+    # the Bash hooks as Claude Code runs them: a file written by a shell command between pre and post is reported
+    s = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    pre = next(h["command"] for g in s["PreToolUse"] if g["matcher"] == "Bash" for h in g["hooks"])
+    post = next(h["command"] for g in s["PostToolUse"] if g["matcher"] == "Bash" for h in g["hooks"])
+    env = {**os.environ, "VETGATE_HOME": str(tmp_path / "vh"), "VETGATE_NO_LOG": "1"}
+    pay = json.dumps({"session_id": "s", "tool_use_id": "b1", "tool_name": "Bash", "cwd": str(root),
+                      "hook_event_name": "PostToolUse", "tool_input": {"command": "x"}})
+    r = subprocess.run(pre, shell=True, input=pay, capture_output=True, text=True, cwd=root, env=env, timeout=60)
+    assert r.returncode == 0 and r.stdout == "", r.stderr
+    (root / "src" / "run.js").write_text("const { exec } = require('child_process');\nmodule.exports = (req, res) => "
+                                         "exec('ls ' + req.query.dir, (e, o) => res.send(o));\n", encoding="utf-8")
+    r = subprocess.run(post, shell=True, input=pay, capture_output=True, text=True, cwd=root, env=env, timeout=60)
+    assert "run.js: FAIL" in r.stdout, r.stdout + r.stderr
