@@ -12,6 +12,12 @@ no new function, no match, already denied once for that function, and ANY error.
 Env: VETGATE_DUPES_HOOK=0 disables; VETGATE_DUPES_MIN_SIM (default 0.9); VETGATE_DUPES_HOOK_STATE overrides the state
 directory. Files the model edited are re-indexed on the next call (their size / mtime changed), so later copies of a
 helper written in the same session are caught too.
+
+In a git worktree with no index of its own (e.g. outside the main checkout's folder) the main checkout's index is used
+read-only (found with `git rev-parse --git-common-dir`), with the worktree's changed files layered on top. Every
+decision on a code file (deny / repeat / pass / skip with its reason, e.g. "no index") is appended to the main
+checkout's `.vetgate/dupes-log.jsonl` when that folder exists (it is never created), so `vetgate dupes stats` tells
+"nothing to stop" from "did not run".
 """
 from __future__ import annotations
 
@@ -99,47 +105,65 @@ def decide(payload: dict) -> str | None:
     path = Path(fp).resolve()
     if not D.lang_for(path.name):
         return None
-    root = D.find_root(path.parent)
-    if root is None:
+    loc = D.locate(path.parent)
+    if loc is None:
         return None
     try:
-        rel = path.relative_to(root).as_posix()
+        rel = path.relative_to(loc.work).as_posix()
     except ValueError:
         return None
     if D.is_test(rel):
         return None
+    sess = hashlib.sha1(sid.encode()).hexdigest()[:12]
+    base = {"session": sess, "file": rel, **({"wt": str(loc.work)} if loc.main is not None and loc.main != loc.work else {})}
+
+    def log(event: str, **kw):
+        if loc.main is not None:          # appends only where <repo>/.vetgate already exists: never creates it
+            log_event(loc.main, {"event": event, **base, **kw})
+
+    if loc.mode == "none":
+        log("skip", reason="no index")
+        return None
     before = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
     after = apply_edit(tool, ti, before)
     if after is None:
+        log("skip", reason="edit not reproduced")
         return None
     fresh = D.new_functions(rel, before.encode("utf-8") if before is not None else None, after.encode("utf-8"))
     if not fresh:
+        log("skip", reason="no new function")
         return None
     sf = _state(sid)
     seen = _lines(sf)
-    store = D.Store(root)
+    # session state keys are per worktree too, so the same relative path in two worktrees is not confused
+    tag = rel if loc.mode != "worktree" else f"{loc.work.as_posix()}|{rel}"
+    touched = [l[2:] for l in seen if l.startswith("e ")]
+    if loc.mode == "worktree":
+        pre = loc.work.as_posix() + "|"
+        touched = [t[len(pre):] for t in touched if t.startswith(pre)]
+    else:
+        touched = [t for t in touched if "|" not in t]
+    finder = D.Finder(loc, extra=sorted(set(touched)))
     try:
-        touched = [l[2:] for l in seen if l.startswith("e ")]
-        if touched:
-            store.refresh(sorted(set(touched)))     # helpers written earlier in this session are matched too
         min_sim = float(os.environ.get("VETGATE_DUPES_MIN_SIM") or D.MIN_SIM_DEFAULT)
-        msgs = []
-        sess = hashlib.sha1(sid.encode()).hexdigest()[:12]
+        msgs, checked = [], 0
         for f in fresh:
-            key = f"d {rel}::{f.name}"
+            key = f"d {tag}::{f.name}"
             if key in seen:
-                log_event(root, {"event": "repeat", "session": sess, "file": rel, "name": f.name})   # the model insisted
+                log("repeat", name=f.name)   # the model insisted
                 continue
-            hits = store.query(f, min_sim, exclude=lambda g, f=f: g["path"] == rel and g["name"] == f.name)
+            checked += 1
+            hits = finder.query(f, min_sim, exclude=lambda g, f=f: g["path"] == rel and g["name"] == f.name)
             if hits:
                 s, g = hits[0]
-                log_event(root, {"event": "deny", "session": sess, "file": rel, "name": f.name, "match_file": g["path"],
-                                 "match_name": g["name"], "match_line": g["line"], "sim": round(s, 3)})
+                log("deny", name=f.name, match_file=g["path"], match_name=g["name"], match_line=g["line"], sim=round(s, 3))
                 msgs.append((key, f"`{f.name}` repeats `{g['name']}` in {g['path']}:{g['line']}-{g['end']} "
                                   f"({int(s * 100)}% the same logic)."))
+        if checked and not msgs:
+            log("pass", checked=checked)
     finally:
-        store.close()
-    _append(sf, f"e {rel}")
+        finder.close()
+    _append(sf, f"e {tag}")
     if not msgs:
         return None
     for key, _ in msgs:

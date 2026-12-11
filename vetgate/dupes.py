@@ -242,6 +242,111 @@ def find_root(start) -> Path | None:
     return None
 
 
+@dataclass
+class Loc:
+    """Where the index for a file lives. mode: "local" (an index at or above the file), "worktree" (a git worktree
+    without its own index: the main checkout's index, read-only, plus the worktree's changed files layered on top),
+    "none" (no index anywhere). `work`: root the file's relative path is taken from; `index`: root holding
+    `.vetgate/dupes.db` (None for "none"); `main`: the main checkout (where the usage log goes)."""
+    mode: str
+    work: Path
+    index: Path | None
+    main: Path | None
+
+
+def _git_out(cwd: Path, *args: str) -> str | None:
+    from . import gitsafe
+    res = gitsafe.run(cwd, *args, timeout=10)
+    return res.stdout if res is not None and res.returncode == 0 else None
+
+
+def locate(start) -> Loc | None:
+    """Index for a file in directory `start`. None outside any git repo with no index above it."""
+    p = Path(start).resolve()
+    r = find_root(p)
+    if r is not None:
+        return Loc("local", r, r, r)
+    while not p.is_dir() and p != p.parent:              # a new file in a folder that does not exist yet
+        p = p.parent
+    out = _git_out(p, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+    lines = [l for l in (out or "").splitlines() if l.strip()]
+    if len(lines) != 2:
+        return None
+    top, common = Path(lines[0]).resolve(), Path(lines[1]).resolve()
+    main = common.parent if common.name == ".git" else None
+    if main is not None and main != top and db_path(main).is_file():
+        return Loc("worktree", top, main, main)
+    return Loc("none", top, None, main or top)
+
+
+MAX_OVERLAY_FILES = 300
+
+
+def worktree_changed(work: Path, main: Path) -> list[str]:
+    """Code files of a worktree that differ from where it forked from the main checkout (committed, staged, unstaged
+    or untracked): their functions are not, or not as written, in the main index."""
+    head = (_git_out(main, "rev-parse", "HEAD") or "").strip()
+    base = (_git_out(work, "merge-base", "HEAD", head) or "").strip() if head else ""
+    names = set()
+    diff = _git_out(work, "diff", "--name-only", "--no-renames", "-z", base or "HEAD")
+    names.update(x for x in (diff or "").split("\0") if x)
+    others = _git_out(work, "ls-files", "-z", "--others", "--exclude-standard")
+    names.update(x for x in (others or "").split("\0") if x)
+    return sorted(f for f in names if lang_for(f) and "/node_modules/" not in f and not is_test(f))
+
+
+def overlay(work: Path, rels) -> "Index":
+    """In-memory index of the listed worktree files (those on disk, under the size cap)."""
+    ix = Index()
+    for rel in list(rels)[:MAX_OVERLAY_FILES]:
+        full = work / rel
+        try:
+            if not full.is_file() or full.stat().st_size > MAX_FILE_BYTES:
+                continue
+            ix.add(functions(rel, full.read_bytes()))
+        except OSError:
+            continue
+    return ix
+
+
+class Finder:
+    """Near-duplicate lookup for one Loc: the persistent index plus, in worktree mode, the worktree's changed files,
+    which replace their main-index version. In worktree mode the main index is opened read-only and never written."""
+
+    def __init__(self, loc: Loc, extra=(), write: bool = True):
+        self.loc = loc
+        self.ro = loc.mode == "worktree" or not write
+        self.changed: set[str] = set()
+        self.ix: Index | None = None
+        if loc.mode == "worktree":
+            self.store = Store(loc.index, readonly=True)
+            self.changed = set(worktree_changed(loc.work, loc.index)) | {r for r in extra if lang_for(r) and not is_test(r)}
+            self.ix = overlay(loc.work, sorted(self.changed))
+        else:
+            self.store = Store(loc.index, readonly=self.ro)
+            if extra and not self.ro:
+                self.store.refresh(sorted(set(extra)))   # helpers written earlier in this session are matched too
+
+    def query(self, f: Fn, min_sim: float, exclude=None, limit: int = 3) -> list[tuple[float, dict]]:
+        ex = exclude
+        if self.changed:                                 # the worktree's version of these files wins
+            ex = lambda g: g["path"] in self.changed or (exclude is not None and exclude(g))  # noqa: E731
+        res = self.store.query(f, min_sim, exclude=ex, limit=limit)
+        if self.ix is not None:
+            for s, g in self.ix.query(f, min_sim, limit=limit + 1):
+                d = {"path": g.path, "name": g.name, "line": g.line, "end": g.end}
+                if not (exclude and exclude(d)):
+                    res.append((s, d))
+            res.sort(key=lambda x: (-x[0], x[1]["path"], x[1]["line"]))
+        return res[:limit]
+
+    def close(self):
+        if self.ro:
+            self.store.db.close()
+        else:
+            self.store.close()
+
+
 def repo_files(root: Path) -> list[str]:
     import subprocess
     try:
